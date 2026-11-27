@@ -343,8 +343,14 @@ export class VoxisOverlayElement extends HTMLElement {
       .pill.state-compact.mode-error .handle-dot { background: #e53935; }
       .dot {
         position: absolute;
-        top: 4px;
-        right: 4px;
+        /* naked #112: the theme grows INWARD from the compact anchor, so at the
+         * smallest size this box corner lands ON the orb art. The host may push
+         * the dot off the art through these variables (negative values work —
+         * the pill has no overflow:hidden). The DEFAULT is unchanged, so every
+         * existing consumer keeps the same look, and the indicator is never
+         * hidden: it is required (App Store 2.5.14). */
+        top: var(--voxis-rec-dot-top, 4px);
+        right: var(--voxis-rec-dot-right, 4px);
         width: 10px;
         height: 10px;
         border-radius: 50%;

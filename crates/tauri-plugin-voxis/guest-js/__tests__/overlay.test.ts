@@ -222,6 +222,26 @@ describe("<voxis-overlay>", () => {
     expect(live.textContent).toBe("");
   });
 
+  // naked #112 (owner 27.11 authorised the Voxis-side fix): at the smallest
+  // theme size the rec dot sat ON the orb, because `.dot` was pinned to the
+  // pill box corner while the theme grows INWARD from the compact anchor.
+  // The host must be able to move the dot OUT of the art without a JS
+  // geometry calculation and without hiding the indicator (App Store 2.5.14).
+  it("the recording dot honours the host's offset variables, keeping the old default", () => {
+    const { client, emitState } = createMockClient();
+    const el = mountOverlay(container, { client, mode: "toggle" });
+    const css = el.shadowRoot!.querySelector("style")!.textContent!;
+    const dotRule = css.slice(css.indexOf(".dot {"), css.indexOf(".dot.visible"));
+
+    expect(dotRule).toContain("top: var(--voxis-rec-dot-top, 4px)");
+    expect(dotRule).toContain("right: var(--voxis-rec-dot-right, 4px)");
+
+    // The indicator itself is UNCHANGED: still shown while recording.
+    const dot = el.shadowRoot!.querySelector(".dot") as HTMLElement;
+    emitState("recording");
+    expect(dot.classList.contains("visible")).toBe(true);
+  });
+
   it("propagates level/state/muted into the theme bridge without throwing", () => {
     const { client, emitState, emitLevel } = createMockClient();
     expect(() => {
