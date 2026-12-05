@@ -606,14 +606,17 @@ fn build<R: Runtime>(
 /// and is worth a host-side regression test, is this function's own
 /// active/no-active branch).
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))] // only called from the iOS mobile path on-device; exercised via unit tests on host
-pub(crate) async fn handle_live_activity_stop_intent(state: &PluginState) {
+pub(crate) async fn handle_live_activity_stop_intent(state: &PluginState, end_activity: impl Fn()) {
     match state.sessions.active_id() {
         Some(id) => {
             if let Err(e) = commands::do_stop(state, &id).await {
                 tracing::warn!(error = ?e, "Live Activity Stop intent: do_stop failed");
             }
         }
-        None => tracing::warn!("Live Activity Stop intent fired with no active session -- ignored"),
+        None => {
+            end_activity();
+            tracing::warn!("Live Activity Stop intent fired with no active session -- the orphaned activity was ended");
+        }
     }
 }
 
@@ -649,15 +652,46 @@ mod live_activity_intent_tests {
         state
     }
 
+    /// Owner, 05.12: a dictation Live Activity outlived its process and sat
+    /// on the Lock Screen all night as "Recording", and its Stop button
+    /// "just opened the app". The intent DID reach Rust -- with no active
+    /// session, because the session died with the process -- and that
+    /// branch only logged. An orphaned card must be ENDED on Stop.
     #[tokio::test]
-    async fn stop_intent_with_no_active_session_is_a_harmless_no_op() {
+    async fn stop_intent_with_no_active_session_ends_the_orphaned_activity() {
         let tmp = tempfile::tempdir().unwrap();
         let state = test_state(&tmp);
         assert!(!state.sessions.has_active());
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ended.clone();
 
-        handle_live_activity_stop_intent(&state).await; // must not panic
+        let end_orphan = move || flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle_live_activity_stop_intent(&state, end_orphan).await;
 
         assert!(!state.sessions.has_active());
+        assert!(
+            ended.load(std::sync::atomic::Ordering::SeqCst),
+            "the orphaned Live Activity must be ended, not left as Recording"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_intent_with_an_active_session_does_not_end_the_activity_twice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp);
+        let id = commands::do_start(&state, models::Mode::Hold).await.unwrap();
+        assert!(state.sessions.is_active(&id));
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ended.clone();
+
+        let end_orphan = move || flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle_live_activity_stop_intent(&state, end_orphan).await;
+
+        assert!(!state.sessions.has_active());
+        assert!(
+            !ended.load(std::sync::atomic::Ordering::SeqCst),
+            "the session's own state event ends the activity; the orphan path must not double-end it"
+        );
     }
 
     /// Task 9a acceptance #3: "Stop = finalize, like releasing the
@@ -671,7 +705,7 @@ mod live_activity_intent_tests {
         let id = commands::do_start(&state, models::Mode::Hold).await.unwrap();
         assert!(state.sessions.is_active(&id));
 
-        handle_live_activity_stop_intent(&state).await;
+        handle_live_activity_stop_intent(&state, || {}).await;
 
         assert!(!state.sessions.has_active(), "Stop intent must finalize (like releasing Hold), not leave the session stuck");
     }
@@ -834,11 +868,13 @@ pub fn init_ios_with<R: Runtime>(secrets_override: Option<Arc<dyn SecretStore>>)
             // for the desktop hotkey path).
             let live_activity = Arc::new(mobile::LiveActivityController::new(mobile_handle.clone()));
             let intent_app_handle = app.app_handle().clone();
+            let intent_live_activity = Arc::clone(&live_activity);
             live_activity.register_intent_channel(move || {
                 let app_handle = intent_app_handle.clone();
+                let live_activity = intent_live_activity.clone();
                 tauri::async_runtime::spawn(async move {
                     let state = app_handle.state::<PluginState>();
-                    handle_live_activity_stop_intent(&state).await;
+                    handle_live_activity_stop_intent(&state, move || live_activity.end()).await;
                 });
             });
 

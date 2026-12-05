@@ -2,6 +2,7 @@ import ActivityKit
 import AppIntents
 import Foundation
 import Tauri
+import VoxisAudioMath
 
 /// Task 9a: this plugin's own copies of the two types that must cross
 /// the app/widget-extension process boundary -- `Activity<Attributes>
@@ -146,6 +147,27 @@ final class VoxisLiveActivityBridge {
 
     func registerIntentChannel(_ channel: Channel) {
         queue.async { self.onIntent = channel }
+    }
+
+    /// Owner, 05.12: a dictation Live Activity outlived the process that
+    /// started it and sat on the Lock Screen all night as "Recording". A
+    /// fresh process owns no recording -- every recording-phase card
+    /// ActivityKit still hands us is an orphan, and `LiveActivityOrphanPolicy`
+    /// (the Tauri-free judge, unit-tested on a macOS host) is the one rule
+    /// that says so. Called once from `VoxisPlugin.init`.
+    func endOrphanedActivities() {
+        queue.async {
+            guard #available(iOS 17.0, *) else { return }
+            let now = Date()
+            for activity in Activity<VoxisActivityAttributes>.activities {
+                let card = OrphanCandidate(phase: LiveActivityPhase(rawValue: activity.content.state.phase.rawValue) ?? .recording, startedAt: activity.content.state.startedAt)
+                guard LiveActivityOrphanPolicy.isOrphan(card, now: now) else { continue }
+                let finalState = VoxisActivityAttributes.ContentState(phase: .idle, startedAt: card.startedAt, elapsedSeconds: activity.content.state.elapsedSeconds, peak: 0)
+                Task {
+                    await activity.end(.init(state: finalState, staleDate: nil), dismissalPolicy: .immediate)
+                }
+            }
+        }
     }
 
     func start(startedAt: Date) {
