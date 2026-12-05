@@ -120,14 +120,17 @@ private struct VoxisActivityLockScreenView: View {
                     .foregroundStyle(.white.opacity(0.78))
             }
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 0)
 
             VoxisActivityTimer(state: state)
                 .font(.title3.monospacedDigit())
                 .foregroundStyle(.white)
+                .fixedSize(horizontal: true, vertical: false)
 
             Button(intent: StopDictationIntent()) {
                 Label("Stop", systemImage: "stop.fill")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .tint(.red)
             .buttonStyle(.bordered)
