@@ -101,8 +101,13 @@ rodio = { version = "0.20", default-features = false, features = ["wav"] }
 # FFT for spectrum analyzer visualization
 rustfft = "6.2"
 
-# Silero VAD (ONNX-based voice activity detection)
-vad-rs = { git = "https://github.com/cjpais/vad-rs", default-features = false }
+# Silero VAD (ONNX-based voice activity detection). Uses `sherpa-onnx`'s
+# `VoiceActivityDetector` instead of `vad-rs`/`ort`: voxis-core already pulls
+# `sherpa-onnx` 2.0.4 for `local-asr` (same crate version unified), and
+# dropping `ort` removes the second ONNX Runtime that caused duplicate
+# symbols on Linux and /MD vs /MT link failures on Windows. Default
+# `static` feature links the prebuilt sherpa-onnx static libs.
+sherpa-onnx = "2.0.4"
 
 # HTTP client for transcription API
 reqwest = { version = "0.12", features = ["json", "multipart", "rustls-tls"], default-features = false }

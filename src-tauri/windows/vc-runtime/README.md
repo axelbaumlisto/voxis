@@ -7,8 +7,10 @@ start without them and `src-tauri/tauri.windows.conf.json` bundles them next to
 
 ## Why
 
-`voice.exe` links `ort` (ONNX Runtime, via `vad-rs` for Silero VAD), and ONNX
-Runtime is a C++ library built with the dynamic C runtime (`/MD`):
+`voice.exe` is a Rust MSVC build linked against the dynamic C runtime
+(`/MD`). At the time of the clean-VM observation below (v0.1.21), it also linked
+`ort` (ONNX Runtime, via `vad-rs` for Silero VAD); ONNX Runtime is a C++ library
+built with the dynamic C runtime (`/MD`), so the exe imported:
 
 ```console
 $ objdump -p voxis-windows-x64-gui.exe | grep -iE 'DLL Name: (MSVCP|VCRUNTIME)'
@@ -27,13 +29,25 @@ of the four, so the loader fails before `main` — the process exits with
 clean Windows 11 25H2 VM with v0.1.21). Copying these four DLLs next to the exe
 fixed it (`--version` → `voxis 0.1.21`, setup ran, overlay theme `default`).
 
-`pyke`/`ort` publish no static-CRT Windows build, so this cannot be fixed by a
-feature flag on the Rust side. Tauri's own `bundle > windows > bundleVCRuntime`
-option is not usable here: it wants a Visual Studio redist tree (or
-`VCTOOLS_REDIST_DIR` laid out as `VC/Redist/MSVC/<version>/x64`) and copies every
-DLL it finds, which the Linux `cargo-xwin` cross-build container does not have.
-Committing exactly the four needed DLLs keeps the installer/portable zip
-reproducible.
+Since that observation, `ort`/`vad-rs` were removed and Silero VAD now runs
+through `sherpa-onnx` (which already backs local ASR). `sherpa-onnx`'s Windows
+prebuilt static archive is built with the static CRT (`/MT`), so the
+`MSVCP140` imports that came from `ort` may no longer appear in future builds.
+The four DLLs are still bundled defensively: the Rust MSVC binary and other
+C++ dependencies can import the dynamic VC runtime, and shipping these DLLs
+app-locally keeps clean Windows machines free of `0xC0000135` without relying
+on the VC++ Redistributable. Re-run `objdump -p` on a fresh
+`voxis-windows-x64-gui.exe` before removing any of them.
+
+This cannot simply be fixed by a Rust feature flag: `ort`/`ort-sys` shipped no
+static-CRT Windows build, and `sherpa-onnx-sys`'s prebuilt archive uses `/MT`
+while Rust's default MSVC target uses `/MD`, so `+crt-static` is not a drop-in
+fix across the whole dependency graph. Tauri's own
+`bundle > windows > bundleVCRuntime` option is not usable here either: it wants
+a Visual Studio redist tree (or `VCTOOLS_REDIST_DIR` laid out as
+`VC/Redist/MSVC/<version>/x64`) and copies every DLL it finds, which the Linux
+`cargo-xwin` cross-build container does not have. Committing exactly the four
+needed DLLs keeps the installer/portable zip reproducible.
 
 ## What is here
 

@@ -393,18 +393,14 @@ sha256, then atomically renamed into `<models>/<id>/`.
 - **Catalog models** — MIT (GigaAM-v4 export; Whisper large-v3-turbo from
   upstream `openai/whisper`). See the catalog table for the HF re-host
   provenance caveat on Whisper.
-- **ONNX Runtime ×2.** `ort` (via `vad-rs`, ONNX Runtime 1.24.2 static) is
-  already linked for Silero VAD; `sherpa-onnx-sys` static adds its own
-  ONNX Runtime 1.28.2 archive. Both export `_OrtGetApiBase`. The G0 spike
-  on macOS arm64 found exactly one `_OrtGetApiBase` symbol resolving to
-  sherpa's ORT 1.28.2, with both VAD and ASR producing correct output in
-  one process. Versions/struct layouts are compatible in practice, but the
-  linker's choice depends on archive order and platform, so **Linux and
-  Windows are CI gates**: confirm link + correct VAD and ASR output there
-  (and Windows `cargo-xwin`/`lld-link` linking with sherpa's `/MT` static
-  CRT vs Rust's `/MD`). If a platform picks ORT 1.24.2 instead, fall back
-  to sherpa's `shared` feature or another plan recorded in
-  `research/local-asr/G0-report.md`.
+- **Single ONNX Runtime (sherpa-onnx 1.28.2).** Silero VAD now runs through
+  `sherpa-onnx`'s `VoiceActivityDetector`, sharing the same ONNX Runtime
+  1.28.2 static archive as local ASR. The old `ort` dependency (via
+  `vad-rs`, ONNX Runtime 1.24.2 static) has been removed: linking both
+  exported `_OrtGetApiBase` twice, which caused duplicate-symbol failures
+  on Linux and a `/MD` vs `/MT` CRT conflict on Windows. Only
+  `sherpa-onnx`'s ONNX Runtime remains (see
+  `research/local-asr/G0-platforms-report.md` for the spike history).
 - Static linkage adds roughly 20–29 MB to the release binary (macOS arm64
   spike: ~27–29 MB total demo binary) — acceptable for desktop; iOS never
   enables the feature.
@@ -425,10 +421,9 @@ sha256, then atomically renamed into `<models>/<id>/`.
   declares `rust-version = 1.87`. Desktop builds with the feature therefore
   need Rust 1.88+.
 - **Build-time downloads (anonymous):** on every clean build,
-  `ort-sys` (via `vad-rs`) downloads prebuilt ONNX Runtime archives
-  (`cdn.pyke.io`) and `sherpa-onnx-sys` downloads prebuilt static archives
-  from GitHub Releases. The versions are pinned by the crate versions, but
-  the downloads are network-dependent; an offline build needs a warm Cargo
+  `sherpa-onnx-sys` downloads prebuilt static archives from GitHub
+  Releases. The versions are pinned by the crate versions, but the
+  downloads are network-dependent; an offline build needs a warm Cargo
   cache (or vendored dependencies). CI builds already require network.
 - **Golden end-to-end tests (opt-in, ignored):**
 
