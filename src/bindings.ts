@@ -507,7 +507,8 @@ async resetShortcutBinding(id: string) : Promise<Result<ShortcutBinding, string>
 }
 },
 /**
- * List catalog entries and installed local models.
+ * List catalog entries and installed local models, including in-flight
+ * downloads (`Downloading { bytes, total }`).
  */
 async localModelsList() : Promise<Result<LocalModelInfo[], string>> {
     try {
@@ -519,8 +520,9 @@ async localModelsList() : Promise<Result<LocalModelInfo[], string>> {
 },
 /**
  * Download and install a catalog model. Emits `local-model-progress`.
+ * Cancellation is returned as `cancelled`, not as an error.
  */
-async localModelInstall(id: string) : Promise<Result<LocalModelInfo, string>> {
+async localModelInstall(id: string) : Promise<Result<LocalModelInstallOutcome, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_model_install", { id }) };
 } catch (e) {
@@ -569,6 +571,17 @@ async localModelRemove(id: string) : Promise<Result<null, string>> {
 async localModelSetActive(id: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_model_set_active", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Verify an installed model's manifest and files (size + sha256) on disk.
+ */
+async localModelVerify(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("local_model_verify", { id }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1260,9 +1273,14 @@ translate: boolean }
  */
 export type LocalModelInfo = { id: string; name: string; size_bytes: number; license: string; languages: string[]; capabilities: LocalModelCapabilities; status: LocalModelStatus; is_active: boolean; is_builtin: boolean }
 /**
+ * Result of `local_model_install`: success with the installed model, or a
+ * neutral cancellation result (not an error).
+ */
+export type LocalModelInstallOutcome = { outcome: "installed"; model: LocalModelInfo } | { outcome: "cancelled"; id: string }
+/**
  * On-disk status of a local model.
  */
-export type LocalModelStatus = { status: "not_installed" } | { status: "installed"; path: string; size: number } | { status: "broken"; reason: string }
+export type LocalModelStatus = { status: "not_installed" } | { status: "installed"; path: string; size: number } | { status: "broken"; reason: string } | { status: "downloading"; bytes: number; total: number }
 /**
  * Recording overlay settings.
  */

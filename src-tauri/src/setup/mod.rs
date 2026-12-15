@@ -219,5 +219,6 @@ pub fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 
         commands::local_models::local_model_import,
         commands::local_models::local_model_remove,
         commands::local_models::local_model_set_active,
+        commands::local_models::local_model_verify,
     ]
 }

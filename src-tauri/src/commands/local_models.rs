@@ -11,10 +11,11 @@
 //! - `local_model_import` — import from a folder path or an https manifest URL
 //! - `local_model_remove` — remove a model (resetting config to cloud if active)
 //! - `local_model_set_active` — mark an installed model as the active backend
+//! - `local_model_verify` — re-check manifest + every file's size/sha256 on disk
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,7 @@ pub enum LocalModelStatus {
     NotInstalled,
     Installed { path: String, size: u64 },
     Broken { reason: String },
+    Downloading { bytes: u64, total: u64 },
 }
 
 /// One row in the Settings → Provider local model list.
@@ -69,6 +71,15 @@ pub struct LocalModelInfo {
     pub is_builtin: bool,
 }
 
+/// Result of `local_model_install`: success with the installed model, or a
+/// neutral cancellation result (not an error).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum LocalModelInstallOutcome {
+    Installed { model: LocalModelInfo },
+    Cancelled { id: String },
+}
+
 /// Payload of the `local-model-progress` event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct LocalModelProgress {
@@ -78,57 +89,112 @@ pub struct LocalModelProgress {
 }
 
 // =============================================================================
-// Per-id cancel flags (managed state)
+// Per-id download state (managed state)
 // =============================================================================
 
-/// Tracks in-flight installs so `local_model_install_cancel` can flip their
-/// cancel flag. Registered once via `Builder::manage` in `lib.rs`.
-#[derive(Default)]
-pub struct LocalModelCancels {
-    flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
+/// Live state of one in-flight install: cancel flag plus latest progress.
+#[derive(Debug)]
+pub struct LocalModelDownload {
+    flag: Arc<AtomicBool>,
+    bytes: AtomicU64,
+    total: AtomicU64,
 }
 
-impl LocalModelCancels {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<AtomicBool>>> {
-        self.flags.lock().unwrap_or_else(|e| e.into_inner())
+impl LocalModelDownload {
+    /// Cancel flag passed to [`ModelStore::install`].
+    pub fn flag(&self) -> &AtomicBool {
+        self.flag.as_ref()
     }
 
-    /// Register a fresh cancel flag for `id`; rejects concurrent installs of
-    /// the same model.
-    pub fn try_begin(&self, id: &str) -> Result<Arc<AtomicBool>, String> {
-        let mut flags = self.lock();
-        if flags.contains_key(id) {
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::SeqCst)
+    }
+
+    pub fn total(&self) -> u64 {
+        self.total.load(Ordering::SeqCst)
+    }
+
+    fn update_progress(&self, bytes: u64, total: u64) {
+        self.bytes.store(bytes, Ordering::SeqCst);
+        self.total.store(total, Ordering::SeqCst);
+    }
+}
+
+/// Tracks in-flight installs so `local_model_install_cancel` can flip their
+/// cancel flag and `local_models_list` can report `Downloading` progress.
+/// Registered once via `Builder::manage` in `lib.rs`.
+#[derive(Default)]
+pub struct LocalModelDownloads {
+    entries: Mutex<HashMap<String, Arc<LocalModelDownload>>>,
+}
+
+impl LocalModelDownloads {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<LocalModelDownload>>> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Register a fresh download entry for `id`; rejects concurrent installs
+    /// of the same model.
+    pub fn try_begin(&self, id: &str) -> Result<Arc<LocalModelDownload>, String> {
+        let mut entries = self.lock();
+        if entries.contains_key(id) {
             return Err(format!("model '{id}' is already being downloaded"));
         }
-        let flag = Arc::new(AtomicBool::new(false));
-        flags.insert(id.to_string(), flag.clone());
-        Ok(flag)
+        let entry = Arc::new(LocalModelDownload {
+            flag: Arc::new(AtomicBool::new(false)),
+            bytes: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+        });
+        entries.insert(id.to_string(), entry.clone());
+        Ok(entry)
     }
 
     /// Request cancellation of an active install; a no-op when `id` is not
     /// installing.
     pub fn cancel(&self, id: &str) -> bool {
-        let flags = self.lock();
-        match flags.get(id) {
-            Some(flag) => {
-                flag.store(true, Ordering::SeqCst);
+        let entries = self.lock();
+        match entries.get(id) {
+            Some(entry) => {
+                entry.flag.store(true, Ordering::SeqCst);
                 true
             }
             None => false,
         }
     }
 
-    fn finish(&self, id: &str, flag: &Arc<AtomicBool>) {
-        let mut flags = self.lock();
-        let is_ours = flags
+    fn finish(&self, id: &str, entry: &Arc<LocalModelDownload>) {
+        let mut entries = self.lock();
+        let is_ours = entries
             .get(id)
-            .map(|existing| Arc::ptr_eq(existing, flag))
+            .map(|existing| Arc::ptr_eq(existing, entry))
             .unwrap_or(false);
         if is_ours {
-            flags.remove(id);
+            entries.remove(id);
         }
     }
+
+    /// Snapshot of all in-flight downloads (sorted by id for stable output).
+    pub fn list_in_progress(&self) -> Vec<LocalModelProgress> {
+        let entries = self.lock();
+        let mut out: Vec<LocalModelProgress> = entries
+            .iter()
+            .map(|(id, entry)| LocalModelProgress {
+                id: id.clone(),
+                bytes: entry.bytes(),
+                total: entry.total(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
+    }
 }
+
+/// Backwards-compatible alias (still re-exported by `commands/mod.rs`).
+pub type LocalModelCancels = LocalModelDownloads;
 
 // =============================================================================
 // Helpers
@@ -182,16 +248,33 @@ fn info_to_dto(info: CoreLocalModelInfo, config: &AppConfig) -> LocalModelInfo {
     }
 }
 
-/// List catalog + on-disk models and mark the configured active one.
+/// List catalog + on-disk models, mark the configured active one, and overlay
+/// `Downloading { bytes, total }` for every in-flight install (takes precedence
+/// over the on-disk status).
 pub(crate) fn list_models(
     paths: &AppPaths,
     config: &AppConfig,
+    downloads: &LocalModelDownloads,
 ) -> Result<Vec<LocalModelInfo>, String> {
     let store = ModelStore::new(models_dir(paths));
     let models = store.list().map_err(store_error)?;
+    let in_progress: HashMap<String, (u64, u64)> = downloads
+        .list_in_progress()
+        .into_iter()
+        .map(|p| (p.id, (p.bytes, p.total)))
+        .collect();
     Ok(models
         .into_iter()
-        .map(|info| info_to_dto(info, config))
+        .map(|info| {
+            let mut dto = info_to_dto(info, config);
+            if let Some((bytes, total)) = in_progress.get(&dto.id) {
+                dto.status = LocalModelStatus::Downloading {
+                    bytes: *bytes,
+                    total: *total,
+                };
+            }
+            dto
+        })
         .collect())
 }
 
@@ -252,54 +335,90 @@ fn progress_emitter(app: AppHandle, id: String) -> impl Fn(u64, u64) + Send + Sy
 }
 
 /// Core install routine, decoupled from Tauri state so it can be unit-tested.
+///
+/// Tracks progress in `downloads` *before* invoking the event/progress
+/// callback, so `list_models` already reports the latest bytes/total. A store
+/// cancellation is returned as the neutral
+/// [`LocalModelInstallOutcome::Cancelled`] result, not an error.
 pub(crate) async fn run_install(
     models_dir: &Path,
     unloader: Arc<dyn ModelUnloader>,
     id: &str,
-    cancels: &LocalModelCancels,
+    config: &AppConfig,
+    downloads: &LocalModelDownloads,
     progress: impl Fn(u64, u64) + Send + Sync,
-) -> Result<CoreLocalModelInfo, String> {
-    let flag = cancels.try_begin(id)?;
+) -> Result<LocalModelInstallOutcome, String> {
+    let entry = downloads.try_begin(id)?;
     let store = ModelStore::with_unloader(models_dir.to_path_buf(), unloader);
-    let result = store.install(id, progress, flag.as_ref()).await;
-    cancels.finish(id, &flag);
-    result.map_err(store_error)?;
-    store
-        .list()
-        .map_err(store_error)?
-        .into_iter()
-        .find(|info| info.id == id)
-        .ok_or_else(|| format!("model '{id}' is missing after install"))
+    let tracked = |bytes: u64, total: u64| {
+        entry.update_progress(bytes, total);
+        progress(bytes, total);
+    };
+    let result = store.install(id, tracked, entry.flag()).await;
+    downloads.finish(id, &entry);
+    match result {
+        Ok(_) => {
+            let info = store
+                .list()
+                .map_err(store_error)?
+                .into_iter()
+                .find(|info| info.id == id)
+                .ok_or_else(|| format!("model '{id}' is missing after install"))?;
+            Ok(LocalModelInstallOutcome::Installed {
+                model: info_to_dto(info, config),
+            })
+        }
+        Err(StoreError::Cancelled(cancelled_id)) => {
+            Ok(LocalModelInstallOutcome::Cancelled { id: cancelled_id })
+        }
+        Err(err) => Err(store_error(err)),
+    }
+}
+
+/// Verify an installed model off the async runtime: validates the id,
+/// manifest, and every file's size + sha256 on disk.
+pub(crate) async fn run_verify(models_dir: PathBuf, id: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        ModelStore::new(models_dir)
+            .verify(&id)
+            .map_err(store_error)
+    })
+    .await
+    .map_err(|e| format!("verify task failed: {e}"))?
 }
 
 // =============================================================================
 // Commands
 // =============================================================================
 
-/// List catalog entries and installed local models.
+/// List catalog entries and installed local models, including in-flight
+/// downloads (`Downloading { bytes, total }`).
 #[tauri::command]
 #[specta::specta]
-pub fn local_models_list(paths: State<'_, AppPaths>) -> Result<Vec<LocalModelInfo>, String> {
+pub fn local_models_list(
+    paths: State<'_, AppPaths>,
+    downloads: State<'_, LocalModelDownloads>,
+) -> Result<Vec<LocalModelInfo>, String> {
     let config = load_config(paths.inner());
-    list_models(paths.inner(), &config)
+    list_models(paths.inner(), &config, downloads.inner())
 }
 
 /// Download and install a catalog model. Emits `local-model-progress`.
+/// Cancellation is returned as `cancelled`, not as an error.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_model_install(
     id: String,
     app: AppHandle,
     paths: State<'_, AppPaths>,
-    cancels: State<'_, LocalModelCancels>,
+    downloads: State<'_, LocalModelDownloads>,
     host: State<'_, Arc<LocalModelHost>>,
-) -> Result<LocalModelInfo, String> {
+) -> Result<LocalModelInstallOutcome, String> {
     let dir = models_dir(paths.inner());
     let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
-    let emit = progress_emitter(app, id.clone());
-    let info = run_install(&dir, unloader, &id, cancels.inner(), emit).await?;
     let config = load_config(paths.inner());
-    Ok(info_to_dto(info, &config))
+    let emit = progress_emitter(app, id.clone());
+    run_install(&dir, unloader, &id, &config, downloads.inner(), emit).await
 }
 
 /// Request cancellation of an in-flight install. No-op when nothing is
@@ -308,10 +427,20 @@ pub async fn local_model_install(
 #[specta::specta]
 pub fn local_model_install_cancel(
     id: String,
-    cancels: State<'_, LocalModelCancels>,
+    downloads: State<'_, LocalModelDownloads>,
 ) -> Result<(), String> {
-    cancels.cancel(&id);
+    downloads.cancel(&id);
     Ok(())
+}
+
+/// Verify an installed model's manifest and files (size + sha256) on disk.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_model_verify(
+    id: String,
+    paths: State<'_, AppPaths>,
+) -> Result<(), String> {
+    run_verify(models_dir(paths.inner()), id).await
 }
 
 /// Import a model from a local folder or an https manifest URL.
@@ -416,7 +545,7 @@ mod tests {
         config.active_provider = "local".to_string();
         config.local_backend = "gigaam-v4-rnnt-int8".to_string();
 
-        let models = list_models(&paths, &config).unwrap();
+        let models = list_models(&paths, &config, &LocalModelDownloads::default()).unwrap();
         let gigaam = models
             .iter()
             .find(|m| m.id == "gigaam-v4-rnnt-int8")
@@ -440,7 +569,7 @@ mod tests {
         let (_dir, paths) = temp_paths();
         let config = AppConfig::default();
         assert_ne!(config.active_provider, "local");
-        let models = list_models(&paths, &config).unwrap();
+        let models = list_models(&paths, &config, &LocalModelDownloads::default()).unwrap();
         assert!(models.iter().all(|m| !m.is_active));
     }
 
@@ -456,7 +585,7 @@ mod tests {
             .import_folder(&src)
             .unwrap();
 
-        let models = list_models(&paths, &AppConfig::default()).unwrap();
+        let models = list_models(&paths, &AppConfig::default(), &LocalModelDownloads::default()).unwrap();
         let imported = models
             .iter()
             .find(|m| m.id == "my-whisper")
@@ -485,63 +614,174 @@ mod tests {
     }
 
     #[test]
-    fn cancel_state_marks_active_flag_and_releases_after_finish() {
-        let cancels = LocalModelCancels::default();
-        let flag = cancels.try_begin("demo").unwrap();
-        assert!(!flag.load(Ordering::SeqCst));
+    fn download_state_marks_active_flag_tracks_progress_and_releases_after_finish() {
+        let downloads = LocalModelDownloads::default();
+        let entry = downloads.try_begin("demo").unwrap();
+        assert!(!entry.is_cancelled());
+        assert_eq!(entry.bytes(), 0);
+        assert_eq!(entry.total(), 0);
         // A second concurrent install of the same id is rejected.
-        assert!(cancels.try_begin("demo").is_err());
+        assert!(downloads.try_begin("demo").is_err());
 
-        assert!(cancels.cancel("demo"));
-        assert!(flag.load(Ordering::SeqCst));
+        entry.update_progress(42, 100);
+        assert_eq!(
+            downloads.list_in_progress(),
+            vec![LocalModelProgress {
+                id: "demo".to_string(),
+                bytes: 42,
+                total: 100,
+            }]
+        );
 
-        cancels.finish("demo", &flag);
+        assert!(downloads.cancel("demo"));
+        assert!(entry.is_cancelled());
+
+        downloads.finish("demo", &entry);
+        assert!(downloads.list_in_progress().is_empty());
         // After finishing the id can be installed again, starting uncancelled.
-        let fresh = cancels.try_begin("demo").unwrap();
-        assert!(!fresh.load(Ordering::SeqCst));
+        let fresh = downloads.try_begin("demo").unwrap();
+        assert!(!fresh.is_cancelled());
+        downloads.finish("demo", &fresh);
     }
 
     #[tokio::test]
-    async fn run_install_with_pre_cancelled_flag_aborts_without_network() {
+    async fn run_install_with_pre_cancelled_flag_returns_cancelled_outcome() {
         let (dir, _paths) = temp_paths();
         let models_dir = dir.path().join("models");
-        let cancels = LocalModelCancels::default();
+        let downloads = LocalModelDownloads::default();
         // Request cancellation as soon as the store reports the initial
         // progress tick (before any HTTP request is issued).
-        let err = run_install(
+        let outcome = run_install(
             &models_dir,
             Arc::new(NoopUnloader),
             "gigaam-v4-rnnt-int8",
-            &cancels,
+            &AppConfig::default(),
+            &downloads,
             |bytes, total| {
                 if bytes == 0 {
-                    cancels.cancel("gigaam-v4-rnnt-int8");
+                    downloads.cancel("gigaam-v4-rnnt-int8");
                 }
                 let _ = total;
             },
         )
         .await
-        .unwrap_err();
-        assert_eq!(err, "Download cancelled");
+        .unwrap();
+        assert_eq!(
+            outcome,
+            LocalModelInstallOutcome::Cancelled {
+                id: "gigaam-v4-rnnt-int8".to_string(),
+            }
+        );
         assert!(!models_dir.join("gigaam-v4-rnnt-int8").exists());
         assert!(!models_dir.join("gigaam-v4-rnnt-int8.tmp").exists());
-        // The cancel slot is released after failure.
-        assert!(cancels.try_begin("gigaam-v4-rnnt-int8").is_ok());
+        // The download slot is released after cancellation.
+        assert!(downloads.list_in_progress().is_empty());
+        let fresh = downloads.try_begin("gigaam-v4-rnnt-int8").unwrap();
+        downloads.finish("gigaam-v4-rnnt-int8", &fresh);
+    }
+
+    #[tokio::test]
+    async fn list_models_reports_downloading_while_install_in_progress() {
+        let (_dir, paths) = temp_paths();
+        let config = AppConfig::default();
+        let downloads = LocalModelDownloads::default();
+        let observed: Mutex<Option<Vec<LocalModelInfo>>> = Mutex::new(None);
+        let outcome = run_install(
+            &models_dir(&paths),
+            Arc::new(NoopUnloader),
+            "gigaam-v4-rnnt-int8",
+            &config,
+            &downloads,
+            |bytes, total| {
+                if bytes == 0 {
+                    assert!(total > 0, "catalog total should be reported");
+                    *observed.lock().unwrap() =
+                        Some(list_models(&paths, &config, &downloads).unwrap());
+                    // Stop before any HTTP request is issued.
+                    downloads.cancel("gigaam-v4-rnnt-int8");
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            LocalModelInstallOutcome::Cancelled {
+                id: "gigaam-v4-rnnt-int8".to_string(),
+            }
+        );
+
+        let models = observed.lock().unwrap().take().unwrap();
+        let gigaam = models
+            .iter()
+            .find(|m| m.id == "gigaam-v4-rnnt-int8")
+            .unwrap();
+        assert!(
+            matches!(
+                gigaam.status,
+                LocalModelStatus::Downloading { bytes: 0, total } if total > 0
+            ),
+            "unexpected status: {:?}",
+            gigaam.status
+        );
+
+        // After cancellation the overlay is gone.
+        let after = list_models(&paths, &config, &downloads).unwrap();
+        let gigaam_after = after
+            .iter()
+            .find(|m| m.id == "gigaam-v4-rnnt-int8")
+            .unwrap();
+        assert_eq!(gigaam_after.status, LocalModelStatus::NotInstalled);
     }
 
     #[tokio::test]
     async fn run_install_unknown_id_returns_not_found_error() {
         let (dir, _paths) = temp_paths();
-        let cancels = LocalModelCancels::default();
+        let downloads = LocalModelDownloads::default();
         let err = run_install(
             &dir.path().join("models"),
             Arc::new(NoopUnloader),
             "does-not-exist",
-            &cancels,
+            &AppConfig::default(),
+            &downloads,
             |_bytes, _total| {},
         )
         .await
         .unwrap_err();
         assert!(err.contains("not found"), "unexpected: {err}");
+    }
+
+    #[tokio::test]
+    async fn run_verify_accepts_installed_model_and_reports_tampered_file() {
+        let (dir, paths) = temp_paths();
+        let models_dir = models_dir(&paths);
+        let src = dir.path().join("my-verify");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("tiny-encoder.onnx"), b"encoder-bytes").unwrap();
+        std::fs::write(src.join("tiny-decoder.onnx"), b"decoder-bytes").unwrap();
+        std::fs::write(src.join("tiny-tokens.txt"), b"a\nb\n").unwrap();
+        ModelStore::new(models_dir.clone())
+            .import_folder(&src)
+            .unwrap();
+
+        run_verify(models_dir.clone(), "my-verify".to_string())
+            .await
+            .unwrap();
+
+        // Same size, different content: sha256 mismatch reported with file name.
+        std::fs::write(
+            models_dir.join("my-verify/tiny-encoder.onnx"),
+            b"tampered-byte",
+        )
+        .unwrap();
+        let err = run_verify(models_dir.clone(), "my-verify".to_string())
+            .await
+            .unwrap_err();
+        assert!(err.contains("tiny-encoder.onnx"), "unexpected: {err}");
+
+        let missing = run_verify(models_dir, "no-such-model".to_string())
+            .await
+            .unwrap_err();
+        assert!(missing.contains("not found"), "unexpected: {missing}");
     }
 }

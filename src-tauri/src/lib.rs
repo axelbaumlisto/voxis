@@ -165,6 +165,7 @@ pub fn specta_bindings_builder() -> tauri_specta::Builder<tauri::Wry> {
         crate::commands::local_models::local_model_import,
         crate::commands::local_models::local_model_remove,
         crate::commands::local_models::local_model_set_active,
+        crate::commands::local_models::local_model_verify,
         crate::commands::onboarding::is_first_run,
         crate::commands::onboarding::mark_first_run_complete,
         // overlay
@@ -267,7 +268,7 @@ pub fn run() {
     }
 
     let builder = tauri::Builder::default()
-        .manage(commands::local_models::LocalModelCancels::default())
+        .manage(commands::local_models::LocalModelDownloads::default())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())

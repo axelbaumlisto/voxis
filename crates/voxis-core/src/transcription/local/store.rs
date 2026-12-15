@@ -110,6 +110,8 @@ pub enum StoreError {
     MissingUrl { path: String },
     #[error("file missing from import folder: {0}")]
     MissingFile(String),
+    #[error("model verification failed: {0}")]
+    VerifyFailed(String),
 }
 
 /// Persistent model store rooted at `<models_dir>`.
@@ -370,6 +372,29 @@ impl ModelStore {
         }
         let cancel = AtomicBool::new(false);
         self.install_manifest(manifest, &|_, _| {}, &cancel).await
+    }
+
+    /// Verify an installed model: validate the id, parse + validate
+    /// `<dir>/<id>/manifest.json`, and check every `files[]` entry (size and
+    /// sha256) on disk. Returns [`StoreError::NotFound`] when the model or its
+    /// manifest is missing, and a file-specific error when a file is missing,
+    /// mis-sized, or has a sha256 mismatch.
+    pub fn verify(&self, id: &str) -> Result<(), StoreError> {
+        validate_model_id(id)?;
+        let dir = self.dir.join(id);
+        let manifest_path = dir.join("manifest.json");
+        if !manifest_path.is_file() {
+            return Err(StoreError::NotFound(id.to_string()));
+        }
+        let text = fs::read_to_string(&manifest_path)?;
+        let manifest = LocalModelManifest::parse(&text)?;
+        if manifest.id != id {
+            return Err(StoreError::VerifyFailed(format!(
+                "manifest id '{}' does not match folder '{id}'",
+                manifest.id
+            )));
+        }
+        verify_manifest_files_on_disk(&dir, &manifest)
     }
 
     /// Remove an installed model directory.
@@ -2287,6 +2312,77 @@ mod tests {
     // -----------------------------------------------------------------------
     // list
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn verify_accepts_installed_model_with_matching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest("verify-ok", vec![file_entry("encoder.onnx", b"abc", None)]);
+        write_file(
+            &dir.path().join("verify-ok/manifest.json"),
+            serde_json::to_string(&manifest).unwrap().as_bytes(),
+        );
+        write_file(&dir.path().join("verify-ok/encoder.onnx"), b"abc");
+
+        store.verify("verify-ok").unwrap();
+    }
+
+    #[test]
+    fn verify_reports_tampered_file_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest("verify-bad", vec![file_entry("encoder.onnx", b"abc", None)]);
+        write_file(
+            &dir.path().join("verify-bad/manifest.json"),
+            serde_json::to_string(&manifest).unwrap().as_bytes(),
+        );
+        // Same size, different content: caught by sha256 only.
+        write_file(&dir.path().join("verify-bad/encoder.onnx"), b"abd");
+
+        let err = store.verify("verify-bad").unwrap_err();
+        assert!(
+            matches!(&err, StoreError::ShaMismatch { path, .. } if path == "encoder.onnx"),
+            "unexpected: {err:?}"
+        );
+        assert!(err.to_string().contains("encoder.onnx"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn verify_reports_size_mismatch_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest("verify-size", vec![file_entry("encoder.onnx", b"abc", None)]);
+        write_file(
+            &dir.path().join("verify-size/manifest.json"),
+            serde_json::to_string(&manifest).unwrap().as_bytes(),
+        );
+        write_file(&dir.path().join("verify-size/encoder.onnx"), b"abcd");
+
+        let err = store.verify("verify-size").unwrap_err();
+        assert!(
+            matches!(&err, StoreError::SizeMismatch { path, .. } if path == "encoder.onnx"),
+            "unexpected: {err:?}"
+        );
+        assert!(err.to_string().contains("encoder.onnx"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn verify_reports_missing_manifest_and_unknown_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+
+        let unknown = store.verify("not-installed").unwrap_err();
+        assert!(matches!(unknown, StoreError::NotFound(_)), "unexpected: {unknown:?}");
+
+        // Folder exists but has no manifest.json.
+        write_file(&dir.path().join("no-manifest/encoder.onnx"), b"abc");
+        let missing = store.verify("no-manifest").unwrap_err();
+        assert!(matches!(missing, StoreError::NotFound(_)), "unexpected: {missing:?}");
+
+        // Invalid path id is rejected before touching disk.
+        let invalid = store.verify("../evil").unwrap_err();
+        assert!(matches!(invalid, StoreError::InvalidId(_)), "unexpected: {invalid:?}");
+    }
 
     #[test]
     fn list_empty_store_reports_catalog_entries_not_installed() {
