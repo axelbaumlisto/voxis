@@ -1,0 +1,410 @@
+# Local ASR Models (in-process, sherpa-onnx)
+
+> **TL;DR — Voxis can transcribe entirely on-device with a model running
+> inside the app process (no separate server, no Python). Pick a model in
+> Settings → Provider → Local, or import your own (folder or HTTPS
+> manifest). The cloud transcription path (Groq / OpenAI-compatible
+> `api_url_override`, see [SELF_HOSTED_TRANSCRIPTION.md](SELF_HOSTED_TRANSCRIPTION.md))
+> is unchanged.**
+
+This document is the reference for the local transcription feature: how it
+is wired into the configuration, the bundled model catalog, the
+`manifest.json` schema, bringing your own model, on-disk layout and
+lifecycle, security caveats, third-party licenses, and build/development
+notes. The design plan and measurements live in `research/local-asr/`.
+
+---
+
+## Overview
+
+- Local ASR is implemented in `crates/voxis-core/src/transcription/local/`
+  behind the optional Cargo feature **`local-asr`** of `voxis-core`, which
+  `src-tauri` (`voice`) enables for desktop builds. The iOS / no-feature
+  build of `voxis-core` never pulls the native stack.
+- Inference uses the embeddable [`sherpa-onnx`](https://github.com/k2-fsa/sherpa-onnx)
+  runtime (crate `sherpa-onnx` 2.0.4, default `static` linkage), an
+  in-process ONNX-based recognizer that covers the `nemo_transducer` and
+  `whisper` architectures.
+- The cloud path is the existing HTTP client (`CloudProvider`); it is not
+  modified by this feature. `resolve_provider()` in
+  `transcription/mod.rs` is the single branch point: `active_provider ==
+  "local"` → `LocalProvider`, anything else → cloud.
+- One long-lived `LocalModelHost` (Tauri-managed state) owns a single-slot
+  engine cache: the active model is loaded lazily on first use, inference
+  runs on a blocking thread (`spawn_blocking`, 5-minute timeout), and an
+  in-flight transcription keeps its own engine handle so switching the
+  active model mid-recording does not break it. Local audio is capped at
+  1800 seconds (30 min) before decode/inference.
+- Desktop-only. Streaming/partial results are not supported (see
+  [Limitations](#limitations-and-out-of-scope)).
+
+---
+
+## Configuration
+
+No new `AppConfig` fields were added; the existing three fields are reused:
+
+| Field | Values | Meaning |
+|---|---|---|
+| `active_provider` | `"groq"`, `"openai"` = cloud; `"local"` = local | Selects the transcription provider. Default `"groq"`. |
+| `cloud_provider` | `"groq"` / `"openai"` | Informational cloud label, as before. |
+| `local_backend` | local model id, e.g. `"gigaam-v4-rnnt-int8"` | Which installed local model to use when `active_provider == "local"`. Default `"gigaam-v4-rnnt-int8"` (`DEFAULT_LOCAL_BACKEND`). |
+
+Notes:
+
+- **Legacy values.** Existing configs may contain `local_backend` values
+  from older builds (`"mlx"`, `"faster-whisper"`, `"whisper_cpp"`). With
+  `active_provider == "local"` they resolve to
+  `TranscriptionError::ModelNotInstalled(<id>)` until the user selects or
+  installs a real model; the UI shows a "choose a model" banner.
+- **Provider-aware gates.** When the local provider is active,
+  `api_key` is not required and the 25 MB cloud upload limit does not
+  apply (the 1800-second local cap replaces it). The cloud path keeps its
+  existing API-key and size checks.
+- **Capabilities.** Language and "translate to English" options follow the
+  active model's manifest: `translate_to_english` is honoured only for
+  models with `capabilities.translate == true` (Whisper); for
+  `nemo_transducer` it is ignored and the Settings UI greys it out.
+  Unsupported `language` values are ignored best-effort.
+- Failed local transcriptions are saved with the provider label
+  `local:<model-id>` in failed-audio metadata (instead of
+  `cloud_provider`).
+- Selecting a model (`local_model_set_active`) sets both `local_backend`
+  and `active_provider = "local"`. Removing the active model resets
+  `active_provider` to `"groq"`.
+
+---
+
+## Bundled model catalog
+
+The catalog is embedded in `voxis-core` (`transcription/local/catalog.json`,
+compiled in via `include_str!` and validated at load time). It contains two
+entries:
+
+| id | architecture | languages | size | license | runtime | notes |
+|---|---|---|---|---:|---|---|---|
+| `gigaam-v4-rnnt-int8` | `nemo_transducer` | ru, en | 247 MB (247,400,177 B) | MIT | `feature_dim: 64`, `num_threads: 4` | **Default.** Best Russian accuracy/speed on CPU; no translate. |
+| `whisper-large-v3-turbo-int8` | `whisper` | 99 (incl. ru, en) | 1.04 GB (1,036,613,791 B) | MIT (upstream `openai/whisper`) | `num_threads: 4` (feature_dim default 80) | Multilingual + translate (`task=translate`). **Slow on CPU.** |
+
+Details:
+
+- **GigaAM-v4** is the sherpa-onnx export of `ai-sage/GigaAM-v4` (RNN-T,
+  int8): `encoder.int8.onnx` 240,077,125 B + `decoder.onnx` 4,600,143 B +
+  `joiner.onnx` 2,712,927 B + `tokens.txt` 9,982 B. Hosted at
+  `csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28`,
+  pinned to commit `963201ca6ea635f0c37efa8b1d1ab62f9b47cdb1`. It requires
+  `runtime.feature_dim = 64` (the encoder's mel-bin frontend is fixed at
+  64; see the manifest note below).
+- **Whisper large-v3-turbo** is the int8 sherpa-onnx export of
+  `openai/whisper` large-v3-turbo: `turbo-encoder.int8.onnx` 674,716,297 B
+  + `turbo-decoder.int8.onnx` 361,080,764 B + `turbo-tokens.txt` 816,730 B,
+  hosted at `csukuangfj/sherpa-onnx-whisper-turbo`, pinned to commit
+  `2ca6ff69fc878651b770880507669577ac41c2ff`. Its license is the upstream
+  `openai/whisper` MIT license — the Hugging Face re-host repository ships
+  no `LICENSE` or `README`, so provenance is from upstream.
+- All catalog entries carry real `size` and lowercase-hex `sha256` for
+  every file, and every URL points at a Hugging Face
+  `resolve/<40-hex-commit>/<file>` path (tested). No token is needed to
+  download: HF answers anonymously with a redirect to its CDN.
+- **G0b quality and speed** (int8 ONNX via sherpa-onnx, CPU 4 threads,
+  100 Russian TTS/noise clips — 25 per condition; WER %):
+
+  | Model | clean | SNR 10 dB | SNR 5 dB | SNR 0 dB | RTF (CPU) | Peak RSS |
+  |---|---:|---:|---:|---:|---:|---:|
+  | GigaAM-v4 RNN-T int8 | 4.9 | 5.3 | 6.1 | 12.6 | ~0.032 | 438 MiB |
+  | Whisper large-v3-turbo int8 | 5.2 | 9.9 | 23.0 | 47.9 | ~0.55 | 2.2 GiB |
+
+  GigaAM beats Whisper on every noise condition while being ~17× faster, so
+  it is the default. Whisper remains in the catalog for its 99 languages
+  and translate support, with a slow-on-CPU penalty (`RTF ≈ 0.55`, ~2 s
+  per short phrase, ~1.04 GB on disk).
+- **Whisper fix in the engine.** sherpa-onnx's default
+  `max_tokens_per_second` (6) truncates Russian speech mid-sentence and
+  the Rust `OfflineWhisperModelConfig` default `tail_paddings = 0` clips
+  tails. The sherpa engine sets the per-stream option
+  `max_tokens_per_second = 12` and `tail_paddings = -1` (the C++ default)
+  for `whisper` models.
+
+---
+
+## Manifest schema (`manifest.json`)
+
+Every installed model directory contains a `manifest.json` describing its
+files and runtime settings. Catalog entries use the same schema.
+
+```json
+{
+  "schema": 1,
+  "id": "gigaam-v4-rnnt-int8",
+  "name": "GigaAM-v4 RNN-T (RU/EN, int8)",
+  "version": "2026-11-28",
+  "license": "MIT",
+  "engine": "sherpa-onnx",
+  "architecture": "nemo_transducer",
+  "languages": ["ru", "en"],
+  "capabilities": { "translate": false },
+  "files": [
+    {
+      "path": "encoder.int8.onnx",
+      "size": 240077125,
+      "sha256": "<64 lowercase hex>",
+      "url": "https://huggingface.co/.../resolve/<40-hex-commit>/encoder.int8.onnx"
+    }
+  ],
+  "config": {
+    "encoder": "encoder.int8.onnx",
+    "decoder": "decoder.onnx",
+    "joiner": "joiner.onnx",
+    "tokens": "tokens.txt"
+  },
+  "runtime": { "num_threads": 4, "feature_dim": 64 }
+}
+```
+
+Top-level fields: `schema`, `id`, `name`, `version`, `license`, `engine`,
+`architecture`, `languages`, `capabilities`, `files`, `config`, `runtime`
+(optional; defaults apply when absent). Each `files[]` entry has `path`,
+`size`, `sha256` and an optional `url`. `config` is a map of role names
+(`encoder`, `decoder`, `joiner` for transducer, `tokens`; Whisper has no
+`joiner`) to relative file paths. `runtime` accepts `num_threads`,
+`provider`, `feature_dim`, `sample_rate`, `decoding_method`.
+
+Validation rules (`LocalModelManifest::validate`):
+
+- `schema == 1`.
+- `engine == "sherpa-onnx"`.
+- `architecture` is one of `nemo_transducer`, `whisper`.
+- `id` matches `^[a-z0-9][a-z0-9._-]{0,63}$` (1–64 chars), is not `.` or
+  `..`, and **does not end in `.tmp` or `.old`** — those suffixes (and
+  leading-dot folder names) are reserved for the store's scratch folders.
+  Interior occurrences (e.g. `my.tmp.model`) are allowed.
+- Every `files[].path` and every `config.*` value is a relative path: no
+  `..` component, no leading `/`, no drive/root prefix, no backslash.
+- Every `files[].sha256` is exactly 64 lowercase hex characters;
+  `files[].size > 0`.
+- `files[].url`, when present, must start with `https://` and be
+  non-empty. It may be omitted for folder imports (files are already on
+  disk and verified locally); it is required for URL imports/installs.
+- **Every** `config.*` path must appear in `files[]` (the reverse is not
+  required — `files[]` may list extra files).
+- `languages` is a non-empty list.
+- `runtime`: `num_threads > 0` (default `4`); `provider` must be `"cpu"`
+  (the only supported provider in this iteration); `feature_dim` defaults
+  to `80`; `sample_rate` defaults to `16000`; `decoding_method` is
+  optional and passed through to sherpa.
+- `capabilities.translate` defaults to `false`; when true on a Whisper
+  model, the engine switches sherpa's task to `translate`.
+
+> **Feature dimension note.** The default `feature_dim = 80` is right for
+> Whisper, but **GigaAM-v4 needs `runtime.feature_dim = 64`**. The bundled
+> catalog sets this correctly. For a self-imported model whose frontend is
+> not 80-bin, you must set `runtime.feature_dim` manually in its
+> `manifest.json` (see [Bring your own model](#bring-your-own-model-byo)).
+
+---
+
+## Bring your own model (BYO)
+
+Settings → Provider → Local → **Import model** accepts either a local
+folder path or an `https://` URL to a manifest. `http://` URLs are
+rejected.
+
+### Import from a folder
+
+- **Folder with `manifest.json`:** the manifest is parsed and validated,
+  every listed file is checked on disk (existence, size, sha256), and the
+  folder is copied to `<app data>/models/<id>/`. The manifest is
+  re-serialized into the installed copy.
+- **Folder without `manifest.json`:** the layout is auto-detected from the
+  filenames:
+  - `nemo_transducer`: `encoder*.onnx` + `decoder*.onnx` + `joiner*.onnx`
+    + `tokens.txt`
+  - `whisper`: `*encoder*.onnx` + `*decoder*.onnx` + `*tokens*.txt`
+  - When several candidates match, a `.int8.` file is preferred; otherwise
+    the lexicographically first match is used. Unknown layouts fail with an
+    error listing the expected files and the files found.
+- For auto-detected imports, `size`/`sha256` are computed from the files,
+  a manifest is generated (`name` = folder name, `version` "1",
+  `license` "Unknown", `languages` `["und"]`, `translate` enabled for
+  Whisper layouts, runtime defaults), and an `id` **slug** is derived from
+  the folder name: ASCII lowercase `[a-z0-9-]`, basic Cyrillic
+  transliteration, collapsed separators, truncated to 64 chars (`model`
+  as fallback).
+- **The source folder is not modified.** Files are copied (symlinks are
+  skipped); `manifest.json` is written only into the installed model
+  directory.
+- **No shadowing.** If the chosen id (slug or manifest `id`) collides with
+  a catalog id or an already installed model, the import is refused with
+  `id already taken: '<id>'` — rename the folder or change the manifest
+  `id`. Catalog entries cannot be overridden this way.
+
+### Import from a URL
+
+`https://…/manifest.json` is downloaded and validated; the `id` must be
+free (same collision rule), every listed file must have an `https` URL,
+and files are downloaded into `<models>/<id>.tmp/`, verified by size and
+sha256, then atomically renamed into `<models>/<id>/`.
+
+### BYO limitations
+
+- **Non-80-bin frontends need a manual `runtime.feature_dim`.** The
+  auto-detected manifest uses the default `80`; a GigaAM-style transducer
+  with `feature_dim = 64` will fail at inference unless you edit its
+  installed `manifest.json` (or provide one with the correct value). The
+  ONNX Runtime shape error is surfaced to the user as-is.
+- There is no catalog shadowing; give a custom model its own `id`.
+- Imported models are listed alongside catalog entries but have no
+  "Download" button (they are already local); they can be selected, removed,
+  and their status is re-checked on list.
+
+---
+
+## Storage layout and lifecycle
+
+- Models live under **`<app data>/models/<id>/`** (`manifest.json` +
+  model files), where `<app data>` is the app's config/data directory
+  (`paths.config_dir()`), next to `config.db`, `history.db`, etc.
+- Scratch folders in the same directory:
+  - `<id>.tmp/` — in-progress downloads/imports
+  - `<id>.old/` — previous model moved aside during a reinstall swap
+  - Hidden folders (leading `.`) and `*.tmp` / `*.old` folders are ignored
+    by the model list scan.
+- **Install / reinstall:** precheck free disk space (`>= sum of files[].size`;
+  uses `statvfs` on Unix and is skipped on platforms without it), then
+  download each file into `.tmp/`. On success, files are verified (size +
+  sha256), `manifest.json` is written into the staging folder, and the
+  folder is atomically renamed into place. Reinstalling an existing model
+  first moves it to `.old/` and restores it if the swap fails. On any
+  error or cancellation the `.tmp/` folder is removed.
+- **Progress and cancel:** `local-model-progress {id, bytes, total}` events
+  are emitted throttled (≥1% step or ≥500 ms, i.e. roughly 10 Hz);
+  `local_model_install_cancel(id)` flips an in-flight install's cancel flag.
+- **No resume:** there is no HTTP Range resume in v1. A dropped connection
+  discards `.tmp/` and the next attempt starts from zero (247 MB–1.04 GB).
+- **List/status:** `local_models_list` returns catalog entries plus
+  on-disk folders (`id, name, size_bytes, license, languages,
+  capabilities, status: not_installed | installed | broken{reason},
+  is_active, is_builtin`). Status checks verify that every declared file
+  exists with the declared size; sha256 is verified at install/import time,
+  not on every list.
+- **Remove:** `local_model_remove(id)` calls the host's `unload_if(id)`
+  first, then deletes the folder. If an in-flight transcription still holds
+  an engine handle (`Arc` reference count > 1), removal fails with
+  `model '<id>' is in use; try again after the current recording
+  finishes` and leaves the files intact. (The blocking inference task is not
+  cancelled by the 5-minute timeout, so the slot stays busy until it
+  actually finishes.) If the removed model was the active local backend,
+  `active_provider` is reset to `"groq"`.
+- **Model switch while recording:** the active engine is cached in one
+  slot; a request holds its own clone for the duration of inference, so
+  switching the selected model does not corrupt or fail the in-flight one;
+  the next transcription picks up the new model.
+
+---
+
+## Security notes
+
+- **sha256 means integrity, not authenticity.** Manifests are
+  user-controlled input (BYO folder/URL) and the sha256 values live inside
+  the manifest itself. Verification proves the downloaded/copied bytes
+  match the manifest; it does **not** prove the manifest came from a
+  trusted party. Treat a manifest URL as code-execution-equivalent input
+  (it points at native ONNX model files) and only import from sources you
+  trust.
+- **HTTPS only.** Manifest file URLs and manifest URLs must start with
+  `https://`; `http://` is rejected. HTTP redirects are followed up to 10
+  hops. The bundled catalog additionally pins every URL to a 40-hex commit.
+- **No path traversal.** Model ids are validated with the strict regex and
+  cannot be `.`/`..` or end in `.tmp`/`.old`; all manifest paths must be
+  relative with no `..` or root prefixes; folder import skips symlinks;
+  the id is re-validated defensively before being used as a directory name.
+- The model manifest parser rejects unsupported schemas/engines/
+  architectures and non-CPU runtime providers.
+
+---
+
+## Third-party components and licenses
+
+- **`sherpa-onnx` / `sherpa-onnx-sys` 2.0.4** — Apache License 2.0.
+  Linking it into the app triggers the Apache-2.0 attribution/NOTICE
+  obligation: keep the upstream license/NOTICE text in the distribution
+  (and any `NOTICE` section for bundled binaries).
+- **Catalog models** — MIT (GigaAM-v4 export; Whisper large-v3-turbo from
+  upstream `openai/whisper`). See the catalog table for the HF re-host
+  provenance caveat on Whisper.
+- **ONNX Runtime ×2.** `ort` (via `vad-rs`, ONNX Runtime 1.24.2 static) is
+  already linked for Silero VAD; `sherpa-onnx-sys` static adds its own
+  ONNX Runtime 1.28.2 archive. Both export `_OrtGetApiBase`. The G0 spike
+  on macOS arm64 found exactly one `_OrtGetApiBase` symbol resolving to
+  sherpa's ORT 1.28.2, with both VAD and ASR producing correct output in
+  one process. Versions/struct layouts are compatible in practice, but the
+  linker's choice depends on archive order and platform, so **Linux and
+  Windows are CI gates**: confirm link + correct VAD and ASR output there
+  (and Windows `cargo-xwin`/`lld-link` linking with sherpa's `/MT` static
+  CRT vs Rust's `/MD`). If a platform picks ORT 1.24.2 instead, fall back
+  to sherpa's `shared` feature or another plan recorded in
+  `research/local-asr/G0-report.md`.
+- Static linkage adds roughly 20–29 MB to the release binary (macOS arm64
+  spike: ~27–29 MB total demo binary) — acceptable for desktop; iOS never
+  enables the feature.
+
+---
+
+## Build and development
+
+- **Feature:** `voxis-core` has optional dependencies `sherpa-onnx = 2.0.4`,
+  `rubato = 5.1.1`, `tokio` grouped under
+  `local-asr = ["dep:sherpa-onnx", "dep:rubato", "dep:tokio"]`. `src-tauri`
+  enables `features = ["rdev", "local-asr"]`; `cargo check -p voxis-core`
+  without the feature stays clean (this is the iOS-purity path).
+- **MSRV:** the declared `rust-version = "1.77.2"` applies to the
+  no-feature build (including iOS). Enabling `local-asr` raises the
+  **effective** MSRV of that build to **>= 1.88**: `sherpa-onnx-sys` pulls
+  the build dependency `zip` 9 (needs rustc ≥ 1.88), and `rubato` 5.x
+  declares `rust-version = 1.87`. Desktop builds with the feature therefore
+  need Rust 1.88+.
+- **Build-time downloads (anonymous):** on every clean build,
+  `ort-sys` (via `vad-rs`) downloads prebuilt ONNX Runtime archives
+  (`cdn.pyke.io`) and `sherpa-onnx-sys` downloads prebuilt static archives
+  from GitHub Releases. The versions are pinned by the crate versions, but
+  the downloads are network-dependent; an offline build needs a warm Cargo
+  cache (or vendored dependencies). CI builds already require network.
+- **Golden end-to-end tests (opt-in, ignored):**
+
+  ```bash
+  cargo test -p voxis-core --features local-asr --test local_asr_golden -- --ignored --nocapture
+  ```
+
+  `VOXIS_LOCAL_MODEL_DIR` points to a models root laid out like
+  `<app data>/models/` (`<root>/<id>/manifest.json` + files). For
+  convenience it also accepts the raw G0b download layout
+  (`<root>/gigaam/` + `<root>/whisper/` with no manifests) and stages a
+  temporary root with symlinks and the bundled catalog manifests. If unset,
+  the tests return early and are skipped; if set but the model/WAV is
+  missing, they fail with the checked paths. `VOXIS_LOCAL_GOLDEN_WAV`
+  overrides the default TTS fixture path. Each run prints the GigaAM and
+  Whisper transcriptions plus cold/warm RTF.
+- Unit/store tests run with the feature:
+  `cargo test -p voxis-core --features local-asr`.
+
+---
+
+## Limitations and out of scope
+
+- **No streaming** / partial results, no diarization.
+- **CPU only** — no non-CPU execution providers (CoreML, CUDA, DirectML);
+  `runtime.provider` rejects anything except `"cpu"`.
+- **No auto-update** of downloaded models — reinstall/import replaces an
+  existing model manually.
+- **No signed manifests** — integrity via sha256 only, no authenticity
+  guarantees.
+- **Desktop only** — the `local-asr` feature is not enabled for
+  iOS/mobile plugin builds; cloud transcription is unchanged there.
+- **No download resume** (Range requests out of scope), no HF mirrors.
+- **No local LLM post-processing** (only ASR is local); dictionary /
+  post-processing pipeline is unchanged.
+- **Translate** only for Whisper (`capabilities.translate`); not for
+  `nemo_transducer`.
+- Auto-detected BYO manifests default to `feature_dim = 80`; non-80-bin
+  frontends need a manual `runtime.feature_dim`.
+- Catalog shadowing is forbidden: a user model cannot reuse a catalog id.

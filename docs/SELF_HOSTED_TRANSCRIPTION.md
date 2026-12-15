@@ -2,17 +2,52 @@
 
 > **TL;DR — Voxis speaks the standard OpenAI-compatible `/audio/transcriptions`
 > protocol. Point `api_url_override` at any server implementing that same
-> contract (cloud or self-hosted) and it works. No code changes required,
-> and none are planned — see "Why we don't ship this built-in" below.**
+> contract (cloud or self-hosted) and it works. No code changes required.
+> Separately, Voxis now also ships a built-in in-process local ASR path
+> (see [LOCAL_MODELS.md](LOCAL_MODELS.md)); it is an additional option and
+> does not change this contract.**
 
 This is the hands-on companion for running Voxis against something other
 than the default Groq endpoint: another cloud provider, or a fully local
 self-hosted Whisper server. If you just want the default Groq setup, see
 the main [README.md](../README.md#configuration-and-credentials) instead.
 
+For completely on-device transcription without running any server, Voxis
+now also has a built-in local ASR path — see
+[Built-in local models](#built-in-local-models-in-process) below and
+[LOCAL_MODELS.md](LOCAL_MODELS.md) for the full reference.
+
+---
+
+## Built-in local models (in-process)
+
+Since the local-ASR feature landed, Voxis can run ASR models *inside the
+app process* via the embedded sherpa-onnx runtime, with no external server
+and no Python. Choose **Settings → Provider → Local (on-device)**, download
+a catalog model (e.g. GigaAM-v4 RNN-T int8 for Russian/English), or import
+your own model folder / HTTPS manifest. Audio never leaves the machine on
+this path.
+
+This is a separate, additive path: the OpenAI-compatible
+`api_url_override` contract described in this document remains fully
+supported and unchanged, and `active_provider` chooses between cloud and
+local. See [LOCAL_MODELS.md](LOCAL_MODELS.md) for configuration, catalog,
+manifest schema, BYO import, security notes, and limitations.
+
 ---
 
 ## Why we don't ship this built-in
+
+> **Update:** this section records the original reasoning for keeping
+> transcription a thin HTTP client and not bundling a per-platform engine.
+> The decision was deliberately revised when local ASR models were added:
+> GigaAM-v4 on noisy Russian speech is substantially better than Whisper
+> (see `research/local-asr/` measurements), and requiring an external
+> server (Docker/speaches) was unacceptable UX for dictation. The built-in
+> local path is generic and platform-independent (sherpa-onnx + ONNX
+> models, no macOS/Windows-native speech APIs), and the `api_url_override`
+> extension point still works exactly as described below. See
+> [LOCAL_MODELS.md](LOCAL_MODELS.md) and `research/local-asr/PLAN.md`.
 
 Voxis's transcription client (`src-tauri/src/transcription/mod.rs`) is
 intentionally a thin, single-purpose HTTP client for one protocol shape. We
@@ -71,9 +106,11 @@ set **Settings → Provider → "Custom Endpoint URL (Advanced)"** (stored as
 
 ## Self-hosted / fully offline options
 
-If you want transcription with no cloud dependency at all, self-host a
-Whisper-compatible server and point the **Custom Endpoint URL (Advanced)**
-field (Settings → Provider, stored as `api_url_override`) at
+If you want transcription with no cloud dependency at all, you have two
+choices: use the built-in in-process local models (Settings → Provider →
+Local, no server needed — see [LOCAL_MODELS.md](LOCAL_MODELS.md)), or
+self-host a Whisper-compatible server and point the **Custom Endpoint URL
+(Advanced)** field (Settings → Provider, stored as `api_url_override`) at
 `http://localhost:<port>/v1/audio/transcriptions` (adjust the path to match
 the server you choose).
 
