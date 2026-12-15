@@ -1,0 +1,635 @@
+import { test, expect, type Page } from "@playwright/test";
+import { addTauriMockEssentials } from "./helpers/tauriMock";
+
+/**
+ * E2E coverage for the Settings → Provider local-models UI (PLAN §4.10).
+ *
+ * The real React app is mounted with mocked Tauri IPC. The mock keeps mutable
+ * config + model catalog state so install/select/remove flows refresh
+ * deterministically, and records every invoke() so tests can assert which
+ * backend commands were issued with which arguments.
+ */
+
+interface MockModel {
+  id: string;
+  name: string;
+  size_bytes: number;
+  license: string;
+  languages: string[];
+  capabilities: { translate: boolean };
+  status:
+    | { status: "not_installed" }
+    | { status: "installed"; path: string; size: number }
+    | { status: "broken"; reason: string }
+    | { status: "downloading"; bytes: number; total: number };
+  is_active: boolean;
+  is_builtin: boolean;
+}
+
+type InstallBehavior = "installed" | "cancelled";
+
+interface MockOptions {
+  config: Record<string, unknown>;
+  models: MockModel[];
+  installBehavior?: InstallBehavior;
+  installDelayMs?: number;
+}
+
+function makeConfig(overrides: Record<string, unknown> = {}) {
+  return {
+    api_key: "test-api-key",
+    model: "whisper-large-v3",
+    language: "auto",
+    hotkey: "alt_r",
+    auto_type: true,
+    auto_enter: false,
+    typing_delay: 10,
+    notifications: true,
+    backend: "cloud",
+    debug: false,
+    audio_device: "default",
+    history_enabled: true,
+    history_days: 30,
+    active_provider: "cloud",
+    cloud_provider: "groq",
+    local_backend: "faster-whisper",
+    text_processing: true,
+    paste_shortcuts: "ctrl_shift_v",
+    vad: { enabled: false, threshold: 0.5 },
+    overlay: {
+      enabled: true,
+      position: "bottom_right",
+      size: "medium",
+      margin: 20,
+      audio_boost: 1.0,
+    },
+    llm: {
+      enabled: false,
+      provider: "groq",
+      api_url: "",
+      api_key: "",
+      model: "llama-3.1-8b-instant",
+      prompt: "",
+    },
+    dictionary: {
+      path: "",
+      learning_mode: "disabled",
+      learning_threshold: 3,
+    },
+    ...overrides,
+  };
+}
+
+const gigaamNotInstalled: MockModel = {
+  id: "gigaam-v4-rnnt-int8",
+  name: "GigaAM v4 RNNT int8",
+  size_bytes: 247_000_000,
+  license: "MIT",
+  languages: ["ru", "en"],
+  capabilities: { translate: false },
+  status: { status: "not_installed" },
+  is_active: false,
+  is_builtin: true,
+};
+
+const gigaamInstalled: MockModel = {
+  ...gigaamNotInstalled,
+  status: {
+    status: "installed",
+    path: "/models/gigaam-v4-rnnt-int8",
+    size: 247_000_000,
+  },
+};
+
+const whisperInstalledActive: MockModel = {
+  id: "whisper-large-v3-turbo",
+  name: "Whisper Large v3 Turbo",
+  size_bytes: 1_040_000_000,
+  license: "MIT",
+  languages: ["en", "ru"],
+  capabilities: { translate: true },
+  status: {
+    status: "installed",
+    path: "/models/whisper-large-v3-turbo",
+    size: 1_040_000_000,
+  },
+  is_active: true,
+  is_builtin: true,
+};
+
+/**
+ * Installs the Tauri IPC mock before page load and adds the shared
+ * transformCallback/permission essentials afterwards (init scripts run in
+ * registration order).
+ */
+async function setupLocalModelsMock(page: Page, options: MockOptions) {
+  await page.addInitScript(
+    ([opts]: [MockOptions]) => {
+      (window as any).__TAURI_OS_PLUGIN_INTERNALS__ = {
+        platform: "macos",
+        eol: "\n",
+        version: "15.0.0",
+      };
+
+      const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+      let currentConfig = clone(opts.config);
+      let currentModels = clone(opts.models);
+      const installBehavior: InstallBehavior =
+        opts.installBehavior ?? "installed";
+      const installDelayMs = opts.installDelayMs ?? 250;
+
+      const invokeCalls: { cmd: string; args: any }[] = [];
+      const callbacks = new Map<number, (data: any) => void>();
+      let callbackId = 0;
+      let pendingInstall:
+        | { id: string; resolve: (value: any) => void }
+        | null = null;
+
+      (window as any).__TAURI_INTERNALS__ = {
+        invoke: async (cmd: string, args?: any) => {
+          invokeCalls.push({ cmd, args: args ? clone(args) : {} });
+
+          switch (cmd) {
+            case "get_config":
+              return clone(currentConfig);
+
+            case "save_config":
+              if (args?.config) {
+                currentConfig = { ...currentConfig, ...clone(args.config) };
+              }
+              return undefined;
+
+            case "local_models_list":
+              return clone(currentModels);
+
+            case "local_model_install": {
+              const id: string = args?.id ?? "";
+              if (installBehavior === "cancelled") {
+                return await new Promise((resolve) => {
+                  pendingInstall = { id, resolve };
+                  // Safety fallback in case cancellation never arrives.
+                  setTimeout(() => {
+                    if (pendingInstall && pendingInstall.id === id) {
+                      pendingInstall = null;
+                      resolve({ outcome: "cancelled", id });
+                    }
+                  }, 5000);
+                });
+              }
+              await new Promise((resolve) =>
+                setTimeout(resolve, installDelayMs)
+              );
+              currentModels = currentModels.map((model) =>
+                model.id === id
+                  ? {
+                      ...model,
+                      status: {
+                        status: "installed",
+                        path: `/models/${id}`,
+                        size: model.size_bytes,
+                      },
+                    }
+                  : model
+              );
+              const installed = currentModels.find((model) => model.id === id);
+              return {
+                outcome: "installed",
+                model: clone(installed ?? null),
+              };
+            }
+
+            case "local_model_install_cancel": {
+              const id: string = args?.id ?? "";
+              if (pendingInstall && pendingInstall.id === id) {
+                const pending = pendingInstall;
+                pendingInstall = null;
+                pending.resolve({ outcome: "cancelled", id });
+              }
+              return undefined;
+            }
+
+            case "local_model_verify":
+              return null;
+
+            case "local_model_set_active": {
+              const id: string = args?.id ?? "";
+              currentModels = currentModels.map((model) => ({
+                ...model,
+                is_active: model.id === id,
+              }));
+              currentConfig = {
+                ...currentConfig,
+                active_provider: "local",
+                local_backend: id,
+              };
+              return undefined;
+            }
+
+            case "local_model_remove": {
+              const id: string = args?.id ?? "";
+              const removed = currentModels.find((model) => model.id === id);
+              currentModels = currentModels.filter(
+                (model) => model.id !== id
+              );
+              const wasActive =
+                Boolean(removed?.is_active) ||
+                (currentConfig.active_provider === "local" &&
+                  currentConfig.local_backend === id);
+              if (wasActive) {
+                currentConfig = {
+                  ...currentConfig,
+                  active_provider: "groq",
+                };
+              }
+              return undefined;
+            }
+
+            case "list_audio_devices":
+              return [
+                { id: "default", name: "Default Device", is_default: true },
+              ];
+
+            case "get_llm_providers":
+              return [];
+
+            case "get_history":
+            case "get_dictionary":
+            case "get_pending_suggestions":
+            case "get_failed_transcriptions":
+              return [];
+
+            case "check_permissions":
+              return [];
+
+            case "check_secure_input":
+              return { enabled: false, holder_pid: null, holder_name: null };
+
+            case "request_microphone_permission":
+            case "request_accessibility_permission":
+              return true;
+
+            case "get_audio_level":
+              return 0;
+
+            case "get_visualization_themes":
+              return [
+                { id: "default", name: "Default", description: "Default" },
+                {
+                  id: "winamp_classic",
+                  name: "Winamp Classic",
+                  description: "Fire",
+                },
+              ];
+
+            case "get_theme_colors":
+              return {
+                use_gradient: true,
+                gradient_bottom: "#299400",
+                gradient_middle: "#d6b521",
+                gradient_top: "#ef3110",
+                recording: "#ef3110",
+                transcribing: "#69f0ae",
+                idle: "#299400",
+              };
+
+            case "is_first_run":
+              return false;
+
+            case "plugin:event|listen": {
+              const eventId = callbackId++;
+              return eventId;
+            }
+
+            case "plugin:event|unlisten":
+              return null;
+
+            default:
+              return undefined;
+          }
+        },
+
+        transformCallback: (callback: (data: any) => void) => {
+          const id = callbackId++;
+          callbacks.set(id, callback);
+          return id;
+        },
+      };
+
+      (window as any).__testHelpers = {
+        getInvokeCalls: () => invokeCalls,
+        getCall: (cmd: string) =>
+          invokeCalls.filter((call) => call.cmd === cmd),
+        getConfig: () => clone(currentConfig),
+        getModels: () => clone(currentModels),
+      };
+    },
+    [options]
+  );
+
+  await addTauriMockEssentials(page);
+}
+
+async function gotoSettings(page: Page) {
+  await page.goto("/settings");
+  await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
+}
+
+async function getCalls(page: Page, cmd: string) {
+  return page.evaluate(
+    (command) => (window as any).__testHelpers.getCall(command),
+    cmd
+  );
+}
+
+test.describe("Local models settings", () => {
+  test("Provider shows transcription source and local models; Local hides cloud fields and saves active_provider local", async ({
+    page,
+  }) => {
+    await setupLocalModelsMock(page, {
+      config: makeConfig(),
+      models: [gigaamNotInstalled, whisperInstalledActive],
+    });
+    await gotoSettings(page);
+
+    await expect(
+      page.locator(".settings-section-title", { hasText: "Provider" })
+    ).toBeVisible();
+    await expect(
+      page.locator("label.settings-field-label", {
+        hasText: "Transcription source",
+      })
+    ).toBeVisible();
+
+    const modeGroup = page.getByRole("group", {
+      name: "Transcription source",
+    });
+    await expect(
+      modeGroup.getByRole("button", { name: "Cloud", exact: true })
+    ).toBeVisible();
+    await expect(
+      modeGroup.getByRole("button", { name: "Local (on-device)", exact: true })
+    ).toBeVisible();
+
+    // Local model catalog list is rendered with capabilities/state.
+    await expect(page.getByTestId("local-models-list")).toBeVisible();
+    await expect(
+      page.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("local-model-status-gigaam-v4-rnnt-int8")
+    ).toHaveText("Not installed");
+    const gigaamCard = page.getByTestId("local-model-gigaam-v4-rnnt-int8");
+    await expect(gigaamCard).toContainText("247.0 MB");
+    await expect(gigaamCard).toContainText("License: MIT");
+    await expect(gigaamCard).toContainText("Catalog");
+    await expect(
+      page.getByTestId("local-model-languages-gigaam-v4-rnnt-int8")
+    ).toContainText("Languages: ru, en");
+    await expect(
+      page.getByTestId("local-model-translate-gigaam-v4-rnnt-int8")
+    ).toContainText("Translate to English: not supported");
+
+    await expect(
+      page.getByTestId("local-model-status-whisper-large-v3-turbo")
+    ).toHaveText("Installed");
+    await expect(
+      page.getByTestId("local-model-active-whisper-large-v3-turbo")
+    ).toHaveText("Active");
+    await expect(page.getByTestId("local-models-disk-usage")).toContainText(
+      "1040.0 MB"
+    );
+
+    // Cloud mode: cloud-only fields are present.
+    await expect(page.getByLabel("API Key", { exact: true })).toBeVisible();
+    await expect(
+      page.locator("label.settings-field-label", {
+        hasText: /^Custom Endpoint URL/,
+      })
+    ).toBeVisible();
+
+    // Switching to Local hides cloud-only fields and surfaces the legacy
+    // "choose a model" banner (local_backend not installed / not in catalog).
+    await page.getByTestId("local-models-mode-local").click();
+    await expect(page.getByTestId("local-models-mode-local")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await expect(page.getByLabel("API Key", { exact: true })).toHaveCount(0);
+    await expect(
+      page.locator("label.settings-field-label", {
+        hasText: /^Custom Endpoint URL/,
+      })
+    ).toHaveCount(0);
+
+    const banner = page.getByTestId("local-models-choose-banner");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText(
+      "no installed local model is active"
+    );
+    await expect(banner).toHaveAttribute("role", "status");
+
+    // Save persists active_provider = "local".
+    const saveButton = page.locator('button:has-text("Save")');
+    await expect(saveButton).toBeEnabled();
+    await saveButton.click();
+
+    await expect
+      .poll(async () => (await getCalls(page, "save_config")).length)
+      .toBeGreaterThan(0);
+    const saveCalls = await getCalls(page, "save_config");
+    const savedConfig = saveCalls[saveCalls.length - 1].args.config;
+    expect(savedConfig.active_provider).toBe("local");
+  });
+
+  test("Download installs a model, shows Verify, and Verify marks it Verified ✓", async ({
+    page,
+  }) => {
+    await setupLocalModelsMock(page, {
+      config: makeConfig(),
+      models: [gigaamNotInstalled, whisperInstalledActive],
+      installBehavior: "installed",
+      installDelayMs: 200,
+    });
+    await gotoSettings(page);
+
+    const downloadBtn = page.getByTestId(
+      "local-model-download-gigaam-v4-rnnt-int8"
+    );
+    await expect(downloadBtn).toBeVisible();
+    await downloadBtn.click();
+
+    // While installing, the progress bar and Cancel button are shown.
+    const cancelBtn = page.getByTestId(
+      "local-model-cancel-gigaam-v4-rnnt-int8"
+    );
+    await expect(cancelBtn).toBeVisible();
+    await expect(
+      page.getByTestId("local-model-progress-gigaam-v4-rnnt-int8")
+    ).toBeVisible();
+
+    // Install resolves → list refreshes to Installed and Verify appears.
+    await expect(
+      page.getByTestId("local-model-status-gigaam-v4-rnnt-int8")
+    ).toHaveText("Installed", { timeout: 5000 });
+    const verifyBtn = page.getByTestId(
+      "local-model-verify-gigaam-v4-rnnt-int8"
+    );
+    await expect(verifyBtn).toBeVisible();
+    await expect(downloadBtn).toHaveCount(0);
+    await expect(
+      page.getByTestId("local-model-select-gigaam-v4-rnnt-int8")
+    ).toBeVisible();
+
+    const installCalls = await getCalls(page, "local_model_install");
+    expect(installCalls.map((call) => call.args.id)).toContain(
+      "gigaam-v4-rnnt-int8"
+    );
+
+    // Click Verify → backend verify command is called and badge appears.
+    await verifyBtn.click();
+    await expect
+      .poll(async () => (await getCalls(page, "local_model_verify")).length)
+      .toBeGreaterThan(0);
+    const verifyCalls = await getCalls(page, "local_model_verify");
+    expect(verifyCalls[0].args.id).toBe("gigaam-v4-rnnt-int8");
+
+    const verifiedBadge = page.getByTestId(
+      "local-model-verified-gigaam-v4-rnnt-int8"
+    );
+    await expect(verifiedBadge).toBeVisible();
+    await expect(verifiedBadge).toHaveText("Verified ✓");
+
+    await expect(page.getByTestId("local-models-disk-usage")).toContainText(
+      "1287.0 MB"
+    );
+  });
+
+  test("Cancel during install calls local_model_install_cancel and shows a neutral notice", async ({
+    page,
+  }) => {
+    await setupLocalModelsMock(page, {
+      config: makeConfig(),
+      models: [gigaamNotInstalled],
+      installBehavior: "cancelled",
+    });
+    await gotoSettings(page);
+
+    await page
+      .getByTestId("local-model-download-gigaam-v4-rnnt-int8")
+      .click();
+
+    const cancelBtn = page.getByTestId(
+      "local-model-cancel-gigaam-v4-rnnt-int8"
+    );
+    await expect(cancelBtn).toBeVisible();
+    await expect(cancelBtn).toHaveText("Cancel");
+    await cancelBtn.click();
+
+    await expect
+      .poll(
+        async () => (await getCalls(page, "local_model_install_cancel")).length
+      )
+      .toBeGreaterThan(0);
+    const cancelCalls = await getCalls(page, "local_model_install_cancel");
+    expect(cancelCalls[0].args.id).toBe("gigaam-v4-rnnt-int8");
+
+    // Install resolves with { outcome: "cancelled", id } → neutral notice, no error.
+    const notice = page.getByTestId("local-models-notice");
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveText("Download cancelled.");
+    await expect(notice).toHaveAttribute("role", "status");
+
+    await expect(page.locator(".local-models-error")).toHaveCount(0);
+    await expect(
+      page.getByTestId("local-model-error-gigaam-v4-rnnt-int8")
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("local-model-status-gigaam-v4-rnnt-int8")
+    ).toHaveText("Not installed");
+    await expect(
+      page.getByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    ).toBeVisible();
+  });
+
+  test("Select activates an installed model; deleting the active model confirms inline, removes it, and resets config to cloud", async ({
+    page,
+  }) => {
+    await setupLocalModelsMock(page, {
+      config: makeConfig(),
+      models: [gigaamInstalled, whisperInstalledActive],
+    });
+    await gotoSettings(page);
+
+    // Both installed; whisper active, gigaam offers Select.
+    await expect(
+      page.getByTestId("local-model-active-whisper-large-v3-turbo")
+    ).toBeVisible();
+    const selectBtn = page.getByTestId(
+      "local-model-select-gigaam-v4-rnnt-int8"
+    );
+    await expect(selectBtn).toBeVisible();
+    await selectBtn.click();
+
+    await expect
+      .poll(async () => (await getCalls(page, "local_model_set_active")).length)
+      .toBeGreaterThan(0);
+    const setActiveCalls = await getCalls(page, "local_model_set_active");
+    expect(setActiveCalls[0].args.id).toBe("gigaam-v4-rnnt-int8");
+
+    // Panel switches the config to local + the selected model.
+    await expect(
+      page.getByTestId("local-model-active-gigaam-v4-rnnt-int8")
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("local-model-select-gigaam-v4-rnnt-int8")
+    ).toHaveCount(0);
+    await expect(page.getByTestId("local-models-mode-local")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await expect(page.getByLabel("API Key", { exact: true })).toHaveCount(0);
+
+    // Delete active model → inline confirmation first (no removal yet).
+    await page
+      .getByTestId("local-model-delete-gigaam-v4-rnnt-int8")
+      .click();
+    const confirmBtn = page.getByTestId(
+      "local-model-delete-confirm-gigaam-v4-rnnt-int8"
+    );
+    await expect(confirmBtn).toBeVisible();
+    await expect(
+      page.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toContainText('Delete local model "GigaAM v4 RNNT int8"?');
+    await expect(
+      page.getByTestId("local-model-delete-cancel-gigaam-v4-rnnt-int8")
+    ).toBeVisible();
+    expect((await getCalls(page, "local_model_remove")).length).toBe(0);
+
+    await confirmBtn.click();
+
+    await expect
+      .poll(async () => (await getCalls(page, "local_model_remove")).length)
+      .toBeGreaterThan(0);
+    const removeCalls = await getCalls(page, "local_model_remove");
+    expect(removeCalls[0].args.id).toBe("gigaam-v4-rnnt-int8");
+
+    // List refreshed: gigaam gone, whisper remains.
+    await expect(
+      page.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("local-model-whisper-large-v3-turbo")
+    ).toBeVisible();
+
+    // Active model removal resets provider config to cloud (groq).
+    await expect(page.getByTestId("local-models-mode-cloud")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await expect(page.getByLabel("API Key", { exact: true })).toBeVisible();
+    const config = await page.evaluate(() =>
+      (window as any).__testHelpers.getConfig()
+    );
+    expect(config.active_provider).toBe("groq");
+  });
+});
