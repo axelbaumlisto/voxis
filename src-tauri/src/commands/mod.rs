@@ -121,8 +121,8 @@ pub use failed::{dismiss_failed_transcription, get_failed_transcriptions};
 // Local ASR models (catalog + import + active selection)
 pub use local_models::{
     local_model_import, local_model_install, local_model_install_cancel, local_model_remove,
-    local_model_set_active, local_models_list, LocalModelCapabilities, LocalModelInfo,
-    LocalModelProgress, LocalModelStatus,
+    local_model_set_active, local_models_list, LocalModelCapabilities, LocalModelError,
+    LocalModelInfo, LocalModelProgress, LocalModelStatus,
 };
 
 // Profile share (QR/LAN + file export)

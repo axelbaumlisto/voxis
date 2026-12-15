@@ -11,7 +11,13 @@ import {
   useLocalModelsService,
   type LocalModelsService,
 } from "../../../hooks/useLocalModels";
-import { mockInvoke, resetMocks, mockConfig } from "../../../test/mocks/tauri";
+import {
+  mockInvoke,
+  resetMocks,
+  mockConfig,
+  mockLocalModelError,
+} from "../../../test/mocks/tauri";
+import en from "../../../i18n/locales/en.json";
 import type {
   AppConfig,
   LocalModelInfo,
@@ -527,7 +533,10 @@ describe("LocalModelsPanel", () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "local_models_list") return [whisperInstalled];
       if (cmd === "local_model_verify") {
-        throw "sha256 mismatch for 'encoder.onnx'";
+        throw mockLocalModelError(
+          "sha_mismatch",
+          "sha256 mismatch for 'encoder.onnx'"
+        );
       }
       return undefined;
     });
@@ -542,7 +551,9 @@ describe("LocalModelsPanel", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("local-model-error-whisper-large-v3-turbo-int8")
-      ).toHaveTextContent("sha256 mismatch for 'encoder.onnx'");
+      ).toHaveTextContent(
+        `Verification failed: ${en.settings.localModels.errors.sha_mismatch}`
+      );
     });
     expect(
       screen.queryByTestId("local-model-verified-whisper-large-v3-turbo-int8")
@@ -554,7 +565,9 @@ describe("LocalModelsPanel", () => {
       if (cmd === "local_models_list") {
         return [gigaamNotInstalled, whisperInstalled];
       }
-      if (cmd === "local_model_install") throw "network timeout";
+      if (cmd === "local_model_install") {
+        throw mockLocalModelError("http", "network timeout");
+      }
       return undefined;
     });
 
@@ -566,7 +579,7 @@ describe("LocalModelsPanel", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("local-model-error-gigaam-v4-rnnt-int8")
-      ).toHaveTextContent("network timeout");
+      ).toHaveTextContent(en.settings.localModels.errors.http);
     });
     expect(
       screen.queryByTestId("local-model-error-whisper-large-v3-turbo-int8")
@@ -716,7 +729,9 @@ describe("LocalModelsPanel", () => {
   it("failed select does not report a persisted config change", async () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "local_models_list") return [whisperInstalled];
-      if (cmd === "local_model_set_active") throw "not installed";
+      if (cmd === "local_model_set_active") {
+        throw mockLocalModelError("not_installed", "not installed");
+      }
       return undefined;
     });
 
@@ -727,7 +742,7 @@ describe("LocalModelsPanel", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("local-model-error-whisper-large-v3-turbo-int8")
-      ).toHaveTextContent("not installed");
+      ).toHaveTextContent(en.settings.localModels.errors.not_installed);
     });
     expect(onChange).not.toHaveBeenCalled();
     expect(onPersistedConfigChange).not.toHaveBeenCalled();
@@ -762,13 +777,15 @@ describe("LocalModelsPanel", () => {
     });
   });
 
-  it("import shows the concrete backend error (unknown layout / sha mismatch)", async () => {
+  it("import shows the localized error for a known code (unsupported architecture)", async () => {
     const backendError =
       "unknown model layout: expected nemo_transducer (encoder*.onnx, decoder*.onnx, joiner*.onnx, tokens.txt) or whisper (*encoder*.onnx, *decoder*.onnx, *tokens*.txt); found: foo.bin";
 
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "local_models_list") return [];
-      if (cmd === "local_model_import") throw backendError;
+      if (cmd === "local_model_import") {
+        throw mockLocalModelError("unsupported_architecture", backendError);
+      }
       return undefined;
     });
 
@@ -789,7 +806,47 @@ describe("LocalModelsPanel", () => {
     });
     await waitFor(() => {
       expect(screen.getByTestId("local-models-import-error")).toHaveTextContent(
-        backendError
+        en.settings.localModels.errors.unsupported_architecture
+      );
+    });
+  });
+
+  it("import falls back to the backend message for an unknown error code", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [];
+      if (cmd === "local_model_import") {
+        throw mockLocalModelError("brand_new_code", "raw backend detail");
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    await screen.findByTestId("local-models-import-input");
+    fireEvent.change(screen.getByTestId("local-models-import-input"), {
+      target: { value: "/tmp/broken-folder" },
+    });
+    fireEvent.click(screen.getByTestId("local-models-import-button"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-import-error")).toHaveTextContent(
+        "raw backend detail"
+      );
+    });
+  });
+
+  it("localizes list load failures via the error code", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        throw mockLocalModelError("io", "disk error");
+      }
+      return undefined;
+    });
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-load-error")).toHaveTextContent(
+        `Could not load local models: ${en.settings.localModels.errors.io}`
       );
     });
   });

@@ -134,6 +134,28 @@ pub enum ManifestError {
     Catalog(String),
 }
 
+impl ManifestError {
+    /// Stable, language-independent error code for the UI/i18n table.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ManifestError::UnsupportedArchitecture(_) => "unsupported_architecture",
+            ManifestError::InvalidId(_) => "invalid_model_id",
+            ManifestError::InsecureUrl { .. } => "insecure_url",
+            ManifestError::Json(_)
+            | ManifestError::UnsupportedSchema(_)
+            | ManifestError::UnsupportedEngine(_)
+            | ManifestError::InvalidPath(_)
+            | ManifestError::InvalidSha256 { .. }
+            | ManifestError::InvalidSize { .. }
+            | ManifestError::ConfigNotCovered { .. }
+            | ManifestError::EmptyLanguages
+            | ManifestError::InvalidNumThreads
+            | ManifestError::UnsupportedProvider(_)
+            | ManifestError::Catalog(_) => "invalid_manifest",
+        }
+    }
+}
+
 impl LocalModelManifest {
     /// Parse and validate a manifest JSON document.
     pub fn parse(s: &str) -> Result<Self, ManifestError> {
@@ -364,6 +386,61 @@ mod tests {
 
     fn parse_value(v: &Value) -> Result<LocalModelManifest, ManifestError> {
         LocalModelManifest::parse(&v.to_string())
+    }
+
+    #[test]
+    fn manifest_error_codes_are_stable() {
+        assert_eq!(
+            ManifestError::UnsupportedArchitecture("ctc".into()).code(),
+            "unsupported_architecture"
+        );
+        assert_eq!(ManifestError::InvalidId("Bad".into()).code(), "invalid_model_id");
+        assert_eq!(
+            ManifestError::InsecureUrl {
+                path: "encoder.onnx".into()
+            }
+            .code(),
+            "insecure_url"
+        );
+        assert_eq!(ManifestError::Json("bad".into()).code(), "invalid_manifest");
+        assert_eq!(ManifestError::UnsupportedSchema(9).code(), "invalid_manifest");
+        assert_eq!(
+            ManifestError::UnsupportedEngine("x".into()).code(),
+            "invalid_manifest"
+        );
+        assert_eq!(
+            ManifestError::InvalidPath("../x".into()).code(),
+            "invalid_manifest"
+        );
+        assert_eq!(
+            ManifestError::InvalidSha256 {
+                path: "x".into()
+            }
+            .code(),
+            "invalid_manifest"
+        );
+        assert_eq!(
+            ManifestError::InvalidSize {
+                path: "x".into()
+            }
+            .code(),
+            "invalid_manifest"
+        );
+        assert_eq!(
+            ManifestError::ConfigNotCovered {
+                key: "encoder".into(),
+                value: "x".into()
+            }
+            .code(),
+            "invalid_manifest"
+        );
+        assert_eq!(ManifestError::EmptyLanguages.code(), "invalid_manifest");
+        assert_eq!(ManifestError::InvalidNumThreads.code(), "invalid_manifest");
+        assert_eq!(
+            ManifestError::UnsupportedProvider("gpu".into()).code(),
+            "invalid_manifest"
+        );
+        assert_eq!(ManifestError::Catalog("bad".into()).code(), "invalid_manifest");
     }
 
     #[test]

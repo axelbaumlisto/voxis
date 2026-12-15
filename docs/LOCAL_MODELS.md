@@ -384,6 +384,16 @@ sha256, then atomically renamed into `<models>/<id>/`.
   cancelled by the 5-minute timeout, so the slot stays busy until it
   actually finishes.) If the removed model was the active local backend,
   `active_provider` is reset to `"groq"`.
+- **Structured error codes + localization:** every `local_model_*`
+  command returns `Result<T, LocalModelError>` where `LocalModelError` is
+  `{ "code": "<stable id>", "message": "<English fallback>" }`. Codes are
+  defined by `StoreError::code`, `ManifestError::code`, `HostError::code`
+  and `EngineError::code` in `voxis-core` plus the command-level codes
+  (`invalid_input`, `config_error`, `internal`). The frontend maps
+  `settings.localModels.errors.<code>` (en + ru) via
+  `src/lib/localModelErrors.ts`; unknown codes fall back to `message`.
+  `LOCAL_MODEL_ERROR_CODES` is the single list guarded by the i18n parity
+  test.
 - **Model switch while recording:** the active engine is cached in one
   slot; a request holds its own clone for the duration of inference, so
   switching the selected model does not corrupt or fail the in-flight one;

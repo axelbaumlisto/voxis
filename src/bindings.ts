@@ -510,7 +510,7 @@ async resetShortcutBinding(id: string) : Promise<Result<ShortcutBinding, string>
  * List catalog entries and installed local models, including in-flight
  * downloads (`Downloading { bytes, total }`).
  */
-async localModelsList() : Promise<Result<LocalModelInfo[], string>> {
+async localModelsList() : Promise<Result<LocalModelInfo[], LocalModelError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_models_list") };
 } catch (e) {
@@ -522,7 +522,7 @@ async localModelsList() : Promise<Result<LocalModelInfo[], string>> {
  * Download and install a catalog model. Emits `local-model-progress`.
  * Cancellation is returned as `cancelled`, not as an error.
  */
-async localModelInstall(id: string) : Promise<Result<LocalModelInstallOutcome, string>> {
+async localModelInstall(id: string) : Promise<Result<LocalModelInstallOutcome, LocalModelError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_model_install", { id }) };
 } catch (e) {
@@ -534,7 +534,7 @@ async localModelInstall(id: string) : Promise<Result<LocalModelInstallOutcome, s
  * Request cancellation of an in-flight install. No-op when nothing is
  * installing for `id`.
  */
-async localModelInstallCancel(id: string) : Promise<Result<null, string>> {
+async localModelInstallCancel(id: string) : Promise<Result<null, LocalModelError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_model_install_cancel", { id }) };
 } catch (e) {
@@ -545,7 +545,7 @@ async localModelInstallCancel(id: string) : Promise<Result<null, string>> {
 /**
  * Import a model from a local folder or an https manifest URL.
  */
-async localModelImport(source: string) : Promise<Result<LocalModelInfo, string>> {
+async localModelImport(source: string) : Promise<Result<LocalModelInfo, LocalModelError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_model_import", { source }) };
 } catch (e) {
@@ -557,7 +557,7 @@ async localModelImport(source: string) : Promise<Result<LocalModelInfo, string>>
  * Remove a model directory. If the removed model was the active local
  * backend, config is reset to the cloud (`groq`) provider.
  */
-async localModelRemove(id: string) : Promise<Result<null, string>> {
+async localModelRemove(id: string) : Promise<Result<null, LocalModelError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_model_remove", { id }) };
 } catch (e) {
@@ -568,7 +568,7 @@ async localModelRemove(id: string) : Promise<Result<null, string>> {
 /**
  * Make an installed model the active local backend (verifies integrity first).
  */
-async localModelSetActive(id: string) : Promise<Result<null, string>> {
+async localModelSetActive(id: string) : Promise<Result<null, LocalModelError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_model_set_active", { id }) };
 } catch (e) {
@@ -579,7 +579,7 @@ async localModelSetActive(id: string) : Promise<Result<null, string>> {
 /**
  * Verify an installed model's manifest and files (size + sha256) on disk.
  */
-async localModelVerify(id: string) : Promise<Result<null, string>> {
+async localModelVerify(id: string) : Promise<Result<null, LocalModelError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_model_verify", { id }) };
 } catch (e) {
@@ -1268,6 +1268,15 @@ export type LocalModelCapabilities = {
  * Whisper models can translate to English; nemo_transducer cannot.
  */
 translate: boolean }
+/**
+ * Structured error returned by all `local_model_*` Tauri commands.
+ * 
+ * `code` is a stable, language-independent identifier (mirrored by
+ * `LOCAL_MODEL_ERROR_CODES` in the frontend, which maps it to a localized
+ * message under `settings.localModels.errors.<code>`); `message` is the
+ * human-readable English fallback for logs and unknown codes.
+ */
+export type LocalModelError = { code: string; message: string }
 /**
  * One row in the Settings → Provider local model list.
  */

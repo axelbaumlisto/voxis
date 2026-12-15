@@ -63,6 +63,20 @@ pub enum HostError {
     Busy(String),
 }
 
+impl HostError {
+    /// Stable, language-independent error code for the UI/i18n table.
+    pub fn code(&self) -> &'static str {
+        match self {
+            HostError::ModelNotInstalled(_) => "not_installed",
+            HostError::InvalidModel(_) => "invalid_model",
+            HostError::Engine(_) | HostError::Join(_) => "engine",
+            HostError::AudioTooLong => "audio_too_long",
+            HostError::Timeout => "timeout",
+            HostError::Busy(_) => "busy",
+        }
+    }
+}
+
 struct Loaded {
     id: String,
     engine: Arc<dyn LocalAsrEngine>,
@@ -424,6 +438,20 @@ mod tests {
 
     fn host_with(models_dir: &Path, registry: EngineRegistry) -> Arc<LocalModelHost> {
         Arc::new(LocalModelHost::new(models_dir, registry))
+    }
+
+    #[test]
+    fn host_error_codes_are_stable() {
+        assert_eq!(
+            HostError::ModelNotInstalled("m".into()).code(),
+            "not_installed"
+        );
+        assert_eq!(HostError::InvalidModel("x".into()).code(), "invalid_model");
+        assert_eq!(HostError::Engine("x".into()).code(), "engine");
+        assert_eq!(HostError::Join("x".into()).code(), "engine");
+        assert_eq!(HostError::AudioTooLong.code(), "audio_too_long");
+        assert_eq!(HostError::Timeout.code(), "timeout");
+        assert_eq!(HostError::Busy("m".into()).code(), "busy");
     }
 
     #[test]

@@ -21,13 +21,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Emitter, State};
-use voxis_core::transcription::local::{DownloadKind, DownloadsRegistry};
+use voxis_core::transcription::local::{DownloadKind, DownloadsRegistry, ManifestError};
 
 use crate::config::AppConfig;
 use crate::storage::{AppPaths, ConfigSqliteStorage};
 use crate::transcription::{
-    LocalModelHost, LocalModelInfo as CoreLocalModelInfo, LocalModelManifest, ModelStatus,
-    ModelStore, ModelUnloader, StoreError,
+    HostError, LocalModelHost, LocalModelInfo as CoreLocalModelInfo, LocalModelManifest,
+    ModelStatus, ModelStore, ModelUnloader, StoreError,
 };
 
 /// Event emitted while a catalog model is being downloaded.
@@ -95,6 +95,54 @@ pub struct LocalModelProgress {
     pub total: u64,
 }
 
+/// Structured error returned by all `local_model_*` Tauri commands.
+///
+/// `code` is a stable, language-independent identifier (mirrored by
+/// `LOCAL_MODEL_ERROR_CODES` in the frontend, which maps it to a localized
+/// message under `settings.localModels.errors.<code>`); `message` is the
+/// human-readable English fallback for logs and unknown codes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct LocalModelError {
+    pub code: String,
+    pub message: String,
+}
+
+impl LocalModelError {
+    /// Build an error from a stable code and human-readable fallback message.
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<StoreError> for LocalModelError {
+    fn from(err: StoreError) -> Self {
+        let code = err.code();
+        let message = match err {
+            StoreError::Busy(id) => {
+                format!("model '{id}' is in use; try again after the current recording finishes")
+            }
+            StoreError::Cancelled(_) => "Download cancelled".to_string(),
+            other => other.to_string(),
+        };
+        Self::new(code, message)
+    }
+}
+
+impl From<ManifestError> for LocalModelError {
+    fn from(err: ManifestError) -> Self {
+        Self::new(err.code(), err.to_string())
+    }
+}
+
+impl From<HostError> for LocalModelError {
+    fn from(err: HostError) -> Self {
+        Self::new(err.code(), err.to_string())
+    }
+}
+
 // =============================================================================
 // Per-id download state (managed state)
 // =============================================================================
@@ -121,16 +169,6 @@ fn load_config(paths: &AppPaths) -> AppConfig {
     ConfigSqliteStorage::new(paths.config_db())
         .load()
         .unwrap_or_default()
-}
-
-fn store_error(err: StoreError) -> String {
-    match err {
-        StoreError::Busy(id) => {
-            format!("model '{id}' is in use; try again after the current recording finishes")
-        }
-        StoreError::Cancelled(_) => "Download cancelled".to_string(),
-        other => other.to_string(),
-    }
 }
 
 fn status_to_dto(status: ModelStatus) -> LocalModelStatus {
@@ -173,9 +211,9 @@ pub(crate) fn list_models(
     paths: &AppPaths,
     config: &AppConfig,
     downloads: &LocalModelDownloads,
-) -> Result<Vec<LocalModelInfo>, String> {
+) -> Result<Vec<LocalModelInfo>, LocalModelError> {
     let store = ModelStore::new(models_dir(paths));
-    let models = store.list().map_err(store_error)?;
+    let models = store.list().map_err(LocalModelError::from)?;
     let in_progress: HashMap<String, (u64, u64)> = downloads
         .snapshot()
         .into_iter()
@@ -205,16 +243,22 @@ pub enum ImportSource {
 
 /// Classify `local_model_import` input: `https://` is a manifest URL, `http://`
 /// is rejected (https required), anything else is a local folder path.
-pub fn classify_import_source(source: &str) -> Result<ImportSource, String> {
+pub fn classify_import_source(source: &str) -> Result<ImportSource, LocalModelError> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
-        return Err("enter a model folder path or an https:// manifest URL".to_string());
+        return Err(LocalModelError::new(
+            "invalid_input",
+            "enter a model folder path or an https:// manifest URL",
+        ));
     }
     if trimmed.starts_with("https://") {
         return Ok(ImportSource::Url(trimmed.to_string()));
     }
     if trimmed.starts_with("http://") {
-        return Err(format!("insecure URL (https required): {trimmed}"));
+        return Err(LocalModelError::new(
+            "insecure_url",
+            format!("insecure URL (https required): {trimmed}"),
+        ));
     }
     Ok(ImportSource::Folder(PathBuf::from(trimmed)))
 }
@@ -299,10 +343,10 @@ pub(crate) async fn run_install(
     config: &AppConfig,
     downloads: &LocalModelDownloads,
     progress: impl Fn(u64, u64) + Send + Sync,
-) -> Result<LocalModelInstallOutcome, String> {
+) -> Result<LocalModelInstallOutcome, LocalModelError> {
     let entry = downloads
         .try_begin(id, DownloadKind::Install, 0)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| LocalModelError::from(StoreError::AlreadyDownloading(e.id)))?;
     let store = ModelStore::with_unloader(models_dir.to_path_buf(), unloader);
     let tracked = |bytes: u64, total: u64| {
         entry.update_progress(bytes, total);
@@ -314,10 +358,15 @@ pub(crate) async fn run_install(
         Ok(_) => {
             let info = store
                 .list()
-                .map_err(store_error)?
+                .map_err(LocalModelError::from)?
                 .into_iter()
                 .find(|info| info.id == id)
-                .ok_or_else(|| format!("model '{id}' is missing after install"))?;
+                .ok_or_else(|| {
+                    LocalModelError::new(
+                        "not_found",
+                        format!("model '{id}' is missing after install"),
+                    )
+                })?;
             Ok(LocalModelInstallOutcome::Installed {
                 model: info_to_dto(info, config),
             })
@@ -325,7 +374,7 @@ pub(crate) async fn run_install(
         Err(StoreError::Cancelled(cancelled_id)) => {
             Ok(LocalModelInstallOutcome::Cancelled { id: cancelled_id })
         }
-        Err(err) => Err(store_error(err)),
+        Err(err) => Err(LocalModelError::from(err)),
     }
 }
 
@@ -343,7 +392,7 @@ pub(crate) async fn run_import_url(
     unloader: Arc<dyn ModelUnloader>,
     downloads: &LocalModelDownloads,
     progress: impl Fn(&str, u64, u64) + Send + Sync,
-) -> Result<LocalModelManifest, String> {
+) -> Result<LocalModelManifest, LocalModelError> {
     run_import_url_impl(url, true, models_dir, unloader, downloads, progress).await
 }
 
@@ -354,10 +403,10 @@ async fn run_import_url_impl(
     unloader: Arc<dyn ModelUnloader>,
     downloads: &LocalModelDownloads,
     progress: impl Fn(&str, u64, u64) + Send + Sync,
-) -> Result<LocalModelManifest, String> {
+) -> Result<LocalModelManifest, LocalModelError> {
     let entry = downloads
         .try_begin(URL_IMPORT_SLOT_ID, DownloadKind::UrlImport, 0)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| LocalModelError::from(StoreError::AlreadyDownloading(e.id)))?;
     let current_id = Mutex::new(URL_IMPORT_SLOT_ID.to_string());
     let tracked = |bytes: u64, total: u64| {
         entry.update_progress(bytes, total);
@@ -377,17 +426,19 @@ async fn run_import_url_impl(
         .await;
     let final_id = current_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
     downloads.finish(&final_id, &entry);
-    result.map_err(store_error)
+    result.map_err(LocalModelError::from)
 }
 
 /// Verify an installed model off the async runtime: validates the id,
 /// manifest, and every file's size + sha256 on disk.
-pub(crate) async fn run_verify(models_dir: PathBuf, id: String) -> Result<(), String> {
+pub(crate) async fn run_verify(models_dir: PathBuf, id: String) -> Result<(), LocalModelError> {
     tokio::task::spawn_blocking(move || {
-        ModelStore::new(models_dir).verify(&id).map_err(store_error)
+        ModelStore::new(models_dir)
+            .verify(&id)
+            .map_err(LocalModelError::from)
     })
     .await
-    .map_err(|e| format!("verify task failed: {e}"))?
+    .map_err(|e| LocalModelError::new("internal", format!("verify task failed: {e}")))?
 }
 
 // =============================================================================
@@ -401,7 +452,7 @@ pub(crate) async fn run_verify(models_dir: PathBuf, id: String) -> Result<(), St
 pub fn local_models_list(
     paths: State<'_, AppPaths>,
     downloads: State<'_, LocalModelDownloads>,
-) -> Result<Vec<LocalModelInfo>, String> {
+) -> Result<Vec<LocalModelInfo>, LocalModelError> {
     let config = load_config(paths.inner());
     list_models(paths.inner(), &config, downloads.inner())
 }
@@ -416,7 +467,7 @@ pub async fn local_model_install(
     paths: State<'_, AppPaths>,
     downloads: State<'_, LocalModelDownloads>,
     host: State<'_, Arc<LocalModelHost>>,
-) -> Result<LocalModelInstallOutcome, String> {
+) -> Result<LocalModelInstallOutcome, LocalModelError> {
     let dir = models_dir(paths.inner());
     let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
     let config = load_config(paths.inner());
@@ -431,7 +482,7 @@ pub async fn local_model_install(
 pub fn local_model_install_cancel(
     id: String,
     downloads: State<'_, LocalModelDownloads>,
-) -> Result<(), String> {
+) -> Result<(), LocalModelError> {
     downloads.cancel(&id);
     Ok(())
 }
@@ -439,7 +490,10 @@ pub fn local_model_install_cancel(
 /// Verify an installed model's manifest and files (size + sha256) on disk.
 #[tauri::command]
 #[specta::specta]
-pub async fn local_model_verify(id: String, paths: State<'_, AppPaths>) -> Result<(), String> {
+pub async fn local_model_verify(
+    id: String,
+    paths: State<'_, AppPaths>,
+) -> Result<(), LocalModelError> {
     run_verify(models_dir(paths.inner()), id).await
 }
 
@@ -452,7 +506,7 @@ pub async fn local_model_import(
     paths: State<'_, AppPaths>,
     host: State<'_, Arc<LocalModelHost>>,
     downloads: State<'_, LocalModelDownloads>,
-) -> Result<LocalModelInfo, String> {
+) -> Result<LocalModelInfo, LocalModelError> {
     let dir = models_dir(paths.inner());
     let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
     let manifest = match classify_import_source(&source)? {
@@ -476,18 +530,23 @@ pub async fn local_model_import(
                 store.import_folder(&path)
             })
             .await
-            .map_err(|e| format!("import task failed: {e}"))?
-            .map_err(store_error)?
+            .map_err(|e| LocalModelError::new("internal", format!("import task failed: {e}")))?
+            .map_err(LocalModelError::from)?
         }
     };
     let config = load_config(paths.inner());
     let store = ModelStore::new(dir);
     let info = store
         .list()
-        .map_err(store_error)?
+        .map_err(LocalModelError::from)?
         .into_iter()
         .find(|info| info.id == manifest.id)
-        .ok_or_else(|| format!("model '{}' is missing after import", manifest.id))?;
+        .ok_or_else(|| {
+            LocalModelError::new(
+                "not_found",
+                format!("model '{}' is missing after import", manifest.id),
+            )
+        })?;
     Ok(info_to_dto(info, &config))
 }
 
@@ -501,18 +560,20 @@ pub(crate) fn run_remove(
     paths: &AppPaths,
     id: &str,
     unloader: Arc<dyn ModelUnloader>,
-) -> Result<(), String> {
+) -> Result<(), LocalModelError> {
     let config_storage = ConfigSqliteStorage::new(paths.config_db());
-    let mut config = config_storage
-        .load()
-        .map_err(|e| format!("failed to load config: {e}"))?;
+    let mut config = config_storage.load().map_err(|e| {
+        LocalModelError::new("config_error", format!("failed to load config: {e}"))
+    })?;
 
     let store = ModelStore::with_unloader(models_dir(paths), unloader);
-    store.remove(id).map_err(store_error)?;
+    store.remove(id).map_err(LocalModelError::from)?;
 
     if config.active_provider == "local" && config.local_backend == id {
         config.active_provider = "groq".to_string();
-        config_storage.save(&config).map_err(|e| e.to_string())?;
+        config_storage.save(&config).map_err(|e| {
+            LocalModelError::new("config_error", format!("failed to save config: {e}"))
+        })?;
     }
     Ok(())
 }
@@ -525,7 +586,7 @@ pub fn local_model_remove(
     id: String,
     paths: State<'_, AppPaths>,
     host: State<'_, Arc<LocalModelHost>>,
-) -> Result<(), String> {
+) -> Result<(), LocalModelError> {
     let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
     run_remove(paths.inner(), &id, unloader)
 }
@@ -536,15 +597,18 @@ pub fn local_model_remove(
 /// Integrity is re-verified (manifest + every file's size/sha256 on a blocking
 /// thread) *before* touching config: activating a tampered/broken model is
 /// refused with a readable error and the stored config stays unchanged (F8).
-pub(crate) async fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), String> {
+pub(crate) async fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), LocalModelError> {
     let store = ModelStore::new(models_dir(paths));
-    let models = store.list().map_err(store_error)?;
+    let models = store.list().map_err(LocalModelError::from)?;
     let model = models
         .iter()
         .find(|info| info.id == id)
-        .ok_or_else(|| format!("unknown model: {id}"))?;
+        .ok_or_else(|| LocalModelError::new("not_found", format!("unknown model: {id}")))?;
     if !matches!(model.status, ModelStatus::Installed { .. }) {
-        return Err(format!("model '{id}' is not installed"));
+        return Err(LocalModelError::new(
+            "not_installed",
+            format!("model '{id}' is not installed"),
+        ));
     }
 
     // A 1 GB model takes a couple of seconds to hash: keep it off the async
@@ -552,22 +616,35 @@ pub(crate) async fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), Str
     // read/save, so the previously active backend is left untouched.
     run_verify(models_dir(paths), id.to_string())
         .await
-        .map_err(|err| format!("cannot activate model '{id}': verification failed: {err}"))?;
+        .map_err(|err| {
+            LocalModelError::new(
+                err.code,
+                format!(
+                    "cannot activate model '{id}': verification failed: {}",
+                    err.message
+                ),
+            )
+        })?;
 
     let config_storage = ConfigSqliteStorage::new(paths.config_db());
-    let mut config = config_storage
-        .load()
-        .map_err(|e| format!("failed to load config: {e}"))?;
+    let mut config = config_storage.load().map_err(|e| {
+        LocalModelError::new("config_error", format!("failed to load config: {e}"))
+    })?;
     config.local_backend = id.to_string();
     config.active_provider = "local".to_string();
-    config_storage.save(&config).map_err(|e| e.to_string())?;
+    config_storage.save(&config).map_err(|e| {
+        LocalModelError::new("config_error", format!("failed to save config: {e}"))
+    })?;
     Ok(())
 }
 
 /// Make an installed model the active local backend (verifies integrity first).
 #[tauri::command]
 #[specta::specta]
-pub async fn local_model_set_active(id: String, paths: State<'_, AppPaths>) -> Result<(), String> {
+pub async fn local_model_set_active(
+    id: String,
+    paths: State<'_, AppPaths>,
+) -> Result<(), LocalModelError> {
     run_set_active(paths.inner(), &id).await
 }
 
@@ -658,8 +735,10 @@ mod tests {
             ImportSource::Folder(PathBuf::from("/tmp/my-model"))
         );
         let err = classify_import_source("http://example.com/manifest.json").unwrap_err();
-        assert!(err.contains("https required"), "unexpected: {err}");
-        assert!(classify_import_source("   ").is_err());
+        assert_eq!(err.code, "insecure_url");
+        assert!(err.message.contains("https required"), "unexpected: {}", err.message);
+        let err = classify_import_source("   ").unwrap_err();
+        assert_eq!(err.code, "invalid_input");
     }
 
     #[test]
@@ -806,7 +885,8 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(err.contains("not found"), "unexpected: {err}");
+        assert_eq!(err.code, "not_found");
+        assert!(err.message.contains("not found"), "unexpected: {}", err.message);
     }
 
     #[tokio::test]
@@ -835,12 +915,22 @@ mod tests {
         let err = run_verify(models_dir.clone(), "my-verify".to_string())
             .await
             .unwrap_err();
-        assert!(err.contains("tiny-encoder.onnx"), "unexpected: {err}");
+        assert_eq!(err.code, "sha_mismatch");
+        assert!(
+            err.message.contains("tiny-encoder.onnx"),
+            "unexpected: {}",
+            err.message
+        );
 
         let missing = run_verify(models_dir, "no-such-model".to_string())
             .await
             .unwrap_err();
-        assert!(missing.contains("not found"), "unexpected: {missing}");
+        assert_eq!(missing.code, "not_found");
+        assert!(
+            missing.message.contains("not found"),
+            "unexpected: {}",
+            missing.message
+        );
     }
 
     fn install_importable_model(paths: &AppPaths, name: &str) {
@@ -917,7 +1007,12 @@ mod tests {
         std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
 
         let err = run_set_active(&paths, "load-error-model").await.unwrap_err();
-        assert!(err.contains("failed to load config"), "unexpected: {err}");
+        assert_eq!(err.code, "config_error");
+        assert!(
+            err.message.contains("failed to load config"),
+            "unexpected: {}",
+            err.message
+        );
         assert!(models_dir(&paths).join("load-error-model").exists());
     }
 
@@ -936,8 +1031,17 @@ mod tests {
         std::fs::write(&encoder, b"tampered-byte").unwrap();
 
         let err = run_set_active(&paths, "tampered-model").await.unwrap_err();
-        assert!(err.contains("verification failed"), "unexpected: {err}");
-        assert!(err.contains("tiny-encoder.onnx"), "unexpected: {err}");
+        assert_eq!(err.code, "sha_mismatch");
+        assert!(
+            err.message.contains("verification failed"),
+            "unexpected: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("tiny-encoder.onnx"),
+            "unexpected: {}",
+            err.message
+        );
 
         let loaded = storage.load().unwrap();
         assert_eq!(loaded.active_provider, original.active_provider);
@@ -956,11 +1060,21 @@ mod tests {
         let err = run_set_active(&paths, "gigaam-v4-rnnt-int8")
             .await
             .unwrap_err();
-        assert!(err.contains("not installed"), "unexpected: {err}");
+        assert_eq!(err.code, "not_installed");
+        assert!(
+            err.message.contains("not installed"),
+            "unexpected: {}",
+            err.message
+        );
 
         // Unknown id.
         let err = run_set_active(&paths, "no-such-model").await.unwrap_err();
-        assert!(err.contains("unknown model"), "unexpected: {err}");
+        assert_eq!(err.code, "not_found");
+        assert!(
+            err.message.contains("unknown model"),
+            "unexpected: {}",
+            err.message
+        );
 
         let loaded = storage.load().unwrap();
         assert_eq!(loaded.active_provider, original.active_provider);
@@ -1096,7 +1210,8 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(err.contains("cancelled"), "unexpected: {err}");
+        assert_eq!(err.code, "cancelled");
+        assert!(err.message.contains("cancelled"), "unexpected: {}", err.message);
         assert!(!models_dir.join("cancel-by-url").exists());
         assert!(!models_dir.join("cancel-by-url.tmp").exists());
         assert!(downloads.snapshot().is_empty());
@@ -1135,9 +1250,11 @@ mod tests {
         )
         .await
         .unwrap_err();
+        assert_eq!(err.code, "already_downloading");
         assert!(
-            err.contains("already being downloaded"),
-            "unexpected: {err}"
+            err.message.contains("already being downloaded"),
+            "unexpected: {}",
+            err.message
         );
         assert!(!models_dir.join("dup-url-model").exists());
         assert!(downloads.is_active("dup-url-model"));
@@ -1158,9 +1275,11 @@ mod tests {
         )
         .await
         .unwrap_err();
+        assert_eq!(err.code, "already_downloading");
         assert!(
-            err.contains("already being downloaded"),
-            "unexpected: {err}"
+            err.message.contains("already being downloaded"),
+            "unexpected: {}",
+            err.message
         );
         downloads.finish(URL_IMPORT_SLOT_ID, &placeholder);
         assert!(downloads.snapshot().is_empty());
@@ -1184,11 +1303,63 @@ mod tests {
         )
         .await
         .unwrap_err();
+        assert_eq!(err.code, "already_downloading");
         assert!(
-            err.contains("already being downloaded"),
-            "unexpected: {err}"
+            err.message.contains("already being downloaded"),
+            "unexpected: {}",
+            err.message
         );
         downloads.finish("gigaam-v4-rnnt-int8", &existing);
+    }
+
+    #[test]
+    fn local_model_error_converts_store_manifest_and_host_errors_with_stable_codes() {
+        let err = LocalModelError::from(StoreError::NotFound("m".into()));
+        assert_eq!(err.code, "not_found");
+        assert!(err.message.contains("not found"), "{}", err.message);
+
+        let err = LocalModelError::from(StoreError::ShaMismatch {
+            path: "encoder.onnx".into(),
+            expected: "a".into(),
+            actual: "b".into(),
+        });
+        assert_eq!(err.code, "sha_mismatch");
+        assert_eq!(err.message, StoreError::ShaMismatch {
+            path: "encoder.onnx".into(),
+            expected: "a".into(),
+            actual: "b".into(),
+        }.to_string());
+
+        let err = LocalModelError::from(StoreError::Busy("m".into()));
+        assert_eq!(err.code, "busy");
+        assert!(
+            err.message.contains("in use"),
+            "unexpected: {}",
+            err.message
+        );
+
+        let err = LocalModelError::from(StoreError::Cancelled("m".into()));
+        assert_eq!(err.code, "cancelled");
+        assert_eq!(err.message, "Download cancelled");
+
+        let err = LocalModelError::from(ManifestError::UnsupportedArchitecture("ctc".into()));
+        assert_eq!(err.code, "unsupported_architecture");
+        assert!(err.message.contains("ctc"), "{}", err.message);
+
+        let err = LocalModelError::from(ManifestError::InvalidId("Bad".into()));
+        assert_eq!(err.code, "invalid_model_id");
+
+        let err = LocalModelError::from(HostError::ModelNotInstalled("m".into()));
+        assert_eq!(err.code, "not_installed");
+        assert!(err.message.contains("not installed"), "{}", err.message);
+
+        let err = LocalModelError::from(HostError::Busy("m".into()));
+        assert_eq!(err.code, "busy");
+
+        // Wire shape is exactly { code, message } for the frontend.
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["code"], "busy");
+        assert!(json["message"].is_string());
     }
 
     #[test]
@@ -1198,7 +1369,12 @@ mod tests {
         std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
 
         let err = run_remove(&paths, "load-error-remove", Arc::new(NoopUnloader)).unwrap_err();
-        assert!(err.contains("failed to load config"), "unexpected: {err}");
+        assert_eq!(err.code, "config_error");
+        assert!(
+            err.message.contains("failed to load config"),
+            "unexpected: {}",
+            err.message
+        );
         assert!(models_dir(&paths).join("load-error-remove").exists());
     }
 }

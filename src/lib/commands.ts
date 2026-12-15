@@ -192,6 +192,12 @@ export interface LocalModelProgress {
   total: number;
 }
 
+/** Structured error returned by `local_model_*` Tauri commands. */
+export interface LocalModelError {
+  code: string;
+  message: string;
+}
+
 /** Result of `local_model_install`: installed model or neutral cancellation. */
 export type LocalModelInstallOutcome =
   | { outcome: "installed"; model: LocalModelInfo }

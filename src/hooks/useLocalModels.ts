@@ -24,7 +24,6 @@ import {
   type LocalModelInstallOutcome,
   type LocalModelProgress,
 } from "../lib/commands";
-import { getErrorMessage } from "../lib/errors";
 
 /**
  * Single owner of local-model state on the frontend (SRP/DRY, PLAN R2):
@@ -36,7 +35,8 @@ import { getErrorMessage } from "../lib/errors";
 export interface LocalModelsService {
   models: LocalModelInfo[];
   loading: boolean;
-  loadError: string | null;
+  /** Raw error from the last list refresh (localized by the panel). */
+  loadError: unknown;
   /** In-flight downloads keyed by model id (or placeholder id before import). */
   downloads: Record<string, LocalModelProgress>;
   anyDownloading: boolean;
@@ -94,7 +94,7 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const [models, setModels] = useState<LocalModelInfo[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [downloads, setDownloads] = useState<Record<string, LocalModelProgress>>({});
 
   const mounted = useRef(true);
@@ -122,7 +122,7 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
       return safeList;
     } catch (err) {
       if (mounted.current) {
-        setLoadError(getErrorMessage(err));
+        setLoadError(err);
       }
       return [];
     } finally {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AppConfig, LocalModelInfo } from "../../lib/commands";
-import { getErrorMessage } from "../../lib/errors";
+import { localModelErrorText } from "../../lib/localModelErrors";
 import {
   LocalModelsProvider,
   useLocalModelsService,
@@ -125,7 +125,7 @@ function LocalModelsPanelWithService({
       }
     } catch (err) {
       if (mounted.current) {
-        setCardError(id, getErrorMessage(err));
+        setCardError(id, localModelErrorText(t, err));
       }
     } finally {
       if (mounted.current) {
@@ -143,7 +143,7 @@ function LocalModelsPanelWithService({
     } catch (err) {
       if (mounted.current) {
         setCancelling((prev) => withoutKey(prev, id));
-        setCardError(id, getErrorMessage(err));
+        setCardError(id, localModelErrorText(t, err));
       }
     }
   };
@@ -162,7 +162,7 @@ function LocalModelsPanelWithService({
       });
     } catch (err) {
       if (mounted.current) {
-        setCardError(id, getErrorMessage(err));
+        setCardError(id, localModelErrorText(t, err));
       }
     }
   };
@@ -180,7 +180,7 @@ function LocalModelsPanelWithService({
         setCardError(
           id,
           t("settings.localModels.verifyFailed", {
-            error: getErrorMessage(err),
+            error: localModelErrorText(t, err),
           })
         );
       }
@@ -206,7 +206,7 @@ function LocalModelsPanelWithService({
       }
     } catch (err) {
       if (mounted.current) {
-        setCardError(model.id, getErrorMessage(err));
+        setCardError(model.id, localModelErrorText(t, err));
       }
     }
   };
@@ -222,7 +222,7 @@ function LocalModelsPanelWithService({
       if (mounted.current) {
         setImportError(
           t("settings.localModels.chooseFolderFailed", {
-            error: getErrorMessage(err),
+            error: localModelErrorText(t, err),
           })
         );
       }
@@ -240,7 +240,7 @@ function LocalModelsPanelWithService({
       }
     } catch (err) {
       if (mounted.current) {
-        setImportError(getErrorMessage(err));
+        setImportError(localModelErrorText(t, err));
       }
     } finally {
       if (mounted.current) {
@@ -304,13 +304,15 @@ function LocalModelsPanelWithService({
           {t("settings.localModels.title")}
         </label>
 
-        {loadError && (
+        {Boolean(loadError) && (
           <p
             role="alert"
             data-testid="local-models-load-error"
             style={{ color: "var(--error)" }}
           >
-            {t("settings.localModels.loadFailed", { error: loadError })}
+            {t("settings.localModels.loadFailed", {
+              error: localModelErrorText(t, loadError),
+            })}
           </p>
         )}
 

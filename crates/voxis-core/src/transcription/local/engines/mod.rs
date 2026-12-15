@@ -33,6 +33,20 @@ pub enum EngineError {
     Infer(String),
 }
 
+impl EngineError {
+    /// Stable, language-independent error code for the UI/i18n table.
+    pub fn code(&self) -> &'static str {
+        match self {
+            EngineError::Io(_) => "io",
+            EngineError::InvalidManifest(_) => "invalid_manifest",
+            EngineError::UnsupportedArchitecture(_) => "unsupported_architecture",
+            EngineError::MissingFile(_) => "missing_file",
+            EngineError::Load(_) => "engine_load",
+            EngineError::Infer(_) => "engine",
+        }
+    }
+}
+
 /// In-process local ASR engine (PLAN §4.3). Streaming is out of scope, so
 /// capabilities carry only languages + translate.
 pub trait LocalAsrEngine: Send + Sync {
@@ -141,6 +155,22 @@ mod tests {
     }
 
     fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn engine_error_codes_are_stable() {
+        assert_eq!(
+            EngineError::Io(std::io::Error::other("x")).code(),
+            "io"
+        );
+        assert_eq!(EngineError::InvalidManifest("x".into()).code(), "invalid_manifest");
+        assert_eq!(
+            EngineError::UnsupportedArchitecture("ctc".into()).code(),
+            "unsupported_architecture"
+        );
+        assert_eq!(EngineError::MissingFile("x".into()).code(), "missing_file");
+        assert_eq!(EngineError::Load("x".into()).code(), "engine_load");
+        assert_eq!(EngineError::Infer("x".into()).code(), "engine");
+    }
 
     #[test]
     fn builtin_registers_both_architectures() {

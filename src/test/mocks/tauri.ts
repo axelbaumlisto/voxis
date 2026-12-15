@@ -7,6 +7,7 @@ import type {
   TranscriptionResult,
   LlmProvider,
   LocalModelInfo,
+  LocalModelError,
 } from "../../lib/commands";
 
 // =============================================================================
@@ -150,6 +151,14 @@ export const mockLocalModels: LocalModelInfo[] = [
     is_builtin: true,
   },
 ];
+
+/** Build a backend-shaped `LocalModelError` rejection for command mocks. */
+export function mockLocalModelError(
+  code: string,
+  message: string
+): LocalModelError {
+  return { code, message };
+}
 
 // Recording state for mocks
 let mockIsRecording = false;

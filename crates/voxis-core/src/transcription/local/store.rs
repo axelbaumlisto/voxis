@@ -125,6 +125,36 @@ pub enum StoreError {
     ImportTooDeep { path: String, max: usize },
 }
 
+impl StoreError {
+    /// Stable, language-independent error code for the UI/i18n table.
+    ///
+    /// `Display` stays human-readable English for logs and fallbacks; this
+    /// code is what the frontend maps to a localized message.
+    pub fn code(&self) -> &'static str {
+        match self {
+            StoreError::NotFound(_) => "not_found",
+            StoreError::Http(_) => "http",
+            StoreError::Io(_) => "io",
+            StoreError::Manifest(err) => err.code(),
+            StoreError::Json(_) => "invalid_manifest",
+            StoreError::ShaMismatch { .. } => "sha_mismatch",
+            StoreError::SizeMismatch { .. } => "size_mismatch",
+            StoreError::IdCollision(_) => "id_taken",
+            StoreError::InvalidId(_) => "invalid_model_id",
+            StoreError::UnknownLayout { .. } => "unsupported_architecture",
+            StoreError::InsecureUrl(_) => "insecure_url",
+            StoreError::NotEnoughSpace { .. } => "not_enough_space",
+            StoreError::Busy(_) => "busy",
+            StoreError::Cancelled(_) => "cancelled",
+            StoreError::AlreadyDownloading(_) => "already_downloading",
+            StoreError::MissingUrl { .. } => "missing_url",
+            StoreError::MissingFile(_) => "missing_file",
+            StoreError::VerifyFailed(_) => "verify_failed",
+            StoreError::ImportTooDeep { .. } => "import_too_deep",
+        }
+    }
+}
+
 /// Persistent model store rooted at `<models_dir>`.
 pub struct ModelStore {
     dir: PathBuf,
@@ -1746,6 +1776,104 @@ mod tests {
     // -----------------------------------------------------------------------
     // sha256 helper
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn store_error_codes_are_stable() {
+        assert_eq!(StoreError::NotFound("m".into()).code(), "not_found");
+        assert_eq!(StoreError::Http("x".into()).code(), "http");
+        assert_eq!(
+            StoreError::Io(std::io::Error::other("x")).code(),
+            "io"
+        );
+        assert_eq!(
+            StoreError::Manifest(ManifestError::UnsupportedArchitecture("ctc".into())).code(),
+            "unsupported_architecture"
+        );
+        assert_eq!(
+            StoreError::Manifest(ManifestError::InvalidId("Bad".into())).code(),
+            "invalid_model_id"
+        );
+        assert_eq!(
+            StoreError::Manifest(ManifestError::InsecureUrl {
+                path: "x".into()
+            })
+            .code(),
+            "insecure_url"
+        );
+        assert_eq!(
+            StoreError::Manifest(ManifestError::EmptyLanguages).code(),
+            "invalid_manifest"
+        );
+        assert_eq!(StoreError::Json("x".into()).code(), "invalid_manifest");
+        assert_eq!(
+            StoreError::ShaMismatch {
+                path: "x".into(),
+                expected: "a".into(),
+                actual: "b".into()
+            }
+            .code(),
+            "sha_mismatch"
+        );
+        assert_eq!(
+            StoreError::SizeMismatch {
+                path: "x".into(),
+                expected: 1,
+                actual: 2
+            }
+            .code(),
+            "size_mismatch"
+        );
+        assert_eq!(StoreError::IdCollision("m".into()).code(), "id_taken");
+        assert_eq!(StoreError::InvalidId("Bad".into()).code(), "invalid_model_id");
+        assert_eq!(
+            StoreError::UnknownLayout {
+                found: "x".into()
+            }
+            .code(),
+            "unsupported_architecture"
+        );
+        assert_eq!(
+            StoreError::InsecureUrl("http://x".into()).code(),
+            "insecure_url"
+        );
+        assert_eq!(
+            StoreError::NotEnoughSpace {
+                required: 1,
+                available: 0
+            }
+            .code(),
+            "not_enough_space"
+        );
+        assert_eq!(StoreError::Busy("m".into()).code(), "busy");
+        assert_eq!(StoreError::Cancelled("m".into()).code(), "cancelled");
+        assert_eq!(
+            StoreError::AlreadyDownloading("m".into()).code(),
+            "already_downloading"
+        );
+        assert_eq!(
+            StoreError::MissingUrl {
+                path: "encoder.onnx".into()
+            }
+            .code(),
+            "missing_url"
+        );
+        assert_eq!(
+            StoreError::MissingFile("encoder.onnx".into()).code(),
+            "missing_file"
+        );
+        assert_eq!(
+            StoreError::VerifyFailed("x".into()).code(),
+            "verify_failed"
+        );
+        assert_eq!(
+            StoreError::ImportTooDeep {
+                path: "x".into(),
+                max: 8
+            }
+            .code(),
+            "import_too_deep"
+        );
+    }
 
     #[test]
     fn sha256_file_hashes_known_content() {
