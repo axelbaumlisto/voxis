@@ -328,7 +328,7 @@ pub fn catalog_from_str(src: &str) -> Vec<LocalModelManifest> {
 ///
 /// Invalid entries are skipped and logged (see [`catalog_from_str`]).
 pub fn catalog() -> Vec<LocalModelManifest> {
-    catalog_from_str(include_str!("catalog.json"))
+    super::catalog::builtin_catalog()
 }
 
 /// Look up a catalog entry by id.

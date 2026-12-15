@@ -519,6 +519,18 @@ async localModelsList() : Promise<Result<LocalModelInfo[], LocalModelError>> {
 }
 },
 /**
+ * Fetch, verify and cache the pinned remote model catalog, then return the
+ * refreshed local-model list (including `update_available` flags).
+ */
+async localCatalogRefresh() : Promise<Result<CatalogRefreshResult, LocalModelError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("local_catalog_refresh") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Download and install a catalog model. Emits `local-model-progress`.
  * Cancellation is returned as `cancelled`, not as an error.
  */
@@ -1188,6 +1200,11 @@ volume: number }
  * auto-sent.
  */
 export type AutoSubmitKey = "off" | "enter" | "cmd_enter" | "shift_enter"
+/**
+ * Result of `local_catalog_refresh`: the refreshed list plus how many
+ * entries now have an update available.
+ */
+export type CatalogRefreshResult = { models: LocalModelInfo[]; updates_available: number }
 export type CrashDiagnosticsReport = { severity: CrashDiagnosticsSeverity; headline: string; details: string[]; hints: string[]; settings_notice: string | null; last_crash_report: CrashReportSummary | null; previous_run_ended_uncleanly: boolean; previous_run_last_state: string | null; heartbeat_freshness: string | null; fatal_handler_install_error: string | null }
 export type CrashDiagnosticsSeverity = "ok" | "warn"
 export type CrashEventKind = "panic" | "fatal_signal" | "windows_exception"
@@ -1280,7 +1297,12 @@ export type LocalModelError = { code: string; message: string }
 /**
  * One row in the Settings → Provider local model list.
  */
-export type LocalModelInfo = { id: string; name: string; size_bytes: number; license: string; languages: string[]; capabilities: LocalModelCapabilities; status: LocalModelStatus; is_active: boolean; is_builtin: boolean }
+export type LocalModelInfo = { id: string; name: string; size_bytes: number; license: string; languages: string[]; capabilities: LocalModelCapabilities; status: LocalModelStatus; is_active: boolean; is_builtin: boolean; 
+/**
+ * True when the merged catalog has a newer remote manifest for this id
+ * than the installed version (or the builtin catalog when not installed).
+ */
+update_available: boolean }
 /**
  * Result of `local_model_install`: success with the installed model, or a
  * neutral cancellation result (not an error).

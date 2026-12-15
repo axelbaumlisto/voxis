@@ -190,6 +190,66 @@ Details:
 
 ---
 
+## Remote catalog (update models without an app release)
+
+In addition to the bundled `catalog.json`, the app can consume a **remote
+catalog** pinned at build time in `crates/voxis-core/src/config/consts.rs`:
+
+| constant | meaning |
+|---|---|
+| `REMOTE_CATALOG_URL` | `https://` URL of the catalog JSON. **Empty default = feature off** until a real catalog is hosted. |
+| `REMOTE_CATALOG_SHA256` | Pinned SHA-256 (64 lowercase hex chars) of the exact catalog response bytes. Required; the URL is refused when empty. |
+
+- **Format.** A JSON array of manifests using the exact same schema as the
+  bundled `catalog.json` (see the next section). The body is fetched, its
+  SHA-256 is verified against `REMOTE_CATALOG_SHA256` before anything is
+  parsed or written, then each entry is validated; invalid entries are
+  skipped with `tracing::error` (same F6 fault-tolerance as the bundled
+  catalog). A non-array top-level document is rejected.
+- **Cache file.** The verified bytes are written atomically (write
+  `<config_dir>/catalog.remote.json.tmp`, fsync, rename) to
+  **`<config_dir>/catalog.remote.json`**, next to `models/`, `config.db`, etc.
+  The file is read by `local_models_list` / `ModelStore::list()` on every
+  call. A missing or unreadable cache file yields an empty remote catalog and
+  the builtin catalog keeps working unchanged (offline behavior: no network
+  access is ever needed to list/install builtin models using the builtin
+  catalog).
+- **Refresh command.** `local_catalog_refresh` (button **"Check catalog
+  updates"** in Settings → Provider → Local) enforces `https://`, downloads,
+  verifies the SHA-256 pin, validates and saves the catalog, then returns
+  `{ models, updates_available }` with the refreshed list. Errors use the
+  standard structured error shape: `catalog_unavailable` (feature not
+  configured, offline/network failure, non-2xx response), `catalog_sha_mismatch`
+  (integrity check failed), `insecure_url` (non-https), `invalid_manifest`
+  (not a valid JSON array / invalid body), `io` (cache write failure). On any
+  error the previously cached `catalog.remote.json` is left untouched (no
+  file is written on SHA mismatch).
+- **Merge semantics** (`catalog::merge_catalog`):
+  - Builtin entry with the same `id` as a remote entry: the remote entry is
+    used as the effective manifest (name, files, urls, version) and
+    `update_available = true` **only when the remote `version` is strictly
+    newer** than the builtin version. Equal, older, or empty remote versions
+    never replace the builtin entry (`update_available = false`).
+  - Versions are compared segment-by-segment on `.`: numeric segments compare
+    numerically (`1.10 > 1.2`), non-numeric segments lexicographically (so
+    date versions like `2026-11-28` compare correctly); missing trailing
+    segments count as `0`.
+  - Remote entries whose `id` is not in the builtin catalog are appended as
+    catalog entries with `is_builtin = false`; they can be downloaded like
+    bundled entries (`local_model_install <id>`).
+  - Builtin entries with no remote counterpart remain untouched
+    (`update_available = false`).
+  - `update_available` in `local_models_list` is reported only while the
+    installed manifest is not already at (or ahead of) the effective remote
+    version, so updating a model clears the badge after reinstall.
+- **Install/Update.** `local_model_install <id>` resolves the effective
+  merged catalog entry, so clicking **Update** (or Download on a not-installed
+  entry) downloads the remote manifest's files and swaps them in atomically
+  like any other install. Local imported folders on disk are unaffected and
+  continue to be listed as before.
+
+---
+
 ## Manifest schema (`manifest.json`)
 
 Every installed model directory contains a `manifest.json` describing its
@@ -385,7 +445,8 @@ sha256, then atomically renamed into `<models>/<id>/`.
 - **List/status:** `local_models_list` returns catalog entries plus
   on-disk folders (`id, name, size_bytes, license, languages,
   capabilities, status: not_installed | installed{path,size,verified} |
-  broken{reason} | downloading{bytes,total}, is_active, is_builtin`).
+  broken{reason} | downloading{bytes,total}, is_active, is_builtin,
+  update_available`).
   Status checks verify that every declared file exists with the declared
   size; `verified` reflects the persistent `.verified` marker (fresh
   manifest sha256). The full sha256 check runs at install/import time, on

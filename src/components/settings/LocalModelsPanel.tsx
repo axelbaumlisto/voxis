@@ -71,6 +71,9 @@ function LocalModelsPanelWithService({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [importSource, setImportSource] = useState("");
   const [importing, setImporting] = useState(false);
+  const [catalogChecking, setCatalogChecking] = useState(false);
+  const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -109,6 +112,37 @@ function LocalModelsPanelWithService({
 
   const handleModeChange = (mode: "cloud" | "local") => {
     onChange("active_provider", mode === "local" ? "local" : "groq");
+  };
+
+  const handleCheckCatalog = async () => {
+    setCatalogNotice(null);
+    setCatalogError(null);
+    setCatalogChecking(true);
+    try {
+      const result = await service.refreshCatalog();
+      if (mounted.current) {
+        const updates = result.updates_available;
+        setCatalogNotice(
+          updates > 0
+            ? t("settings.localModels.catalogUpdatedWithUpdates", {
+                count: updates,
+              })
+            : t("settings.localModels.catalogUpToDate")
+        );
+      }
+    } catch (err) {
+      if (mounted.current) {
+        setCatalogError(
+          t("settings.localModels.catalogRefreshFailed", {
+            error: localModelErrorText(t, err),
+          })
+        );
+      }
+    } finally {
+      if (mounted.current) {
+        setCatalogChecking(false);
+      }
+    }
   };
 
   const handleDownload = async (model: LocalModelInfo) => {
@@ -332,14 +366,54 @@ function LocalModelsPanelWithService({
           </p>
         )}
 
-        {!loading && models.length > 0 && (
-          <p
-            className="local-models-disk-usage"
-            data-testid="local-models-disk-usage"
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "0.5rem",
+            flexWrap: "wrap",
+          }}
+        >
+          {!loading && models.length > 0 && (
+            <p
+              className="local-models-disk-usage"
+              data-testid="local-models-disk-usage"
+            >
+              {t("settings.localModels.onDisk", {
+                size: formatMb(installedSize),
+              })}
+            </p>
+          )}
+          <button
+            type="button"
+            className="secondary"
+            data-testid="local-models-catalog-refresh"
+            disabled={catalogChecking || anyInstalling}
+            onClick={() => void handleCheckCatalog()}
           >
-            {t("settings.localModels.onDisk", {
-              size: formatMb(installedSize),
-            })}
+            {catalogChecking
+              ? t("settings.localModels.catalogChecking")
+              : t("settings.localModels.checkCatalogUpdates")}
+          </button>
+        </div>
+
+        {catalogNotice && (
+          <p
+            role="status"
+            className="local-models-notice"
+            data-testid="local-models-catalog-notice"
+          >
+            {catalogNotice}
+          </p>
+        )}
+
+        {catalogError && (
+          <p
+            role="alert"
+            className="local-models-error"
+            data-testid="local-models-catalog-error"
+          >
+            {catalogError}
           </p>
         )}
 
@@ -407,6 +481,14 @@ function LocalModelsPanelWithService({
                         data-testid={`local-model-verified-${model.id}`}
                       >
                         {t("settings.localModels.verified")}
+                      </span>
+                    )}
+                    {model.update_available && (
+                      <span
+                        className="local-models-badge-update"
+                        data-testid={`local-model-update-badge-${model.id}`}
+                      >
+                        {t("settings.localModels.updateAvailable")}
                       </span>
                     )}
                   </div>
@@ -568,17 +650,33 @@ function LocalModelsPanelWithService({
                         marginTop: "0.25rem",
                       }}
                     >
-                      {status.status !== "installed" && model.is_builtin && (
-                        <button
-                          type="button"
-                          className="primary"
-                          data-testid={`local-model-download-${model.id}`}
-                          disabled={anyInstalling}
-                          onClick={() => handleDownload(model)}
-                        >
-                          {t("settings.localModels.download")}
-                        </button>
-                      )}
+                      {status.status !== "installed" &&
+                        (model.is_builtin ||
+                          status.status === "not_installed") && (
+                          <button
+                            type="button"
+                            className="primary"
+                            data-testid={`local-model-download-${model.id}`}
+                            disabled={anyInstalling}
+                            onClick={() => handleDownload(model)}
+                          >
+                            {model.update_available
+                              ? t("settings.localModels.update")
+                              : t("settings.localModels.download")}
+                          </button>
+                        )}
+                      {status.status === "installed" &&
+                        model.update_available && (
+                          <button
+                            type="button"
+                            className="primary"
+                            data-testid={`local-model-update-${model.id}`}
+                            disabled={anyInstalling}
+                            onClick={() => handleDownload(model)}
+                          >
+                            {t("settings.localModels.update")}
+                          </button>
+                        )}
                       {status.status === "installed" &&
                         (model.is_active ? (
                           <span

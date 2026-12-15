@@ -50,6 +50,7 @@ const gigaamNotInstalled: LocalModelInfo = {
   status: { status: "not_installed" },
   is_active: false,
   is_builtin: true,
+  update_available: false,
 };
 
 const gigaamInstalled: LocalModelInfo = {
@@ -77,6 +78,7 @@ const whisperInstalled: LocalModelInfo = {
   },
   is_active: false,
   is_builtin: true,
+  update_available: false,
 };
 
 const whisperInstalledVerified: LocalModelInfo = {
@@ -99,6 +101,7 @@ const brokenModel: LocalModelInfo = {
   status: { status: "broken", reason: "sha256 mismatch for 'encoder.onnx'" },
   is_active: false,
   is_builtin: false,
+  update_available: false,
 };
 
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -1217,6 +1220,114 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     expect(
       screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
     ).toBeInTheDocument();
+  });
+
+  it("checks catalog updates, shows the update badge/Update action and downloads remote-only entries", async () => {
+    const remoteNewer: LocalModelInfo = {
+      ...gigaamInstalled,
+      name: "GigaAM-v4 remote",
+      update_available: true,
+    };
+    const remoteOnly: LocalModelInfo = {
+      ...gigaamNotInstalled,
+      id: "remote-only-model",
+      name: "Remote Only",
+      is_builtin: false,
+      update_available: false,
+    };
+    let updated = false;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return updated
+          ? [{ ...remoteNewer, update_available: false }, remoteOnly]
+          : [remoteNewer, remoteOnly];
+      }
+      if (cmd === "local_catalog_refresh") {
+        return { models: [remoteNewer, remoteOnly], updates_available: 1 };
+      }
+      if (cmd === "local_model_install") {
+        updated = true;
+        return {
+          outcome: "installed",
+          model: { ...remoteNewer, update_available: false },
+        };
+      }
+      return undefined;
+    });
+
+    renderPanel();
+
+    await screen.findByTestId("local-models-list");
+    expect(
+      screen.getByTestId("local-model-update-badge-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("local-model-update-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+    // Remote-only catalog entries (is_builtin=false, not installed) can be
+    // downloaded just like bundled entries.
+    expect(
+      screen.getByTestId("local-model-download-remote-only-model")
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("local-models-catalog-refresh"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_catalog_refresh");
+    });
+    expect(
+      await screen.findByTestId("local-models-catalog-notice")
+    ).toHaveTextContent("1 update(s) available");
+
+    fireEvent.click(
+      screen.getByTestId("local-model-update-gigaam-v4-rnnt-int8")
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install", {
+        id: "gigaam-v4-rnnt-int8",
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("local-model-update-badge-gigaam-v4-rnnt-int8")
+      ).toBeNull();
+    });
+  });
+
+  it("shows an up-to-date notice when catalog refresh finds no updates", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [gigaamNotInstalled];
+      if (cmd === "local_catalog_refresh") {
+        return { models: [gigaamNotInstalled], updates_available: 0 };
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    await screen.findByTestId("local-models-list");
+    fireEvent.click(screen.getByTestId("local-models-catalog-refresh"));
+    expect(
+      await screen.findByTestId("local-models-catalog-notice")
+    ).toHaveTextContent("Catalog is up to date.");
+    expect(screen.queryByTestId("local-models-catalog-error")).toBeNull();
+  });
+
+  it("localizes catalog refresh failures (catalog_unavailable / catalog_sha_mismatch)", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [gigaamNotInstalled];
+      if (cmd === "local_catalog_refresh") {
+        throw mockLocalModelError("catalog_unavailable", "offline");
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    await screen.findByTestId("local-models-list");
+    fireEvent.click(screen.getByTestId("local-models-catalog-refresh"));
+    const alert = await screen.findByTestId("local-models-catalog-error");
+    expect(alert).toHaveTextContent(/Could not fetch the remote catalog/);
+    expect(
+      screen.queryByTestId("local-models-catalog-notice")
+    ).toBeNull();
   });
 });
 

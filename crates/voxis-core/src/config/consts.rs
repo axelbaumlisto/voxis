@@ -225,6 +225,15 @@ pub const DEFAULT_PROVIDER: &str = "groq";
 /// the user installs/selects a model.
 pub const DEFAULT_LOCAL_BACKEND: &str = "gigaam-v4-rnnt-int8";
 
+/// Remote local-model catalog URL (https only). Empty by default: the remote
+/// catalog feature stays off until a catalog is hosted and the URL + pinned
+/// SHA-256 (below) are set at build time (Task R6, docs/LOCAL_MODELS.md).
+pub const REMOTE_CATALOG_URL: &str = "";
+
+/// Pinned SHA-256 (64 lowercase hex chars) of the bytes served at
+/// [`REMOTE_CATALOG_URL`]. Required for the remote catalog refresh to run.
+pub const REMOTE_CATALOG_SHA256: &str = "";
+
 /// Default value for auto-detection fields.
 pub const DEFAULT_AUTO: &str = "auto";
 

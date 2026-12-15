@@ -31,6 +31,8 @@ export const LOCAL_MODEL_ERROR_CODES = [
   "http",
   "verify_failed",
   "import_too_deep",
+  "catalog_unavailable",
+  "catalog_sha_mismatch",
   "invalid_model",
   "invalid_input",
   "engine",

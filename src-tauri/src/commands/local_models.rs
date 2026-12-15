@@ -21,9 +21,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Emitter, State};
-use voxis_core::transcription::local::{DownloadKind, DownloadsRegistry, ManifestError};
+use voxis_core::transcription::local::{
+    refresh_catalog_from, CatalogError, DownloadKind, DownloadsRegistry, ManifestError,
+};
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, REMOTE_CATALOG_SHA256, REMOTE_CATALOG_URL};
 use crate::storage::{AppPaths, ConfigSqliteStorage};
 use crate::transcription::{
     HostError, LocalModelHost, LocalModelInfo as CoreLocalModelInfo, LocalModelManifest,
@@ -76,6 +78,17 @@ pub struct LocalModelInfo {
     pub status: LocalModelStatus,
     pub is_active: bool,
     pub is_builtin: bool,
+    /// True when the merged catalog has a newer remote manifest for this id
+    /// than the installed version (or the builtin catalog when not installed).
+    pub update_available: bool,
+}
+
+/// Result of `local_catalog_refresh`: the refreshed list plus how many
+/// entries now have an update available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CatalogRefreshResult {
+    pub models: Vec<LocalModelInfo>,
+    pub updates_available: u32,
 }
 
 /// Result of `local_model_install`: success with the installed model, or a
@@ -143,6 +156,12 @@ impl From<HostError> for LocalModelError {
     }
 }
 
+impl From<CatalogError> for LocalModelError {
+    fn from(err: CatalogError) -> Self {
+        Self::new(err.code(), err.to_string())
+    }
+}
+
 // =============================================================================
 // Per-id download state (managed state)
 // =============================================================================
@@ -201,6 +220,7 @@ fn info_to_dto(info: CoreLocalModelInfo, config: &AppConfig) -> LocalModelInfo {
         status: status_to_dto(info.status),
         is_active,
         is_builtin: info.is_builtin,
+        update_available: info.update_available,
     }
 }
 
@@ -485,6 +505,49 @@ pub fn local_model_install_cancel(
 ) -> Result<(), LocalModelError> {
     downloads.cancel(&id);
     Ok(())
+}
+
+/// Core catalog refresh routine, decoupled from Tauri state so it can be
+/// unit-tested with a mock HTTP server.
+///
+/// Fetches the remote catalog, verifies the pinned SHA-256, validates it and
+/// writes `<config_dir>/catalog.remote.json` atomically, then returns the
+/// refreshed model list. `enforce_https` is always `true` for the command.
+pub(crate) async fn run_catalog_refresh(
+    paths: &AppPaths,
+    downloads: &LocalModelDownloads,
+    url: &str,
+    sha256_pin: &str,
+    enforce_https: bool,
+) -> Result<CatalogRefreshResult, LocalModelError> {
+    refresh_catalog_from(url, sha256_pin, paths.config_dir(), enforce_https)
+        .await
+        .map_err(LocalModelError::from)?;
+    let config = load_config(paths);
+    let models = list_models(paths, &config, downloads)?;
+    let updates_available = models.iter().filter(|m| m.update_available).count() as u32;
+    Ok(CatalogRefreshResult {
+        models,
+        updates_available,
+    })
+}
+
+/// Fetch, verify and cache the pinned remote model catalog, then return the
+/// refreshed local-model list (including `update_available` flags).
+#[tauri::command]
+#[specta::specta]
+pub async fn local_catalog_refresh(
+    paths: State<'_, AppPaths>,
+    downloads: State<'_, LocalModelDownloads>,
+) -> Result<CatalogRefreshResult, LocalModelError> {
+    run_catalog_refresh(
+        paths.inner(),
+        downloads.inner(),
+        REMOTE_CATALOG_URL,
+        REMOTE_CATALOG_SHA256,
+        true,
+    )
+    .await
 }
 
 /// Verify an installed model's manifest and files (size + sha256) on disk.
@@ -1376,5 +1439,180 @@ mod tests {
             err.message
         );
         assert!(models_dir(&paths).join("load-error-remove").exists());
+    }
+
+    fn catalog_manifest_json(id: &str, version: &str, name: &str) -> String {
+        use serde_json::json;
+        json!({
+            "schema": 1,
+            "id": id,
+            "name": name,
+            "version": version,
+            "license": "MIT",
+            "engine": "sherpa-onnx",
+            "architecture": "nemo_transducer",
+            "languages": ["ru", "en"],
+            "capabilities": { "translate": false },
+            "files": [{
+                "path": "encoder.onnx",
+                "size": 10u64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "url": "https://example.com/encoder.onnx"
+            }],
+            "config": { "encoder": "encoder.onnx" }
+        })
+        .to_string()
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        let digest = hasher.finalize();
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    }
+
+    #[test]
+    fn list_models_merges_remote_catalog_updates_and_new_entries() {
+        let (_dir, paths) = temp_paths();
+        let remote = format!(
+            "[{}, {}]",
+            catalog_manifest_json(
+                "gigaam-v4-rnnt-int8",
+                "2099-01-01",
+                "GigaAM remote newer"
+            ),
+            catalog_manifest_json("remote-only-model", "1.0", "Remote Only")
+        );
+        std::fs::write(
+            voxis_core::transcription::local::remote_catalog_path(paths.config_dir()),
+            remote,
+        )
+        .unwrap();
+
+        let models = list_models(
+            &paths,
+            &AppConfig::default(),
+            &LocalModelDownloads::default(),
+        )
+        .unwrap();
+        let gigaam = models
+            .iter()
+            .find(|m| m.id == "gigaam-v4-rnnt-int8")
+            .unwrap();
+        assert!(gigaam.is_builtin);
+        assert!(gigaam.update_available);
+        assert_eq!(gigaam.name, "GigaAM remote newer");
+
+        let remote_only = models
+            .iter()
+            .find(|m| m.id == "remote-only-model")
+            .expect("remote-only entry is listed");
+        assert!(!remote_only.is_builtin);
+        assert!(!remote_only.update_available);
+        assert_eq!(remote_only.status, LocalModelStatus::NotInstalled);
+
+        let whisper = models
+            .iter()
+            .find(|m| m.id == "whisper-large-v3-turbo-int8")
+            .unwrap();
+        assert!(!whisper.update_available);
+    }
+
+    #[tokio::test]
+    async fn run_catalog_refresh_fetches_verifies_and_saves_catalog() {
+        let (_dir, paths) = temp_paths();
+        let downloads = LocalModelDownloads::default();
+        let body = format!(
+            "[{}, {}]",
+            catalog_manifest_json(
+                "gigaam-v4-rnnt-int8",
+                "2099-01-01",
+                "GigaAM remote newer"
+            ),
+            catalog_manifest_json("remote-only-model", "1.0", "Remote Only")
+        );
+        let pin = sha256_hex(body.as_bytes());
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/catalog.json")
+            .with_status(200)
+            .with_body(&body)
+            .create_async()
+            .await;
+        let url = format!("{}/catalog.json", server.url());
+
+        let result = run_catalog_refresh(&paths, &downloads, &url, &pin, false)
+            .await
+            .unwrap();
+        mock.assert_async().await;
+        assert_eq!(result.updates_available, 1);
+        assert!(result
+            .models
+            .iter()
+            .any(|m| m.id == "remote-only-model" && !m.is_builtin));
+        let cache = voxis_core::transcription::local::remote_catalog_path(paths.config_dir());
+        assert_eq!(std::fs::read_to_string(&cache).unwrap(), body);
+        assert!(!paths
+            .config_dir()
+            .join("catalog.remote.json.tmp")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn run_catalog_refresh_rejects_sha_mismatch_without_writing() {
+        let (_dir, paths) = temp_paths();
+        let downloads = LocalModelDownloads::default();
+        let body = format!("[{}]", catalog_manifest_json("remote-only-model", "1.0", "Remote"));
+        let wrong_pin = "b".repeat(64);
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/catalog.json")
+            .with_status(200)
+            .with_body(&body)
+            .create_async()
+            .await;
+        let url = format!("{}/catalog.json", server.url());
+
+        let err = run_catalog_refresh(&paths, &downloads, &url, &wrong_pin, false)
+            .await
+            .unwrap_err();
+        mock.assert_async().await;
+        assert_eq!(err.code, "catalog_sha_mismatch");
+        let cache = voxis_core::transcription::local::remote_catalog_path(paths.config_dir());
+        assert!(!cache.exists());
+    }
+
+    #[tokio::test]
+    async fn run_catalog_refresh_reports_unavailable_when_unconfigured_or_offline() {
+        let (_dir, paths) = temp_paths();
+        let downloads = LocalModelDownloads::default();
+        let err = run_catalog_refresh(&paths, &downloads, "", "", true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "catalog_unavailable");
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/offline.json")
+            .with_status(503)
+            .create_async()
+            .await;
+        let err = run_catalog_refresh(
+            &paths,
+            &downloads,
+            &format!("{}/offline.json", server.url()),
+            &"a".repeat(64),
+            false,
+        )
+        .await
+        .unwrap_err();
+        mock.assert_async().await;
+        assert_eq!(err.code, "catalog_unavailable");
     }
 }

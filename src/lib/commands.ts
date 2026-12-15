@@ -183,6 +183,13 @@ export interface LocalModelInfo {
   status: LocalModelStatus;
   is_active: boolean;
   is_builtin: boolean;
+  update_available: boolean;
+}
+
+/** Result of `local_catalog_refresh`. */
+export interface CatalogRefreshResult {
+  models: LocalModelInfo[];
+  updates_available: number;
 }
 
 /** Payload of the `local-model-progress` Tauri event. */
@@ -687,6 +694,10 @@ export async function exportProfileFile(
 
 export async function listLocalModels(): Promise<LocalModelInfo[]> {
   return invoke<LocalModelInfo[]>("local_models_list");
+}
+
+export async function refreshRemoteCatalog(): Promise<CatalogRefreshResult> {
+  return invoke<CatalogRefreshResult>("local_catalog_refresh");
 }
 
 export async function installLocalModel(

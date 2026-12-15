@@ -138,6 +138,7 @@ export const mockLocalModels: LocalModelInfo[] = [
     status: { status: "not_installed" },
     is_active: false,
     is_builtin: true,
+    update_available: false,
   },
   {
     id: "whisper-large-v3-turbo-int8",
@@ -149,6 +150,7 @@ export const mockLocalModels: LocalModelInfo[] = [
     status: { status: "not_installed" },
     is_active: false,
     is_builtin: true,
+    update_available: false,
   },
 ];
 
@@ -305,6 +307,12 @@ export function setupDefaultMocks() {
           },
         };
       }
+      case "local_catalog_refresh":
+        return {
+          models: mockLocalModels.map((m) => ({ ...m })),
+          updates_available: mockLocalModels.filter((m) => m.update_available)
+            .length,
+        };
       case "local_model_install_cancel":
         return undefined;
       case "local_model_verify":

@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use super::catalog::{self, CatalogEntry};
 use super::manifest::{
-    catalog, find_in_catalog, LocalModelManifest, ManifestError, ModelCapabilities, ModelFile,
-    RuntimeConfig,
+    LocalModelManifest, ManifestError, ModelCapabilities, ModelFile, RuntimeConfig,
 };
 
 // ---------------------------------------------------------------------------
@@ -52,6 +52,10 @@ pub struct LocalModelInfo {
     pub capabilities: ModelCapabilities,
     pub status: ModelStatus,
     pub is_builtin: bool,
+    /// True when the merged catalog carries a newer remote manifest for this
+    /// id than what is currently installed (or the builtin catalog when the
+    /// model is not installed).
+    pub update_available: bool,
 }
 
 /// Hook called before a model directory is removed or replaced, so the host
@@ -196,32 +200,52 @@ impl ModelStore {
     /// reported as [`ModelStatus::Broken`].
     pub fn list(&self) -> Result<Vec<LocalModelInfo>, StoreError> {
         let disk = self.scan_disk()?;
-        let catalog_entries = catalog();
-        let catalog_ids: HashSet<&str> = catalog_entries.iter().map(|m| m.id.as_str()).collect();
+        let catalog_entries = self.merged_catalog();
+        let catalog_ids: HashSet<&str> = catalog_entries
+            .iter()
+            .map(|e| e.manifest.id.as_str())
+            .collect();
         let disk_by_folder: HashMap<&str, &DiskModel> =
             disk.iter().map(|d| (d.folder.as_str(), d)).collect();
 
         let mut out = Vec::with_capacity(catalog_entries.len() + disk.len());
-        for cat in &catalog_entries {
-            let status = match disk_by_folder.get(cat.id.as_str()) {
-                None => ModelStatus::NotInstalled,
+        for entry in &catalog_entries {
+            let cat = &entry.manifest;
+            let (status, installed_version) = match disk_by_folder.get(cat.id.as_str()) {
+                None => (ModelStatus::NotInstalled, None),
                 Some(disk_model) => match &disk_model.parsed {
-                    Ok(m) if m.id == cat.id => status_from_verified_dir(
-                        &disk_model.dir,
-                        m,
-                        disk_model.manifest_sha.as_deref(),
-                    ),
-                    Ok(m) => ModelStatus::Broken {
-                        reason: format!(
-                            "manifest id '{}' does not match folder '{}'",
-                            m.id, disk_model.folder
+                    Ok(m) if m.id == cat.id => (
+                        status_from_verified_dir(
+                            &disk_model.dir,
+                            m,
+                            disk_model.manifest_sha.as_deref(),
                         ),
-                    },
-                    Err(reason) => ModelStatus::Broken {
-                        reason: reason.clone(),
-                    },
+                        Some(m.version.as_str()),
+                    ),
+                    Ok(m) => (
+                        ModelStatus::Broken {
+                            reason: format!(
+                                "manifest id '{}' does not match folder '{}'",
+                                m.id, disk_model.folder
+                            ),
+                        },
+                        None,
+                    ),
+                    Err(reason) => (
+                        ModelStatus::Broken {
+                            reason: reason.clone(),
+                        },
+                        None,
+                    ),
                 },
             };
+            // A remote update is actionable until the installed manifest is
+            // already at (or ahead of) the effective remote version.
+            let update_available = entry.update_available
+                && match installed_version {
+                    None => true,
+                    Some(version) => catalog::version_is_newer(&cat.version, version),
+                };
             out.push(LocalModelInfo {
                 id: cat.id.clone(),
                 name: cat.name.clone(),
@@ -233,7 +257,8 @@ impl ModelStore {
                 languages: cat.languages.clone(),
                 capabilities: cat.capabilities.clone(),
                 status,
-                is_builtin: true,
+                is_builtin: entry.is_builtin,
+                update_available,
             });
         }
 
@@ -269,6 +294,7 @@ impl ModelStore {
                         capabilities: m.capabilities.clone(),
                         status,
                         is_builtin: false,
+                        update_available: false,
                     }
                 }
                 Err(reason) => LocalModelInfo {
@@ -282,6 +308,7 @@ impl ModelStore {
                         reason: reason.clone(),
                     },
                     is_builtin: false,
+                    update_available: false,
                 },
             };
             out.push(info);
@@ -290,14 +317,36 @@ impl ModelStore {
         Ok(out)
     }
 
+    /// Merged catalog (builtin + cached remote catalog next to `models_dir`).
+    fn merged_catalog(&self) -> Vec<CatalogEntry> {
+        let builtin = catalog::builtin_catalog();
+        let remote = catalog::remote_catalog_for_models_dir(&self.dir);
+        catalog::merge_catalog(builtin, remote)
+    }
+
+    /// Effective catalog entry for `id` (remote manifest when it supersedes
+    /// the builtin entry, or for remote-only entries).
+    fn catalog_entry(&self, id: &str) -> Option<CatalogEntry> {
+        self.merged_catalog()
+            .into_iter()
+            .find(|entry| entry.manifest.id == id)
+    }
+
     /// Download and install a catalog model.
+    ///
+    /// Uses the effective merged catalog entry, so when a newer remote
+    /// manifest is available for a builtin id this downloads the remote
+    /// version (catalog update without an app release, Task R6).
     pub async fn install(
         &self,
         id: &str,
         progress: impl Fn(u64, u64) + Send + Sync,
         cancel: &AtomicBool,
     ) -> Result<LocalModelManifest, StoreError> {
-        let manifest = find_in_catalog(id).ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+        let entry = self
+            .catalog_entry(id)
+            .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+        let manifest = entry.manifest;
         self.install_manifest(&manifest, &progress, cancel).await?;
         Ok(manifest)
     }
@@ -341,7 +390,7 @@ impl ModelStore {
         };
 
         validate_model_id(&manifest.id)?;
-        if find_in_catalog(&manifest.id).is_some() || self.dir.join(&manifest.id).exists() {
+        if self.catalog_entry(&manifest.id).is_some() || self.dir.join(&manifest.id).exists() {
             return Err(StoreError::IdCollision(manifest.id.clone()));
         }
         if explicit_manifest {
@@ -454,7 +503,7 @@ impl ModelStore {
         on_manifest: &(dyn Fn(&LocalModelManifest) -> Result<(), StoreError> + Send + Sync),
     ) -> Result<(), StoreError> {
         validate_model_id(&manifest.id)?;
-        if find_in_catalog(&manifest.id).is_some() || self.dir.join(&manifest.id).exists() {
+        if self.catalog_entry(&manifest.id).is_some() || self.dir.join(&manifest.id).exists() {
             return Err(StoreError::IdCollision(manifest.id.clone()));
         }
         for file in &manifest.files {

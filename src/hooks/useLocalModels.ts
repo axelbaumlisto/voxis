@@ -17,9 +17,11 @@ import {
   installLocalModel,
   listLocalModels,
   notifyDesktop,
+  refreshRemoteCatalog,
   removeLocalModel,
   setActiveLocalModel,
   verifyLocalModel,
+  type CatalogRefreshResult,
   type LocalModelInfo,
   type LocalModelInstallOutcome,
   type LocalModelProgress,
@@ -41,6 +43,8 @@ export interface LocalModelsService {
   downloads: Record<string, LocalModelProgress>;
   anyDownloading: boolean;
   refresh: () => Promise<LocalModelInfo[]>;
+  /** Fetch the pinned remote catalog, update `models` and report updates. */
+  refreshCatalog: () => Promise<CatalogRefreshResult>;
   install: (id: string) => Promise<LocalModelInstallOutcome | null>;
   cancel: (id: string) => Promise<void>;
   importModel: (source: string) => Promise<LocalModelInfo | null>;
@@ -130,6 +134,26 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
         setLoading(false);
       }
     }
+  }, []);
+
+  const refreshCatalog = useCallback(async (): Promise<CatalogRefreshResult> => {
+    const result = await refreshRemoteCatalog();
+    // Defensive: tolerate missing fields from older backends/test doubles.
+    const safeModels = Array.isArray(result?.models) ? result.models : [];
+    const safeResult: CatalogRefreshResult = {
+      models: safeModels,
+      updates_available:
+        typeof result?.updates_available === "number"
+          ? result.updates_available
+          : safeModels.filter((m) => m.update_available).length,
+    };
+    if (mounted.current) {
+      setModels(safeModels);
+      modelsRef.current = safeModels;
+      setLoadError(null);
+      setDownloads((prev) => mergeDownloads(safeModels, prev, activeOps.current));
+    }
+    return safeResult;
   }, []);
 
   // Initial load. The provider lives in App, so this runs once for the whole
@@ -312,6 +336,7 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
       downloads,
       anyDownloading: hasDownloads,
       refresh,
+      refreshCatalog,
       install,
       cancel,
       importModel,
@@ -326,6 +351,7 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
       downloads,
       hasDownloads,
       refresh,
+      refreshCatalog,
       install,
       cancel,
       importModel,

@@ -24,6 +24,7 @@ interface MockModel {
     | { status: "downloading"; bytes: number; total: number };
   is_active: boolean;
   is_builtin: boolean;
+  update_available: boolean;
 }
 
 type InstallBehavior = "installed" | "cancelled";
@@ -90,6 +91,7 @@ const gigaamNotInstalled: MockModel = {
   status: { status: "not_installed" },
   is_active: false,
   is_builtin: true,
+  update_available: false,
 };
 
 const gigaamInstalled: MockModel = {
@@ -117,6 +119,7 @@ const whisperInstalledActive: MockModel = {
   },
   is_active: true,
   is_builtin: true,
+  update_available: false,
 };
 
 /**
@@ -170,6 +173,14 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
             case "local_models_list":
               return clone(currentModels);
 
+            case "local_catalog_refresh":
+              return {
+                models: clone(currentModels),
+                updates_available: currentModels.filter(
+                  (model) => model.update_available
+                ).length,
+              };
+
             case "local_model_install": {
               const id: string = args?.id ?? "";
               if (installBehavior === "cancelled") {
@@ -191,6 +202,7 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
                 model.id === id
                   ? {
                       ...model,
+                      update_available: false,
                       status: {
                         status: "installed",
                         path: `/models/${id}`,
@@ -538,6 +550,49 @@ test.describe("Local models settings", () => {
     await expect(page.getByTestId("local-models-disk-usage")).toContainText(
       "1287.0 MB"
     );
+  });
+
+  test("Check catalog updates shows the update badge and Update reinstalls the model", async ({
+    page,
+  }) => {
+    const gigaamUpdateAvailable: MockModel = {
+      ...gigaamInstalled,
+      is_active: false,
+      update_available: true,
+    };
+    await setupLocalModelsMock(page, {
+      config: makeConfig(),
+      models: [gigaamUpdateAvailable, whisperInstalledActive],
+      installBehavior: "installed",
+      installDelayMs: 100,
+    });
+    await gotoSettings(page);
+
+    const badge = page.getByTestId(
+      "local-model-update-badge-gigaam-v4-rnnt-int8"
+    );
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText("Update available");
+
+    await page.getByTestId("local-models-catalog-refresh").click();
+    await expect(
+      page.getByTestId("local-models-catalog-notice")
+    ).toContainText("1 update(s) available");
+    expect((await getCalls(page, "local_catalog_refresh")).length).toBe(1);
+
+    const updateBtn = page.getByTestId(
+      "local-model-update-gigaam-v4-rnnt-int8"
+    );
+    await expect(updateBtn).toBeVisible();
+    await updateBtn.click();
+
+    await expect
+      .poll(async () => (await getCalls(page, "local_model_install")).length)
+      .toBeGreaterThan(0);
+    await expect(badge).toHaveCount(0);
+    await expect(
+      page.getByTestId("local-model-verified-gigaam-v4-rnnt-int8")
+    ).toBeVisible();
   });
 
   test("Cancel during install calls local_model_install_cancel and shows a neutral notice", async ({

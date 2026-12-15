@@ -5,6 +5,7 @@
 //! local ASR engines (`engines`), and the long-lived engine host (`host`).
 
 pub mod audio;
+pub mod catalog;
 pub mod downloads;
 pub mod engines;
 pub mod host;
@@ -20,6 +21,11 @@ pub use provider::LocalProvider;
 pub use audio::{wav_to_pcm16k, AudioError, TARGET_RATE};
 pub use downloads::{
     AlreadyDownloading, DownloadInfo, DownloadKind, DownloadSlot, DownloadsRegistry,
+};
+pub use catalog::{
+    builtin_catalog, load_remote_catalog, merge_catalog, refresh_catalog_from,
+    remote_catalog, remote_catalog_for_models_dir, remote_catalog_path, save_remote_catalog,
+    version_is_newer, CatalogEntry, CatalogError, CatalogSource,
 };
 pub use manifest::{
     catalog, catalog_from_str, find_in_catalog, LocalModelManifest, ManifestError,

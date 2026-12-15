@@ -160,6 +160,7 @@ pub fn specta_bindings_builder() -> tauri_specta::Builder<tauri::Wry> {
         crate::commands::shortcut_bindings::reset_shortcut_binding,
         // local ASR models
         crate::commands::local_models::local_models_list,
+        crate::commands::local_models::local_catalog_refresh,
         crate::commands::local_models::local_model_install,
         crate::commands::local_models::local_model_install_cancel,
         crate::commands::local_models::local_model_import,
