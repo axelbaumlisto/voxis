@@ -2,14 +2,16 @@
 //!
 //! PLAN §4.2 module tree: manifest schema + embedded catalog (`manifest`),
 //! model store (`store`), WAV → 16 kHz mono PCM conversion (`audio`),
-//! local ASR engines (`engines`); host is added by a later task.
+//! local ASR engines (`engines`), and the long-lived engine host (`host`).
 
 pub mod audio;
 pub mod engines;
+pub mod host;
 pub mod manifest;
 pub mod store;
 
 pub use engines::{Builder, EngineError, EngineRegistry, LocalAsrEngine};
+pub use host::{HostError, LocalModelHost, LOCAL_INFER_TIMEOUT, LOCAL_MAX_AUDIO_SECS};
 
 pub use audio::{wav_to_pcm16k, AudioError, TARGET_RATE};
 pub use manifest::{
