@@ -1,12 +1,15 @@
 //! Local in-process ASR support, gated behind the `local-asr` feature.
 //!
 //! PLAN §4.2 module tree: manifest schema + embedded catalog (`manifest`),
-//! model store (`store`), WAV → 16 kHz mono PCM conversion (`audio`);
-//! engines/host are added by later tasks.
+//! model store (`store`), WAV → 16 kHz mono PCM conversion (`audio`),
+//! local ASR engines (`engines`); host is added by a later task.
 
 pub mod audio;
+pub mod engines;
 pub mod manifest;
 pub mod store;
+
+pub use engines::{Builder, EngineError, EngineRegistry, LocalAsrEngine};
 
 pub use audio::{wav_to_pcm16k, AudioError, TARGET_RATE};
 pub use manifest::{

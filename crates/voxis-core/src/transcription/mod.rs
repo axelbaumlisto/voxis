@@ -57,6 +57,24 @@ pub enum TranscriptionError {
     AudioTooLarge(usize),
 }
 
+/// Per-request options shared by transcription providers (PLAN §4.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscribeOptions {
+    /// BCP-47-ish language hint (`None` = auto-detect).
+    pub language: Option<String>,
+    /// Request English translation when the provider supports it.
+    pub translate: bool,
+}
+
+/// Capabilities advertised by a transcription provider/model (PLAN §4.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Supported language codes; empty means unknown/unrestricted.
+    pub languages: Vec<String>,
+    /// Whether `TranscribeOptions::translate` is honoured.
+    pub translate: bool,
+}
+
 /// Transcription result from API.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct TranscriptionResult {
