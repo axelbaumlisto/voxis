@@ -280,16 +280,24 @@ export function setupDefaultMocks() {
       // Local ASR model commands
       case "local_models_list":
         return mockLocalModels.map((m) => ({ ...m }));
-      case "local_model_install":
+      case "local_model_install": {
+        const id = String(args?.id ?? mockLocalModels[0].id);
+        const base = mockLocalModels.find((m) => m.id === id) ?? mockLocalModels[0];
         return {
-          ...mockLocalModels[0],
-          status: {
-            status: "installed",
-            path: `/tmp/models/${String(args?.id ?? mockLocalModels[0].id)}`,
-            size: mockLocalModels[0].size_bytes,
+          outcome: "installed",
+          model: {
+            ...base,
+            status: {
+              status: "installed",
+              path: `/tmp/models/${id}`,
+              size: base.size_bytes,
+            },
           },
         };
+      }
       case "local_model_install_cancel":
+        return undefined;
+      case "local_model_verify":
         return undefined;
       case "local_model_import":
         return {

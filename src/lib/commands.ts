@@ -170,7 +170,8 @@ export interface LocalModelCapabilities {
 export type LocalModelStatus =
   | { status: "not_installed" }
   | { status: "installed"; path: string; size: number }
-  | { status: "broken"; reason: string };
+  | { status: "broken"; reason: string }
+  | { status: "downloading"; bytes: number; total: number };
 
 export interface LocalModelInfo {
   id: string;
@@ -190,6 +191,11 @@ export interface LocalModelProgress {
   bytes: number;
   total: number;
 }
+
+/** Result of `local_model_install`: installed model or neutral cancellation. */
+export type LocalModelInstallOutcome =
+  | { outcome: "installed"; model: LocalModelInfo }
+  | { outcome: "cancelled"; id: string };
 
 // =============================================================================
 // Config Commands
@@ -677,8 +683,10 @@ export async function listLocalModels(): Promise<LocalModelInfo[]> {
   return invoke<LocalModelInfo[]>("local_models_list");
 }
 
-export async function installLocalModel(id: string): Promise<LocalModelInfo> {
-  return invoke<LocalModelInfo>("local_model_install", { id });
+export async function installLocalModel(
+  id: string
+): Promise<LocalModelInstallOutcome> {
+  return invoke<LocalModelInstallOutcome>("local_model_install", { id });
 }
 
 export async function cancelLocalModelInstall(id: string): Promise<void> {
@@ -695,4 +703,8 @@ export async function removeLocalModel(id: string): Promise<void> {
 
 export async function setActiveLocalModel(id: string): Promise<void> {
   return invoke<void>("local_model_set_active", { id });
+}
+
+export async function verifyLocalModel(id: string): Promise<void> {
+  return invoke<void>("local_model_verify", { id });
 }

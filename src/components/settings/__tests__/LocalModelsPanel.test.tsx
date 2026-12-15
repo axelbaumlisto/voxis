@@ -7,6 +7,7 @@ import { mockInvoke, resetMocks, mockConfig } from "../../../test/mocks/tauri";
 import type {
   AppConfig,
   LocalModelInfo,
+  LocalModelInstallOutcome,
   LocalModelProgress,
 } from "../../../lib/commands";
 
@@ -211,19 +212,19 @@ describe("LocalModelsPanel", () => {
     expect(screen.queryByTestId("local-models-choose-banner")).toBeNull();
   });
 
-  it("downloads a model, renders progress events, and refreshes to Installed", async () => {
+  it("downloads a model, renders progress events, and refreshes to Installed with Verified badge", async () => {
     let installed = false;
-    let resolveInstall!: (info: LocalModelInfo) => void;
+    let resolveInstall!: (outcome: LocalModelInstallOutcome) => void;
 
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "local_models_list") {
         return installed ? [gigaamInstalled] : [gigaamNotInstalled];
       }
       if (cmd === "local_model_install") {
-        return new Promise<LocalModelInfo>((resolve) => {
-          resolveInstall = (info: LocalModelInfo) => {
+        return new Promise<LocalModelInstallOutcome>((resolve) => {
+          resolveInstall = (outcome: LocalModelInstallOutcome) => {
             installed = true;
-            resolve(info);
+            resolve(outcome);
           };
         });
       }
@@ -264,7 +265,7 @@ describe("LocalModelsPanel", () => {
     );
 
     await act(async () => {
-      resolveInstall(gigaamInstalled);
+      resolveInstall({ outcome: "installed", model: gigaamInstalled });
     });
 
     await waitFor(() => {
@@ -272,6 +273,9 @@ describe("LocalModelsPanel", () => {
         screen.getByTestId("local-model-status-gigaam-v4-rnnt-int8")
       ).toHaveTextContent("Installed");
     });
+    expect(
+      screen.getByTestId("local-model-verified-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent("Verified ✓");
     expect(
       screen.queryByTestId("local-model-progress-gigaam-v4-rnnt-int8")
     ).toBeNull();
@@ -282,14 +286,14 @@ describe("LocalModelsPanel", () => {
     expect(listCalls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("cancel button calls local_model_install_cancel and clears the download state", async () => {
-    let rejectInstall!: (reason: unknown) => void;
+  it("cancel shows Cancelling, keeps progress, then renders a neutral notice for cancelled outcome", async () => {
+    let resolveInstall!: (outcome: LocalModelInstallOutcome) => void;
 
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "local_models_list") return [gigaamNotInstalled];
       if (cmd === "local_model_install") {
-        return new Promise<LocalModelInfo>((_resolve, reject) => {
-          rejectInstall = reject;
+        return new Promise<LocalModelInstallOutcome>((resolve) => {
+          resolveInstall = resolve;
         });
       }
       if (cmd === "local_model_install_cancel") return undefined;
@@ -312,8 +316,18 @@ describe("LocalModelsPanel", () => {
       });
     });
 
+    // While cancellation is pending the button is disabled/labelled and the
+    // progress bar stays visible.
+    await waitFor(() => {
+      expect(cancelBtn).toBeDisabled();
+    });
+    expect(cancelBtn).toHaveTextContent(/cancelling/i);
+    expect(
+      screen.getByTestId("local-model-progress-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+
     await act(async () => {
-      rejectInstall("Download cancelled");
+      resolveInstall({ outcome: "cancelled", id: "gigaam-v4-rnnt-int8" });
     });
 
     await waitFor(() => {
@@ -321,9 +335,180 @@ describe("LocalModelsPanel", () => {
         screen.getByTestId("local-model-download-gigaam-v4-rnnt-int8")
       ).toBeInTheDocument();
     });
-    expect(screen.getByTestId("local-models-error")).toHaveTextContent(
-      "Download cancelled"
+    const notice = screen.getByTestId("local-models-notice");
+    expect(notice).toHaveAttribute("role", "status");
+    expect(notice).toHaveTextContent("Download cancelled.");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.queryByTestId("local-model-error-gigaam-v4-rnnt-int8")
+    ).toBeNull();
+  });
+
+  it("restores progress bar and disables other cards when mounted with a downloading model", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return [
+          {
+            ...gigaamNotInstalled,
+            status: {
+              status: "downloading" as const,
+              bytes: 123_500_000,
+              total: 247_000_000,
+            },
+          },
+          whisperInstalled,
+        ];
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    const progressbar = await screen.findByTestId(
+      "local-model-progress-gigaam-v4-rnnt-int8"
     );
+    expect(progressbar).toHaveAttribute("aria-valuenow", "50");
+    expect(
+      screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent("Downloading 50% (123.5 / 247.0 MB)");
+    expect(
+      screen.getByTestId("local-model-cancel-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+
+    // Live events still merge on top of the restored snapshot.
+    await waitFor(() => expect(progressHandler).not.toBeNull());
+    act(() => {
+      progressHandler!({
+        payload: {
+          id: "gigaam-v4-rnnt-int8",
+          bytes: 185_250_000,
+          total: 247_000_000,
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-progress-gigaam-v4-rnnt-int8")
+      ).toHaveAttribute("aria-valuenow", "75");
+    });
+
+    // Other cards' actions are disabled while any install is running.
+    expect(
+      screen.getByTestId("local-model-select-whisper-large-v3-turbo-int8")
+    ).toBeDisabled();
+    expect(
+      screen.getByTestId("local-model-verify-whisper-large-v3-turbo-int8")
+    ).toBeDisabled();
+    expect(
+      screen.getByTestId("local-model-delete-whisper-large-v3-turbo-int8")
+    ).toBeDisabled();
+  });
+
+  it("verify success shows Checking then Verified badge", async () => {
+    let resolveVerify!: () => void;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [whisperInstalled];
+      if (cmd === "local_model_verify") {
+        return new Promise<void>((resolve) => {
+          resolveVerify = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    const verifyBtn = await screen.findByTestId(
+      "local-model-verify-whisper-large-v3-turbo-int8"
+    );
+    fireEvent.click(verifyBtn);
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_verify", {
+        id: "whisper-large-v3-turbo-int8",
+      });
+    });
+    await waitFor(() => expect(verifyBtn).toBeDisabled());
+    expect(verifyBtn).toHaveTextContent("Checking…");
+    expect(
+      screen.queryByTestId("local-model-verified-whisper-large-v3-turbo-int8")
+    ).toBeNull();
+
+    await act(async () => {
+      resolveVerify();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-verified-whisper-large-v3-turbo-int8")
+      ).toHaveTextContent("Verified ✓");
+    });
+    expect(verifyBtn).not.toBeDisabled();
+    expect(verifyBtn).toHaveTextContent("Verify");
+  });
+
+  it("verify failure shows a per-card error and no Verified badge", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [whisperInstalled];
+      if (cmd === "local_model_verify") {
+        throw "sha256 mismatch for 'encoder.onnx'";
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    fireEvent.click(
+      await screen.findByTestId(
+        "local-model-verify-whisper-large-v3-turbo-int8"
+      )
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-error-whisper-large-v3-turbo-int8")
+      ).toHaveTextContent("sha256 mismatch for 'encoder.onnx'");
+    });
+    expect(
+      screen.queryByTestId("local-model-verified-whisper-large-v3-turbo-int8")
+    ).toBeNull();
+  });
+
+  it("install failure renders a per-card error, not a global alert", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return [gigaamNotInstalled, whisperInstalled];
+      }
+      if (cmd === "local_model_install") throw "network timeout";
+      return undefined;
+    });
+
+    renderPanel();
+    fireEvent.click(
+      await screen.findByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-error-gigaam-v4-rnnt-int8")
+      ).toHaveTextContent("network timeout");
+    });
+    expect(
+      screen.queryByTestId("local-model-error-whisper-large-v3-turbo-int8")
+    ).toBeNull();
+    expect(screen.queryByTestId("local-models-import-error")).toBeNull();
+    // The failed download can be retried and actions are no longer locked.
+    expect(
+      screen.getByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    ).not.toBeDisabled();
+    expect(
+      screen.getByTestId("local-model-delete-whisper-large-v3-turbo-int8")
+    ).not.toBeDisabled();
+  });
+
+  it("shows the total size of installed models on disk", async () => {
+    mockListOnly([gigaamInstalled, whisperInstalled, brokenModel]);
+
+    renderPanel();
+    const usage = await screen.findByTestId("local-models-disk-usage");
+    expect(usage).toHaveTextContent("On disk: 1287.0 MB");
   });
 
   it("select calls local_model_set_active and updates config", async () => {
@@ -361,7 +546,7 @@ describe("LocalModelsPanel", () => {
     });
   });
 
-  it("delete on the active model refreshes the list and resets config to cloud", async () => {
+  it("delete on the active model uses inline confirm, refreshes the list and resets config to cloud", async () => {
     let removed = false;
 
     mockInvoke.mockImplementation(async (cmd: string) => {
@@ -377,6 +562,7 @@ describe("LocalModelsPanel", () => {
       return undefined;
     });
 
+    const confirmSpy = vi.spyOn(window, "confirm");
     const { onChange } = renderPanel({
       active_provider: "local",
       local_backend: "whisper-large-v3-turbo-int8",
@@ -384,6 +570,14 @@ describe("LocalModelsPanel", () => {
 
     fireEvent.click(
       await screen.findByTestId("local-model-delete-whisper-large-v3-turbo-int8")
+    );
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(mockInvoke).not.toHaveBeenCalledWith("local_model_remove", {
+      id: "whisper-large-v3-turbo-int8",
+    });
+
+    fireEvent.click(
+      screen.getByTestId("local-model-delete-confirm-whisper-large-v3-turbo-int8")
     );
 
     await waitFor(() => {
@@ -405,6 +599,35 @@ describe("LocalModelsPanel", () => {
       ([cmd]) => cmd === "local_models_list"
     );
     expect(listCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("inline delete Cancel/No resets confirmation without calling remove", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [gigaamInstalled];
+      return undefined;
+    });
+
+    renderPanel();
+    fireEvent.click(
+      await screen.findByTestId("local-model-delete-gigaam-v4-rnnt-int8")
+    );
+    expect(
+      screen.getByTestId("local-model-delete-confirm-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByTestId("local-model-delete-cancel-gigaam-v4-rnnt-int8")
+    );
+
+    expect(
+      screen.queryByTestId("local-model-delete-confirm-gigaam-v4-rnnt-int8")
+    ).toBeNull();
+    expect(
+      screen.getByTestId("local-model-delete-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalledWith("local_model_remove", {
+      id: "gigaam-v4-rnnt-int8",
+    });
   });
 
   it("import shows the concrete backend error (unknown layout / sha mismatch)", async () => {
@@ -433,7 +656,7 @@ describe("LocalModelsPanel", () => {
       });
     });
     await waitFor(() => {
-      expect(screen.getByTestId("local-models-error")).toHaveTextContent(
+      expect(screen.getByTestId("local-models-import-error")).toHaveTextContent(
         backendError
       );
     });

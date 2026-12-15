@@ -352,3 +352,95 @@
   font-size: var(--font-md);
   cursor: pointer;
 }
+
+/* Local ASR models panel */
+.local-models-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.local-models-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.local-models-card {
+  border: 1px solid var(--border);
+  padding: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.local-models-disk-usage {
+  margin: 0;
+  font-size: var(--font-xs);
+  color: var(--fg-muted);
+}
+
+.local-models-notice {
+  margin: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+  font-size: var(--font-sm);
+}
+
+.local-models-error {
+  margin: 0;
+  color: var(--error);
+  font-size: var(--font-xs);
+}
+
+.local-models-badge-verified {
+  display: inline-block;
+  padding: 0 0.4rem;
+  border: 1px solid var(--success, var(--accent));
+  color: var(--success, var(--accent));
+  font-size: var(--font-xs);
+}
+
+.local-models-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--font-xs);
+}
+
+.local-models-progress-track {
+  flex: 1;
+  height: 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+}
+
+.local-models-progress-fill {
+  width: 0;
+  height: 100%;
+  background: var(--accent);
+}
+
+.local-models-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: var(--font-xs);
+}
+
+button.danger {
+  background-color: var(--error);
+  border-color: var(--error);
+  color: #fff;
+}
+
+button.danger:hover:not(:disabled) {
+  background-color: var(--error);
+  border-color: var(--error);
+  opacity: 0.85;
+}

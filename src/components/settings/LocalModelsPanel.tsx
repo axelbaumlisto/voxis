@@ -11,6 +11,7 @@ import {
   listLocalModels,
   removeLocalModel,
   setActiveLocalModel,
+  verifyLocalModel,
 } from "../../lib/commands";
 import { getErrorMessage } from "../../lib/errors";
 import FieldWrapper from "./FieldWrapper";
@@ -34,6 +35,13 @@ function progressPercent(progress: LocalModelProgress): number {
   return Math.min(100, Math.floor((progress.bytes / progress.total) * 100));
 }
 
+function withoutKey<T>(record: Record<string, T>, id: string): Record<string, T> {
+  if (!(id in record)) return record;
+  const next = { ...record };
+  delete next[id];
+  return next;
+}
+
 /**
  * Settings → Provider panel for local (in-process) ASR models (PLAN §4.10).
  *
@@ -53,8 +61,14 @@ function LocalModelsPanel({
   const [models, setModels] = useState<LocalModelInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [importError, setImportError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [installing, setInstalling] = useState<Record<string, boolean>>({});
+  const [cancelling, setCancelling] = useState<Record<string, boolean>>({});
+  const [verifying, setVerifying] = useState<Record<string, boolean>>({});
+  const [verified, setVerified] = useState<Set<string>>(() => new Set());
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [progress, setProgress] = useState<Record<string, LocalModelProgress>>({});
   const [importSource, setImportSource] = useState("");
   const [importing, setImporting] = useState(false);
@@ -65,6 +79,14 @@ function LocalModelsPanel({
     return () => {
       mounted.current = false;
     };
+  }, []);
+
+  const setCardError = useCallback((id: string, message: string) => {
+    setErrors((prev) => ({ ...prev, [id]: message }));
+  }, []);
+
+  const clearCardError = useCallback((id: string) => {
+    setErrors((prev) => withoutKey(prev, id));
   }, []);
 
   const refresh = useCallback(async () => {
@@ -78,6 +100,49 @@ function LocalModelsPanel({
         setModels(safeList);
         onModelsChange?.(safeList);
         setLoadError(null);
+
+        // Restore progress for downloads already running (e.g. after remount).
+        setInstalling(() => {
+          const next: Record<string, boolean> = {};
+          for (const model of safeList) {
+            if (model.status.status === "downloading") {
+              next[model.id] = true;
+            }
+          }
+          return next;
+        });
+        setProgress((prev) => {
+          const next: Record<string, LocalModelProgress> = {};
+          for (const model of safeList) {
+            if (model.status.status === "downloading") {
+              const live = prev[model.id];
+              const snapshot = {
+                id: model.id,
+                bytes: model.status.bytes,
+                total: model.status.total,
+              };
+              next[model.id] =
+                live && live.bytes >= snapshot.bytes ? live : snapshot;
+            }
+          }
+          return next;
+        });
+        setVerified((prev) => {
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (
+              safeList.some(
+                (m) => m.id === id && m.status.status === "installed"
+              )
+            ) {
+              next.add(id);
+            }
+          }
+          return next;
+        });
+        setConfirmDeleteId((prev) =>
+          prev && safeList.some((m) => m.id === prev) ? prev : null
+        );
       }
     } catch (err) {
       if (mounted.current) {
@@ -125,67 +190,118 @@ function LocalModelsPanel({
     (m) => m.id === activeBackend && m.status.status === "installed"
   );
 
+  const anyInstalling = models.some(
+    (m) => Boolean(installing[m.id]) || m.status.status === "downloading"
+  );
+
+  const installedSize = models.reduce(
+    (sum, m) => sum + (m.status.status === "installed" ? m.status.size : 0),
+    0
+  );
+
   const handleModeChange = (mode: "cloud" | "local") => {
     onChange("active_provider", mode === "local" ? "local" : "groq");
   };
 
   const handleDownload = async (model: LocalModelInfo) => {
-    setActionError(null);
-    setInstalling((prev) => ({ ...prev, [model.id]: true }));
+    const id = model.id;
+    clearCardError(id);
+    setNotice(null);
+    setConfirmDeleteId(null);
+    setInstalling((prev) => ({ ...prev, [id]: true }));
     setProgress((prev) => ({
       ...prev,
-      [model.id]: { id: model.id, bytes: 0, total: model.size_bytes },
+      [id]: { id, bytes: 0, total: model.size_bytes },
     }));
+    let installedId: string | null = null;
     try {
-      await installLocalModel(model.id);
-      await refresh();
+      const outcome = await installLocalModel(id);
+      if (outcome?.outcome === "cancelled") {
+        if (mounted.current) {
+          setNotice(t("settings.localModels.downloadCancelled"));
+        }
+      } else if (outcome?.outcome === "installed") {
+        installedId = outcome.model?.id ?? id;
+      }
+      if (mounted.current) {
+        await refresh();
+        const verifiedId = installedId;
+        if (verifiedId) {
+          setVerified((prev) => new Set(prev).add(verifiedId));
+        }
+      }
     } catch (err) {
       if (mounted.current) {
-        setActionError(getErrorMessage(err));
+        setCardError(id, getErrorMessage(err));
       }
     } finally {
       if (mounted.current) {
-        setInstalling((prev) => {
-          const next = { ...prev };
-          delete next[model.id];
-          return next;
-        });
-        setProgress((prev) => {
-          const next = { ...prev };
-          delete next[model.id];
-          return next;
-        });
+        setInstalling((prev) => withoutKey(prev, id));
+        setProgress((prev) => withoutKey(prev, id));
+        setCancelling((prev) => withoutKey(prev, id));
       }
     }
   };
 
   const handleCancel = async (id: string) => {
-    setActionError(null);
+    clearCardError(id);
+    setNotice(null);
+    setCancelling((prev) => ({ ...prev, [id]: true }));
     try {
       await cancelLocalModelInstall(id);
     } catch (err) {
-      setActionError(getErrorMessage(err));
+      if (mounted.current) {
+        setCancelling((prev) => withoutKey(prev, id));
+        setCardError(id, getErrorMessage(err));
+      }
     }
   };
 
   const handleSelect = async (id: string) => {
-    setActionError(null);
+    clearCardError(id);
+    setNotice(null);
+    setConfirmDeleteId(null);
     try {
       await setActiveLocalModel(id);
       onChange("active_provider", "local");
       onChange("local_backend", id);
       await refresh();
     } catch (err) {
-      setActionError(getErrorMessage(err));
+      if (mounted.current) {
+        setCardError(id, getErrorMessage(err));
+      }
+    }
+  };
+
+  const handleVerify = async (id: string) => {
+    clearCardError(id);
+    setNotice(null);
+    setVerifying((prev) => ({ ...prev, [id]: true }));
+    try {
+      await verifyLocalModel(id);
+      if (mounted.current) {
+        setVerified((prev) => new Set(prev).add(id));
+      }
+    } catch (err) {
+      if (mounted.current) {
+        setCardError(
+          id,
+          t("settings.localModels.verifyFailed", {
+            error: getErrorMessage(err),
+          })
+        );
+      }
+    } finally {
+      if (mounted.current) {
+        setVerifying((prev) => withoutKey(prev, id));
+      }
     }
   };
 
   const handleDelete = async (model: LocalModelInfo) => {
-    const confirmed = window.confirm(
-      t("settings.localModels.deleteConfirm", { name: model.name })
-    );
-    if (!confirmed) return;
-    setActionError(null);
+    setConfirmDeleteId(null);
+    clearCardError(model.id);
+    setNotice(null);
     try {
       await removeLocalModel(model.id);
       const wasActive =
@@ -194,15 +310,24 @@ function LocalModelsPanel({
       if (wasActive) {
         onChange("active_provider", "groq");
       }
+      if (mounted.current) {
+        setVerified((prev) => {
+          const next = new Set(prev);
+          next.delete(model.id);
+          return next;
+        });
+      }
       await refresh();
     } catch (err) {
-      setActionError(getErrorMessage(err));
+      if (mounted.current) {
+        setCardError(model.id, getErrorMessage(err));
+      }
     }
   };
 
   const handleImport = async (e: FormEvent) => {
     e.preventDefault();
-    setActionError(null);
+    setImportError(null);
     setImporting(true);
     try {
       await importLocalModel(importSource.trim());
@@ -212,7 +337,7 @@ function LocalModelsPanel({
       await refresh();
     } catch (err) {
       if (mounted.current) {
-        setActionError(getErrorMessage(err));
+        setImportError(getErrorMessage(err));
       }
     } finally {
       if (mounted.current) {
@@ -224,7 +349,7 @@ function LocalModelsPanel({
   const mode = isLocalActive ? "local" : "cloud";
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+    <div className="local-models-panel">
       <FieldWrapper
         label={t("settings.transcriptionSource")}
         description={t("settings.transcriptionSourceDesc")}
@@ -286,13 +411,13 @@ function LocalModelsPanel({
           </p>
         )}
 
-        {actionError && (
+        {notice && (
           <p
-            role="alert"
-            data-testid="local-models-error"
-            style={{ color: "var(--error)" }}
+            role="status"
+            className="local-models-notice"
+            data-testid="local-models-notice"
           >
-            {t("settings.localModels.actionFailed", { error: actionError })}
+            {notice}
           </p>
         )}
 
@@ -302,22 +427,37 @@ function LocalModelsPanel({
           </p>
         )}
 
-        {models.length > 0 && (
-          <ul
-            data-testid="local-models-list"
-            style={{
-              listStyle: "none",
-              margin: 0,
-              padding: 0,
-              display: "flex",
-              flexDirection: "column",
-              gap: "0.5rem",
-            }}
+        {!loading && models.length > 0 && (
+          <p
+            className="local-models-disk-usage"
+            data-testid="local-models-disk-usage"
           >
+            {t("settings.localModels.onDisk", {
+              size: formatMb(installedSize),
+            })}
+          </p>
+        )}
+
+        {models.length > 0 && (
+          <ul data-testid="local-models-list" className="local-models-list">
             {models.map((model) => {
               const status = model.status;
-              const isInstalling = Boolean(installing[model.id]);
-              const currentProgress = progress[model.id];
+              const isDownloading = status.status === "downloading";
+              const isInstalling =
+                Boolean(installing[model.id]) || isDownloading;
+              const isCancelling = Boolean(cancelling[model.id]);
+              const isVerifying = Boolean(verifying[model.id]);
+              const isVerified = verified.has(model.id);
+              const isConfirmingDelete = confirmDeleteId === model.id;
+              const currentProgress =
+                progress[model.id] ??
+                (isDownloading
+                  ? {
+                      id: model.id,
+                      bytes: status.bytes,
+                      total: status.total,
+                    }
+                  : undefined);
               const percent = currentProgress
                 ? progressPercent(currentProgress)
                 : 0;
@@ -330,13 +470,7 @@ function LocalModelsPanel({
                 <li
                   key={model.id}
                   data-testid={`local-model-${model.id}`}
-                  style={{
-                    border: "1px solid var(--border)",
-                    padding: "0.5rem",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "0.25rem",
-                  }}
+                  className="local-models-card"
                 >
                   <div
                     style={{
@@ -358,7 +492,17 @@ function LocalModelsPanel({
                         t("settings.localModels.statusInstalled")}
                       {status.status === "broken" &&
                         t("settings.localModels.statusBroken")}
+                      {status.status === "downloading" &&
+                        t("settings.localModels.statusDownloading")}
                     </span>
+                    {status.status === "installed" && isVerified && (
+                      <span
+                        className="local-models-badge-verified"
+                        data-testid={`local-model-verified-${model.id}`}
+                      >
+                        {t("settings.localModels.verified")}
+                      </span>
+                    )}
                   </div>
 
                   {status.status === "broken" && (
@@ -371,6 +515,16 @@ function LocalModelsPanel({
                     >
                       {status.reason}
                     </span>
+                  )}
+
+                  {errors[model.id] && (
+                    <p
+                      role="alert"
+                      className="local-models-error"
+                      data-testid={`local-model-error-${model.id}`}
+                    >
+                      {errors[model.id]}
+                    </p>
                   )}
 
                   <div
@@ -434,35 +588,21 @@ function LocalModelsPanel({
                   </div>
 
                   {isInstalling && (
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "0.5rem",
-                      }}
-                    >
+                    <div className="local-models-progress">
                       <div
                         role="progressbar"
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={percent}
                         data-testid={`local-model-progress-${model.id}`}
-                        style={{
-                          flex: 1,
-                          height: 8,
-                          background: "var(--bg-panel)",
-                          border: "1px solid var(--border)",
-                        }}
+                        className="local-models-progress-track"
                       >
                         <div
-                          style={{
-                            width: `${percent}%`,
-                            height: "100%",
-                            background: "var(--accent)",
-                          }}
+                          className="local-models-progress-fill"
+                          style={{ width: `${percent}%` }}
                         />
                       </div>
-                      <span style={{ fontSize: "var(--font-xs)" }}>
+                      <span>
                         {t("settings.localModels.downloading", {
                           percent,
                           done: formatMb(currentProgress?.bytes ?? 0),
@@ -475,14 +615,45 @@ function LocalModelsPanel({
                         type="button"
                         className="secondary"
                         data-testid={`local-model-cancel-${model.id}`}
+                        disabled={isCancelling}
                         onClick={() => handleCancel(model.id)}
                       >
-                        {t("settings.localModels.cancel")}
+                        {isCancelling
+                          ? t("settings.localModels.cancelling")
+                          : t("settings.localModels.cancel")}
                       </button>
                     </div>
                   )}
 
-                  {!isInstalling && (
+                  {!isInstalling && isConfirmingDelete && (
+                    <div className="local-models-confirm">
+                      <span>
+                        {t("settings.localModels.deleteConfirm", {
+                          name: model.name,
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        className="danger"
+                        data-testid={`local-model-delete-confirm-${model.id}`}
+                        disabled={anyInstalling}
+                        onClick={() => handleDelete(model)}
+                      >
+                        {t("settings.localModels.deleteConfirmYes")}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid={`local-model-delete-cancel-${model.id}`}
+                        disabled={anyInstalling}
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        {t("settings.localModels.deleteConfirmNo")}
+                      </button>
+                    </div>
+                  )}
+
+                  {!isInstalling && !isConfirmingDelete && (
                     <div
                       style={{
                         display: "flex",
@@ -496,6 +667,7 @@ function LocalModelsPanel({
                           type="button"
                           className="primary"
                           data-testid={`local-model-download-${model.id}`}
+                          disabled={anyInstalling}
                           onClick={() => handleDownload(model)}
                         >
                           {t("settings.localModels.download")}
@@ -514,17 +686,35 @@ function LocalModelsPanel({
                             type="button"
                             className="primary"
                             data-testid={`local-model-select-${model.id}`}
+                            disabled={anyInstalling}
                             onClick={() => handleSelect(model.id)}
                           >
                             {t("settings.localModels.select")}
                           </button>
                         ))}
-                      {status.status !== "not_installed" && (
+                      {status.status === "installed" && (
                         <button
                           type="button"
                           className="secondary"
+                          data-testid={`local-model-verify-${model.id}`}
+                          disabled={anyInstalling || isVerifying}
+                          onClick={() => handleVerify(model.id)}
+                        >
+                          {isVerifying
+                            ? t("settings.localModels.verifying")
+                            : t("settings.localModels.verify")}
+                        </button>
+                      )}
+                      {status.status !== "not_installed" && (
+                        <button
+                          type="button"
+                          className="danger"
                           data-testid={`local-model-delete-${model.id}`}
-                          onClick={() => handleDelete(model)}
+                          disabled={anyInstalling}
+                          onClick={() => {
+                            clearCardError(model.id);
+                            setConfirmDeleteId(model.id);
+                          }}
                         >
                           {t("settings.localModels.delete")}
                         </button>
@@ -575,6 +765,15 @@ function LocalModelsPanel({
                 : t("settings.localModels.import")}
             </button>
           </div>
+          {importError && (
+            <p
+              role="alert"
+              className="local-models-error"
+              data-testid="local-models-import-error"
+            >
+              {importError}
+            </p>
+          )}
         </form>
       </div>
     </div>
