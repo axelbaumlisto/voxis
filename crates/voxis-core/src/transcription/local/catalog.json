@@ -1,0 +1,83 @@
+[
+  {
+    "schema": 1,
+    "id": "gigaam-v4-rnnt-int8",
+    "name": "GigaAM-v4 RNN-T (RU/EN, int8)",
+    "version": "2026-11-28",
+    "license": "MIT",
+    "engine": "sherpa-onnx",
+    "architecture": "nemo_transducer",
+    "languages": ["ru", "en"],
+    "capabilities": { "translate": false },
+    "files": [
+      {
+        "path": "encoder.int8.onnx",
+        "size": 240077125,
+        "sha256": "fb46dc31e87e4984dae9a2505dceb2cb9bf7b45dc12992dd09425dc0a773ce9d",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/resolve/963201ca6ea635f0c37efa8b1d1ab62f9b47cdb1/encoder.int8.onnx"
+      },
+      {
+        "path": "decoder.onnx",
+        "size": 4600143,
+        "sha256": "af4b2b18119edd8886f7f1707e425fdf6d33b04fecee10694946c097b75073d2",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/resolve/963201ca6ea635f0c37efa8b1d1ab62f9b47cdb1/decoder.onnx"
+      },
+      {
+        "path": "joiner.onnx",
+        "size": 2712927,
+        "sha256": "5dd00da87105cefba92ee239a04d6e1fdb8b22c3e8240223aa435da732828aee",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/resolve/963201ca6ea635f0c37efa8b1d1ab62f9b47cdb1/joiner.onnx"
+      },
+      {
+        "path": "tokens.txt",
+        "size": 9982,
+        "sha256": "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/resolve/963201ca6ea635f0c37efa8b1d1ab62f9b47cdb1/tokens.txt"
+      }
+    ],
+    "config": {
+      "encoder": "encoder.int8.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx",
+      "tokens": "tokens.txt"
+    },
+    "runtime": { "num_threads": 4, "feature_dim": 64 }
+  },
+  {
+    "schema": 1,
+    "id": "whisper-large-v3-turbo-int8",
+    "name": "Whisper large-v3-turbo (multilingual, int8)",
+    "version": "2026-11-28",
+    "license": "MIT",
+    "engine": "sherpa-onnx",
+    "architecture": "whisper",
+    "languages": ["af", "am", "ar", "as", "az", "ba", "be", "bg", "bn", "bo", "br", "bs", "ca", "cs", "cy", "da", "de", "el", "en", "es", "et", "eu", "fa", "fi", "fo", "fr", "gl", "gu", "ha", "haw", "he", "hi", "hr", "ht", "hu", "hy", "id", "is", "it", "ja", "jw", "ka", "kk", "km", "kn", "ko", "la", "lb", "ln", "lo", "lt", "lv", "mg", "mi", "mk", "ml", "mn", "mr", "ms", "mt", "my", "ne", "nl", "nn", "no", "oc", "pa", "pl", "ps", "pt", "ro", "ru", "sa", "sd", "si", "sk", "sl", "sn", "so", "sq", "sr", "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl", "tr", "tt", "uk", "ur", "uz", "vi", "yi", "yo", "zh"],
+    "capabilities": { "translate": true },
+    "files": [
+      {
+        "path": "turbo-encoder.int8.onnx",
+        "size": 674716297,
+        "sha256": "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-encoder.int8.onnx"
+      },
+      {
+        "path": "turbo-decoder.int8.onnx",
+        "size": 361080764,
+        "sha256": "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-decoder.int8.onnx"
+      },
+      {
+        "path": "turbo-tokens.txt",
+        "size": 816730,
+        "sha256": "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo/resolve/2ca6ff69fc878651b770880507669577ac41c2ff/turbo-tokens.txt"
+      }
+    ],
+    "config": {
+      "encoder": "turbo-encoder.int8.onnx",
+      "decoder": "turbo-decoder.int8.onnx",
+      "tokens": "turbo-tokens.txt"
+    },
+    "runtime": { "num_threads": 4 }
+  }
+]

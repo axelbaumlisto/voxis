@@ -11,6 +11,9 @@ use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+#[cfg(feature = "local-asr")]
+pub mod local;
+
 const GROQ_API_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
 const DEFAULT_MODEL: &str = "whisper-large-v3";
 
