@@ -708,3 +708,19 @@ export async function setActiveLocalModel(id: string): Promise<void> {
 export async function verifyLocalModel(id: string): Promise<void> {
   return invoke<void>("local_model_verify", { id });
 }
+
+/**
+ * Best-effort desktop notification via the Tauri notification plugin.
+ *
+ * The JS plugin package isn't bundled; the built-in Rust plugin is registered
+ * in `lib.rs`, so we call its `notify` command directly. Failures (permission
+ * denied, non-Tauri test environments) are swallowed: notifications are a
+ * nice-to-have, never a reason to fail a completed download.
+ */
+export async function notifyDesktop(title: string, body: string): Promise<void> {
+  try {
+    await invoke("plugin:notification|notify", { options: { title, body } });
+  } catch {
+    // Informational only.
+  }
+}

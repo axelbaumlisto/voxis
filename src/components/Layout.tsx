@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useRecordingContext } from "../contexts/RecordingContext";
 import SpectrumVisualizer from "./SpectrumVisualizer";
 import PermissionBanner from "./PermissionBanner";
+import LocalModelsIndicator from "./LocalModelsIndicator";
 import {
   getStatusClass,
   getStatusText,
@@ -145,6 +146,9 @@ function Layout() {
         secureInput={secureInput}
         onRequestPermission={handleRequestPermission}
       />
+
+      {/* Global local-model download progress (visible on every page) */}
+      <LocalModelsIndicator />
 
       {/* Tabs - TUI style */}
       <nav className="tabs">

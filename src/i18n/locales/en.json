@@ -84,7 +84,12 @@
       "chooseFolder": "Choose folder…",
       "chooseFolderFailed": "Could not open folder picker: {{error}}",
       "chooseModelBanner": "Local transcription is selected, but no installed local model is active. Choose a model below or download one.",
-      "actionFailed": "{{error}}"
+      "actionFailed": "{{error}}",
+      "notificationTitle": "Local model ready",
+      "notificationBody": "{{name}} was downloaded and is ready to use.",
+      "indicatorDownloading": "Downloading {{name}} {{percent}}%",
+      "indicatorCancel": "Cancel",
+      "indicatorImporting": "Importing model"
     },
     "cloudProviderDesc": "An informational label only. Transcription routing follows the Custom Endpoint URL field below when it is set; otherwise the default Groq endpoint is always used, regardless of this selection.",
     "apiKey": "API Key",

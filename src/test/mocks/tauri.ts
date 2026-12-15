@@ -312,6 +312,8 @@ export function setupDefaultMocks() {
         return undefined;
       case "local_model_set_active":
         return undefined;
+      case "plugin:notification|notify":
+        return undefined;
       default:
         throw new Error(`Unknown command: ${cmd}`);
     }

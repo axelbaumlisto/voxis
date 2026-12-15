@@ -1,9 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { useState } from "react";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import LocalModelsPanel from "../LocalModelsPanel";
+import LocalModelsIndicator from "../../LocalModelsIndicator";
 import SettingsPage from "../../../pages/SettingsPage";
+import {
+  LocalModelsProvider,
+  useLocalModelsService,
+  type LocalModelsService,
+} from "../../../hooks/useLocalModels";
 import { mockInvoke, resetMocks, mockConfig } from "../../../test/mocks/tauri";
 import type {
   AppConfig,
@@ -242,7 +249,6 @@ describe("LocalModelsPanel", () => {
     });
 
     renderPanel();
-    await waitFor(() => expect(progressHandler).not.toBeNull());
 
     fireEvent.click(
       await screen.findByTestId("local-model-download-gigaam-v4-rnnt-int8")
@@ -253,6 +259,8 @@ describe("LocalModelsPanel", () => {
         id: "gigaam-v4-rnnt-int8",
       });
     });
+    // The provider subscribes to progress events once a download is active.
+    await waitFor(() => expect(progressHandler).not.toBeNull());
 
     const progressbar = await screen.findByTestId(
       "local-model-progress-gigaam-v4-rnnt-int8"
@@ -1083,6 +1091,326 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     // Local models list remains available for management in cloud mode.
     expect(
       screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+  });
+});
+
+
+describe("LocalModelsProvider service + global indicator", () => {
+  function IndicatorHarness() {
+    return <LocalModelsIndicator />;
+  }
+
+  it("restores downloading progress from local_models_list and cancels via the indicator", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return [
+          {
+            ...gigaamNotInstalled,
+            status: {
+              status: "downloading" as const,
+              bytes: 123_500_000,
+              total: 247_000_000,
+            },
+          },
+        ];
+      }
+      if (cmd === "local_model_install_cancel") return undefined;
+      return undefined;
+    });
+
+    render(
+      <LocalModelsProvider>
+        <IndicatorHarness />
+      </LocalModelsProvider>
+    );
+
+    const item = await screen.findByTestId(
+      "local-models-indicator-gigaam-v4-rnnt-int8"
+    );
+    expect(item).toHaveTextContent(
+      "Downloading GigaAM-v4 RNN-T (RU/EN, int8) 50%"
+    );
+
+    // Restored progress subscribes to live progress events as well.
+    await waitFor(() => expect(progressHandler).not.toBeNull());
+    act(() => {
+      progressHandler!({
+        payload: {
+          id: "gigaam-v4-rnnt-int8",
+          bytes: 185_250_000,
+          total: 247_000_000,
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-models-indicator-gigaam-v4-rnnt-int8")
+      ).toHaveTextContent("75%");
+    });
+
+    fireEvent.click(
+      screen.getByTestId("local-models-indicator-cancel-gigaam-v4-rnnt-int8")
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install_cancel", {
+        id: "gigaam-v4-rnnt-int8",
+      });
+    });
+  });
+
+  it("keeps progress and indicator visible after leaving Settings, and restores it on return", async () => {
+    let installed = false;
+    let resolveInstall!: (outcome: LocalModelInstallOutcome) => void;
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return installed ? [gigaamInstalled] : [gigaamNotInstalled];
+      }
+      if (cmd === "local_model_install") {
+        return new Promise<LocalModelInstallOutcome>((resolve) => {
+          resolveInstall = (outcome: LocalModelInstallOutcome) => {
+            if (outcome.outcome === "installed") installed = true;
+            resolve(outcome);
+          };
+        });
+      }
+      return undefined;
+    });
+
+    function AppShell() {
+      const [showSettings, setShowSettings] = useState(true);
+      return (
+        <LocalModelsProvider>
+          <LocalModelsIndicator />
+          <button
+            type="button"
+            data-testid="toggle-settings"
+            onClick={() => setShowSettings((v) => !v)}
+          >
+            toggle
+          </button>
+          {showSettings && (
+            <LocalModelsPanel
+              config={makeConfig()}
+              onChange={vi.fn()}
+              onPersistedConfigChange={vi.fn()}
+            />
+          )}
+        </LocalModelsProvider>
+      );
+    }
+
+    render(<AppShell />);
+
+    fireEvent.click(
+      await screen.findByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    );
+    await waitFor(() => expect(progressHandler).not.toBeNull());
+    act(() => {
+      progressHandler!({
+        payload: {
+          id: "gigaam-v4-rnnt-int8",
+          bytes: 123_500_000,
+          total: 247_000_000,
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-progress-gigaam-v4-rnnt-int8")
+      ).toHaveAttribute("aria-valuenow", "50");
+    });
+
+    // Leave Settings (panel unmounts): the global indicator keeps showing the
+    // download from the shared provider.
+    fireEvent.click(screen.getByTestId("toggle-settings"));
+    expect(screen.queryByTestId("local-models-list")).toBeNull();
+    const indicator = await screen.findByTestId("local-models-indicator");
+    expect(indicator).toHaveTextContent(
+      "Downloading GigaAM-v4 RNN-T (RU/EN, int8) 50%"
+    );
+
+    // Return to Settings: progress is still there (no lost state).
+    fireEvent.click(screen.getByTestId("toggle-settings"));
+    const progressbar = await screen.findByTestId(
+      "local-model-progress-gigaam-v4-rnnt-int8"
+    );
+    expect(progressbar).toHaveAttribute("aria-valuenow", "50");
+
+    // Cancel from the indicator works while the panel is visible.
+    fireEvent.click(
+      screen.getByTestId("local-models-indicator-cancel-gigaam-v4-rnnt-int8")
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install_cancel", {
+        id: "gigaam-v4-rnnt-int8",
+      });
+    });
+
+    await act(async () => {
+      resolveInstall({ outcome: "cancelled", id: "gigaam-v4-rnnt-int8" });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("local-models-indicator")).toBeNull();
+    });
+    expect(
+      screen.getByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+  });
+
+  it("service install refreshes models, clears downloads and sends a best-effort notification", async () => {
+    let installed = false;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return installed ? [gigaamInstalled] : [gigaamNotInstalled];
+      }
+      if (cmd === "local_model_install") {
+        installed = true;
+        return { outcome: "installed", model: gigaamInstalled };
+      }
+      return undefined;
+    });
+
+    let captured: LocalModelsService | null = null;
+    function Harness() {
+      const service = useLocalModelsService();
+      captured = service;
+      return (
+        <WithService
+          service={service}
+        />
+      );
+    }
+    function WithService({ service }: { service: LocalModelsService }) {
+      return (
+        <div>
+          <span data-testid="harness-count">{service.models.length}</span>
+        </div>
+      );
+    }
+
+    render(
+      <LocalModelsProvider>
+        <Harness />
+      </LocalModelsProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId("harness-count")).toHaveTextContent("1"));
+
+    let outcome: LocalModelInstallOutcome | null = null;
+    await act(async () => {
+      outcome = await captured!.install("gigaam-v4-rnnt-int8");
+    });
+    expect(outcome).toEqual({ outcome: "installed", model: gigaamInstalled });
+    expect(captured!.downloads).toEqual({});
+    await waitFor(() => {
+      const installCalls = mockInvoke.mock.calls.filter(
+        ([cmd]) => cmd === "local_models_list"
+      );
+      expect(installCalls.length).toBeGreaterThanOrEqual(2);
+    });
+    const notifyCall = mockInvoke.mock.calls.find(
+      ([cmd]) => cmd === "plugin:notification|notify"
+    );
+    expect(notifyCall?.[1]).toMatchObject({
+      options: {
+        title: "Local model ready",
+        body: "GigaAM-v4 RNN-T (RU/EN, int8) was downloaded and is ready to use.",
+      },
+    });
+  });
+
+  it("shows live progress and a working Cancel for a URL import with no other downloads", async () => {
+    const importedModel: LocalModelInfo = {
+      ...gigaamNotInstalled,
+      id: "url-imported-model",
+      name: "URL Imported Model",
+      size_bytes: 1_000,
+      is_builtin: false,
+      status: {
+        status: "installed",
+        path: "/tmp/models/url-imported-model",
+        size: 1_000,
+      },
+    };
+    let imported = false;
+    let resolveImport!: (info: LocalModelInfo) => void;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return imported ? [importedModel] : [];
+      }
+      if (cmd === "local_model_import") {
+        return new Promise<LocalModelInfo>((resolve) => {
+          resolveImport = (info: LocalModelInfo) => {
+            imported = true;
+            resolve(info);
+          };
+        });
+      }
+      if (cmd === "local_model_install_cancel") return undefined;
+      return undefined;
+    });
+
+    render(
+      <LocalModelsProvider>
+        <LocalModelsIndicator />
+        <LocalModelsPanel
+          config={makeConfig()}
+          onChange={vi.fn()}
+          onPersistedConfigChange={vi.fn()}
+        />
+      </LocalModelsProvider>
+    );
+
+    const input = await screen.findByTestId("local-models-import-input");
+    fireEvent.change(input, {
+      target: { value: "https://example.com/model/manifest.json" },
+    });
+    fireEvent.click(screen.getByTestId("local-models-import-button"));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_import", {
+        source: "https://example.com/model/manifest.json",
+      });
+    });
+
+    // Even with an empty model list, the seeded URL-import placeholder makes
+    // the provider subscribe to progress events.
+    await waitFor(() => expect(progressHandler).not.toBeNull());
+    act(() => {
+      progressHandler!({
+        payload: { id: "url-imported-model", bytes: 250, total: 1_000 },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-models-indicator-url-imported-model")
+      ).toHaveTextContent("Downloading url-imported-model 25%");
+    });
+    // The placeholder row is replaced by the manifest id (no duplicate row).
+    expect(
+      screen.queryByTestId("local-models-indicator-url-import")
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByTestId(
+        "local-models-indicator-cancel-url-imported-model"
+      )
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install_cancel", {
+        id: "url-imported-model",
+      });
+    });
+
+    await act(async () => {
+      resolveImport(importedModel);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("local-models-indicator")).toBeNull();
+    });
+    expect(
+      await screen.findByTestId("local-model-url-imported-model")
     ).toBeInTheDocument();
   });
 });

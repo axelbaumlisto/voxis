@@ -5,6 +5,7 @@
 //! local ASR engines (`engines`), and the long-lived engine host (`host`).
 
 pub mod audio;
+pub mod downloads;
 pub mod engines;
 pub mod host;
 pub mod manifest;
@@ -16,6 +17,9 @@ pub use host::{HostError, LocalModelHost, LOCAL_INFER_TIMEOUT, LOCAL_MAX_AUDIO_S
 pub use provider::LocalProvider;
 
 pub use audio::{wav_to_pcm16k, AudioError, TARGET_RATE};
+pub use downloads::{
+    AlreadyDownloading, DownloadInfo, DownloadKind, DownloadSlot, DownloadsRegistry,
+};
 pub use manifest::{
     catalog, find_in_catalog, LocalModelManifest, ManifestError, ModelCapabilities, ModelFile,
     RuntimeConfig,

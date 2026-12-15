@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as FmtWrite;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,6 +106,8 @@ pub enum StoreError {
     Busy(String),
     #[error("download cancelled: {0}")]
     Cancelled(String),
+    #[error("model '{0}' is already being downloaded")]
+    AlreadyDownloading(String),
     #[error("file '{path}' has no download url")]
     MissingUrl { path: String },
     #[error("file missing from import folder: {0}")]
@@ -323,13 +325,52 @@ impl ModelStore {
     /// manifest validation). Files are downloaded into `<dir>/<id>.tmp/`,
     /// sha256-verified, and atomically renamed into `<dir>/<id>/`.
     pub async fn import_url(&self, url: &str) -> Result<LocalModelManifest, StoreError> {
-        self.import_url_impl(url, true).await
+        let cancel = AtomicBool::new(false);
+        self.import_url_with(url, &|_, _| {}, &cancel, &|_| Ok(()))
+            .await
+    }
+
+    /// Import a model from an HTTPS URL with progress/cancel reporting.
+    ///
+    /// `on_manifest` runs as soon as the manifest has been fetched and
+    /// validated (before the first file is downloaded) so callers can
+    /// associate in-flight progress with the real model id (URL import
+    /// registers a placeholder slot until the id is known) and reject a
+    /// concurrent import of the same id (F2). Returning an error aborts before
+    /// any file is downloaded.
+    pub async fn import_url_with(
+        &self,
+        url: &str,
+        progress: &(dyn Fn(u64, u64) + Send + Sync),
+        cancel: &AtomicBool,
+        on_manifest: &(dyn Fn(&LocalModelManifest) -> Result<(), StoreError> + Send + Sync),
+    ) -> Result<LocalModelManifest, StoreError> {
+        self.import_url_with_https(url, true, progress, cancel, on_manifest)
+            .await
+    }
+
+    /// Same as [`Self::import_url_with`] with an explicit `enforce_https`
+    /// switch (production callers pass `true`; local mock-HTTP servers in
+    /// tests pass `false`).
+    pub async fn import_url_with_https(
+        &self,
+        url: &str,
+        enforce_https: bool,
+        progress: &(dyn Fn(u64, u64) + Send + Sync),
+        cancel: &AtomicBool,
+        on_manifest: &(dyn Fn(&LocalModelManifest) -> Result<(), StoreError> + Send + Sync),
+    ) -> Result<LocalModelManifest, StoreError> {
+        self.import_url_impl(url, enforce_https, progress, cancel, on_manifest)
+            .await
     }
 
     async fn import_url_impl(
         &self,
         url: &str,
         enforce_https: bool,
+        progress: &(dyn Fn(u64, u64) + Send + Sync),
+        cancel: &AtomicBool,
+        on_manifest: &(dyn Fn(&LocalModelManifest) -> Result<(), StoreError> + Send + Sync),
     ) -> Result<LocalModelManifest, StoreError> {
         if enforce_https && !is_https_url(url) {
             return Err(StoreError::InsecureUrl(url.to_string()));
@@ -352,7 +393,8 @@ impl ModelStore {
             .await
             .map_err(|e| StoreError::Http(format!("{url}: {e}")))?;
         let manifest = LocalModelManifest::parse(&text)?;
-        self.register_import_manifest(&manifest).await?;
+        self.register_import_manifest(&manifest, progress, cancel, on_manifest)
+            .await?;
         Ok(manifest)
     }
 
@@ -360,6 +402,9 @@ impl ModelStore {
     async fn register_import_manifest(
         &self,
         manifest: &LocalModelManifest,
+        progress: &(dyn Fn(u64, u64) + Send + Sync),
+        cancel: &AtomicBool,
+        on_manifest: &(dyn Fn(&LocalModelManifest) -> Result<(), StoreError> + Send + Sync),
     ) -> Result<(), StoreError> {
         validate_model_id(&manifest.id)?;
         if find_in_catalog(&manifest.id).is_some() || self.dir.join(&manifest.id).exists() {
@@ -372,8 +417,8 @@ impl ModelStore {
                 });
             }
         }
-        let cancel = AtomicBool::new(false);
-        self.install_manifest(manifest, &|_, _| {}, &cancel).await
+        on_manifest(manifest)?;
+        self.install_manifest(manifest, progress, cancel).await
     }
 
     /// Verify an installed model: validate the id, parse + validate
@@ -433,6 +478,13 @@ impl ModelStore {
         let internal_cancel = Arc::new(AtomicBool::new(false));
         {
             let mut map = self.lock_cancels();
+            // Belt-and-suspenders duplicate guard: Tauri commands already
+            // reject via the shared `DownloadsRegistry::try_begin`, but
+            // `ModelStore` is a public core API and must refuse a concurrent
+            // install/import of the same id on its own.
+            if map.contains_key(&id) {
+                return Err(StoreError::AlreadyDownloading(id));
+            }
             map.insert(id.clone(), internal_cancel.clone());
         }
         let result = self
@@ -448,8 +500,16 @@ impl ModelStore {
                 map.remove(&id);
             }
         }
-        if result.is_err() {
-            let _ = fs::remove_dir_all(&tmp);
+        if let Err(err) = &result {
+            // Resume policy: keep the staging dir (completed files + `.part`/
+            // `.part.meta`) only for transient network/IO failures when the
+            // download is resumable; integrity failures (sha/size) and
+            // cancellation wipe it.
+            let keep_resume = matches!(err, StoreError::Http(_) | StoreError::Io(_))
+                && tmp.join(RESUME_MARKER).is_file();
+            if !keep_resume {
+                let _ = fs::remove_dir_all(&tmp);
+            }
         }
         result
     }
@@ -481,7 +541,12 @@ impl ModelStore {
             self.unloader.unload_if(id)?;
         }
         if tmp.exists() {
-            fs::remove_dir_all(tmp)?;
+            // A `.resume` marker means the previous attempt was interrupted by
+            // a transient network/IO error and may contain completed files /
+            // `.part` fragments; keep them so the next attempt resumes.
+            if !tmp.join(RESUME_MARKER).is_file() {
+                fs::remove_dir_all(tmp)?;
+            }
         }
         fs::create_dir_all(tmp)?;
 
@@ -501,6 +566,34 @@ impl ModelStore {
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)?;
             }
+
+            // A retry may find a file already fully downloaded in the kept
+            // staging dir: trust it only if size + sha256 still verify.
+            if dest.is_file() {
+                if verify_file(&dest, file).is_ok() {
+                    downloaded = downloaded.saturating_add(file.size);
+                    progress(downloaded, total);
+                    continue;
+                }
+                let _ = fs::remove_file(&dest);
+            }
+
+            if file.size > RESUME_THRESHOLD_BYTES {
+                let mut state = ResumableDownload {
+                    tmp,
+                    url,
+                    id,
+                    is_cancelled: &is_cancelled,
+                    downloaded: &mut downloaded,
+                    total,
+                    progress,
+                };
+                download_resumable_file(&client, &dest, file, &mut state).await?;
+                continue;
+            }
+
+            // Small files keep the original simple path: stream straight into
+            // the destination (no `.part`/meta files).
             let mut response = client
                 .get(url)
                 .send()
@@ -548,6 +641,14 @@ impl ModelStore {
             drop(out);
             verify_file(&dest, file)?;
         }
+
+        if is_cancelled() {
+            return Err(StoreError::Cancelled(id.clone()));
+        }
+
+        // Drop the resume marker and any stray partial artifacts so the
+        // published model folder contains only manifest files + manifest.json.
+        cleanup_resume_artifacts(tmp)?;
 
         // Write the manifest into the temp dir so the rename publishes a
         // complete model folder atomically.
@@ -613,7 +714,9 @@ impl ModelStore {
 
     #[cfg(test)]
     async fn import_url_for_test(&self, url: &str) -> Result<LocalModelManifest, StoreError> {
-        self.import_url_impl(url, false).await
+        let cancel = AtomicBool::new(false);
+        self.import_url_impl(url, false, &|_, _| {}, &cancel, &|_| Ok(()))
+            .await
     }
 
     #[cfg(test)]
@@ -621,7 +724,9 @@ impl ModelStore {
         &self,
         manifest: &LocalModelManifest,
     ) -> Result<(), StoreError> {
-        self.register_import_manifest(manifest).await
+        let cancel = AtomicBool::new(false);
+        self.register_import_manifest(manifest, &|_, _| {}, &cancel, &|_| Ok(()))
+            .await
     }
 }
 
@@ -696,6 +801,241 @@ fn verify_manifest_files_on_disk(
         }
         verify_file(&path, file)?;
     }
+    Ok(())
+}
+
+/// Files larger than this use `.part` + meta Range-resume downloads; small
+/// files keep the plain streaming path (no extra files on disk).
+const RESUME_THRESHOLD_BYTES: u64 = 8_000_000;
+/// Marker inside `<id>.tmp/` meaning the staging dir is resumable and must be
+/// kept across transient network/IO errors.
+const RESUME_MARKER: &str = ".resume";
+
+/// Metadata persisted next to `<dest>.part` for HTTP Range resume.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct PartMeta {
+    url: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    bytes: u64,
+}
+
+fn part_paths(dest: &Path) -> (PathBuf, PathBuf) {
+    let mut part = dest.as_os_str().to_os_string();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let mut meta = part.as_os_str().to_os_string();
+    meta.push(".meta");
+    (part, PathBuf::from(meta))
+}
+
+fn read_part_meta(path: &Path) -> Option<PartMeta> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_part_meta(path: &Path, meta: &PartMeta) -> Result<(), StoreError> {
+    let json = serde_json::to_string(meta).map_err(|e| StoreError::Json(e.to_string()))?;
+    fs::write(path, json)?;
+    Ok(())
+}
+
+fn response_header(
+    response: &reqwest::Response,
+    name: reqwest::header::HeaderName,
+) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Remove the resume marker and any `.part` / `.part.meta` files left in the
+/// staging dir before publishing a completed model folder.
+fn cleanup_resume_artifacts(dir: &Path) -> Result<(), StoreError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            cleanup_resume_artifacts(&path)?;
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == RESUME_MARKER || name.ends_with(".part") || name.ends_with(".part.meta") {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+struct ResumableDownload<'a> {
+    tmp: &'a Path,
+    url: &'a str,
+    id: &'a str,
+    is_cancelled: &'a (dyn Fn() -> bool + Send + Sync),
+    downloaded: &'a mut u64,
+    total: u64,
+    progress: &'a (dyn Fn(u64, u64) + Send + Sync),
+}
+
+/// Download one large file into `<dest>.part` with HTTP Range resume.
+///
+/// * If a valid `.part` + meta exist from a previous interrupted attempt, send
+///   `Range: bytes=N-` and `If-Range: <etag|last-modified>`.
+/// * `206 Partial Content` appends; `200 OK` (server ignored Range or the
+///   validator changed) truncates and restarts from byte 0.
+/// * On success the part is sha256/size-verified and renamed to `dest`.
+async fn download_resumable_file(
+    client: &reqwest::Client,
+    dest: &Path,
+    file: &ModelFile,
+    state: &mut ResumableDownload<'_>,
+) -> Result<(), StoreError> {
+    let (part, meta_path) = part_paths(dest);
+    let mut start = 0u64;
+    let mut resume_meta: Option<PartMeta> = None;
+    if part.is_file() {
+        let part_len = fs::metadata(&part)?.len();
+        if part_len == file.size {
+            // Previous attempt finished the bytes but died before the rename:
+            // reuse only if still intact, otherwise restart from scratch.
+            if verify_file(&part, file).is_ok() {
+                fs::rename(&part, dest)?;
+                let _ = fs::remove_file(&meta_path);
+                *state.downloaded = state.downloaded.saturating_add(file.size);
+                (state.progress)(*state.downloaded, state.total);
+                return Ok(());
+            }
+            let _ = fs::remove_file(&part);
+            let _ = fs::remove_file(&meta_path);
+        } else if part_len > 0 && part_len < file.size {
+            if let Some(meta) = read_part_meta(&meta_path) {
+                if meta.url == state.url {
+                    start = part_len;
+                    resume_meta = Some(PartMeta {
+                        bytes: part_len,
+                        ..meta
+                    });
+                }
+            }
+            if resume_meta.is_none() {
+                let _ = fs::remove_file(&part);
+                let _ = fs::remove_file(&meta_path);
+            }
+        } else {
+            let _ = fs::remove_file(&part);
+            let _ = fs::remove_file(&meta_path);
+        }
+    }
+
+    let requested_resume = start > 0;
+    let mut request = client.get(state.url);
+    if requested_resume {
+        request = request.header(reqwest::header::RANGE, format!("bytes={start}-"));
+        if let Some(meta) = &resume_meta {
+            if let Some(etag) = &meta.etag {
+                request = request.header(reqwest::header::IF_RANGE, etag);
+            } else if let Some(last_modified) = &meta.last_modified {
+                request = request.header(reqwest::header::IF_RANGE, last_modified);
+            }
+        }
+    }
+    let mut response = request
+        .send()
+        .await
+        .map_err(|e| StoreError::Http(format!("{}: {e}", state.url)))?;
+    let status = response.status();
+    let etag = response_header(&response, reqwest::header::ETAG);
+    let last_modified = response_header(&response, reqwest::header::LAST_MODIFIED);
+
+    let (mut out, mut file_bytes, mut meta_state) =
+        if requested_resume && status == reqwest::StatusCode::PARTIAL_CONTENT {
+            let meta = PartMeta {
+                url: state.url.to_string(),
+                etag: etag.or_else(|| resume_meta.as_ref().and_then(|m| m.etag.clone())),
+                last_modified: last_modified
+                    .or_else(|| resume_meta.as_ref().and_then(|m| m.last_modified.clone())),
+                bytes: start,
+            };
+            write_part_meta(&meta_path, &meta)?;
+            fs::write(state.tmp.join(RESUME_MARKER), b"")?;
+            let out = OpenOptions::new().append(true).open(&part)?;
+            *state.downloaded = state.downloaded.saturating_add(start);
+            (state.progress)(*state.downloaded, state.total);
+            (out, start, meta)
+        } else if status.is_success() {
+            // Fresh download, or the server ignored Range / the validator changed
+            // (200 instead of 206): truncate and restart from byte 0.
+            let meta = PartMeta {
+                url: state.url.to_string(),
+                etag,
+                last_modified,
+                bytes: 0,
+            };
+            if let Some(parent) = part.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            write_part_meta(&meta_path, &meta)?;
+            fs::write(state.tmp.join(RESUME_MARKER), b"")?;
+            let out = File::create(&part)?;
+            (out, 0u64, meta)
+        } else {
+            return Err(StoreError::Http(format!(
+                "HTTP {} for {}",
+                status.as_u16(),
+                state.url
+            )));
+        };
+
+    loop {
+        if (state.is_cancelled)() {
+            return Err(StoreError::Cancelled(state.id.to_string()));
+        }
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(e) => {
+                meta_state.bytes = file_bytes;
+                let _ = write_part_meta(&meta_path, &meta_state);
+                return Err(StoreError::Http(format!("{}: {e}", state.url)));
+            }
+        };
+        if (state.is_cancelled)() {
+            return Err(StoreError::Cancelled(state.id.to_string()));
+        }
+        // Same per-file cap as the small-file path: never persist more bytes
+        // than the manifest promised (and free-space precheck budgeted).
+        let next_file_bytes = file_bytes.saturating_add(chunk.len() as u64);
+        if next_file_bytes > file.size {
+            return Err(StoreError::SizeMismatch {
+                path: file.path.clone(),
+                expected: file.size,
+                actual: next_file_bytes,
+            });
+        }
+        if let Err(err) = out.write_all(&chunk) {
+            meta_state.bytes = file_bytes;
+            let _ = write_part_meta(&meta_path, &meta_state);
+            return Err(StoreError::Io(err));
+        }
+        file_bytes = next_file_bytes;
+        *state.downloaded = state.downloaded.saturating_add(chunk.len() as u64);
+        (state.progress)(*state.downloaded, state.total);
+    }
+    out.flush()?;
+    drop(out);
+    meta_state.bytes = file_bytes;
+    let _ = write_part_meta(&meta_path, &meta_state);
+    verify_file(&part, file)?;
+    fs::rename(&part, dest)?;
+    let _ = fs::remove_file(&meta_path);
     Ok(())
 }
 
@@ -1743,6 +2083,399 @@ mod tests {
         assert!(!dir.path().join("cancel-mid").exists());
     }
 
+    // -----------------------------------------------------------------------
+    // HTTP Range resume for large files (> RESUME_THRESHOLD_BYTES)
+    // -----------------------------------------------------------------------
+
+    const LARGE_LEN: usize = 8_000_100;
+
+    fn large_body() -> Vec<u8> {
+        (0..LARGE_LEN).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn seed_resume_part(
+        models_dir: &Path,
+        id: &str,
+        file_path: &str,
+        url: &str,
+        bytes: &[u8],
+        etag: Option<&str>,
+    ) {
+        let tmp = models_dir.join(format!("{id}.tmp"));
+        let dest = tmp.join(file_path);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(tmp.join(RESUME_MARKER), b"").unwrap();
+        let (part, meta_path) = part_paths(&dest);
+        std::fs::write(&part, bytes).unwrap();
+        write_part_meta(
+            &meta_path,
+            &PartMeta {
+                url: url.to_string(),
+                etag: etag.map(str::to_string),
+                last_modified: None,
+                bytes: bytes.len() as u64,
+            },
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn install_large_file_resumes_with_range_206_and_verifies_sha() {
+        let body = large_body();
+        let split = 3_000_000usize;
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}/encoder.onnx", server.url());
+        let range = format!("bytes={split}-");
+        let content_range = format!("bytes {split}-{}-{}", body.len() - 1, body.len());
+        let mock = server
+            .mock("GET", "/encoder.onnx")
+            .match_header("range", range.as_str())
+            .match_header("if-range", "\"etag-1\"")
+            .with_status(206)
+            .with_header("content-range", content_range.as_str())
+            .with_header("etag", "\"etag-1\"")
+            .with_body(&body[split..])
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "resume-206",
+            vec![file_entry("encoder.onnx", &body, Some(url.clone()))],
+        );
+        seed_resume_part(
+            dir.path(),
+            "resume-206",
+            "encoder.onnx",
+            &url,
+            &body[..split],
+            Some("\"etag-1\""),
+        );
+
+        let events = Mutex::new(Vec::new());
+        let cb = |bytes: u64, total: u64| events.lock().unwrap().push((bytes, total));
+        let cancel = AtomicBool::new(false);
+        store
+            .install_manifest(&manifest, &cb, &cancel)
+            .await
+            .unwrap();
+        mock.assert_async().await;
+
+        let target = dir.path().join("resume-206");
+        assert_eq!(std::fs::read(target.join("encoder.onnx")).unwrap(), body);
+        assert!(target.join("manifest.json").is_file());
+        assert!(!dir.path().join("resume-206.tmp").exists());
+        assert!(!dir.path().join("resume-206.tmp").join(".resume").exists());
+
+        let events = events.into_inner().unwrap();
+        assert_eq!(
+            events.last().copied(),
+            Some((body.len() as u64, body.len() as u64))
+        );
+        // Progress jumped to the resumed offset instead of restarting at 0.
+        assert!(events.iter().any(|(bytes, _)| *bytes >= split as u64));
+    }
+
+    #[tokio::test]
+    async fn install_large_file_restarts_when_server_ignores_range_with_200() {
+        let body = large_body();
+        let split = 3_000_000usize;
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}/encoder.onnx", server.url());
+        let range = format!("bytes={split}-");
+        let mock = server
+            .mock("GET", "/encoder.onnx")
+            .match_header("range", range.as_str())
+            .with_status(200)
+            .with_header("etag", "\"etag-current\"")
+            .with_body(&body)
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "restart-200",
+            vec![file_entry("encoder.onnx", &body, Some(url.clone()))],
+        );
+        // Seed a resumable part from a previous attempt; the server answers
+        // the Range request with 200 + the full body, so the part must be
+        // truncated and redownloaded from byte 0 (no duplicated prefix).
+        seed_resume_part(
+            dir.path(),
+            "restart-200",
+            "encoder.onnx",
+            &url,
+            &body[..split],
+            Some("\"etag-old\""),
+        );
+
+        let cancel = AtomicBool::new(false);
+        store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap();
+        mock.assert_async().await;
+
+        let target = dir.path().join("restart-200");
+        let written = std::fs::read(target.join("encoder.onnx")).unwrap();
+        assert_eq!(written.len(), body.len());
+        assert_eq!(written, body);
+        assert!(!dir.path().join("restart-200.tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn install_large_file_restarts_on_etag_mismatch_200() {
+        let body = large_body();
+        let split = 4_000_000usize;
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}/encoder.onnx", server.url());
+        let range = format!("bytes={split}-");
+        let mock = server
+            .mock("GET", "/encoder.onnx")
+            .match_header("range", range.as_str())
+            .match_header("if-range", "\"etag-old\"")
+            .with_status(200)
+            .with_header("etag", "\"etag-new\"")
+            .with_body(&body)
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "restart-etag",
+            vec![file_entry("encoder.onnx", &body, Some(url.clone()))],
+        );
+        seed_resume_part(
+            dir.path(),
+            "restart-etag",
+            "encoder.onnx",
+            &url,
+            &body[..split],
+            Some("\"etag-old\""),
+        );
+
+        let cancel = AtomicBool::new(false);
+        store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap();
+        mock.assert_async().await;
+        assert_eq!(
+            std::fs::read(dir.path().join("restart-etag/encoder.onnx")).unwrap(),
+            body
+        );
+        assert!(!dir.path().join("restart-etag.tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn install_large_file_cancel_mid_download_removes_part_and_tmp() {
+        let body = large_body();
+        let split = 3_000_000usize;
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}/encoder.onnx", server.url());
+        let mock = server
+            .mock("GET", "/encoder.onnx")
+            .with_status(206)
+            .with_body(&body[split..])
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "cancel-large",
+            vec![file_entry("encoder.onnx", &body, Some(url.clone()))],
+        );
+        seed_resume_part(
+            dir.path(),
+            "cancel-large",
+            "encoder.onnx",
+            &url,
+            &body[..split],
+            None,
+        );
+
+        let cancel = AtomicBool::new(false);
+        let cb = |bytes: u64, _total: u64| {
+            if bytes > split as u64 {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        };
+        let err = store
+            .install_manifest(&manifest, &cb, &cancel)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Cancelled(_)), "got {err:?}");
+        mock.assert_async().await;
+        assert!(!dir.path().join("cancel-large.tmp").exists());
+        assert!(!dir.path().join("cancel-large").exists());
+    }
+
+    #[tokio::test]
+    async fn install_large_file_resume_overrun_aborts_and_removes_tmp() {
+        // Server ignores the declared size on a resumed 206 stream: it sends
+        // more bytes than remain in the manifest's declared file size. The
+        // resumable path must enforce the same streaming cap as small files,
+        // abort with SizeMismatch, and clean the staging dir/part.
+        let body = large_body();
+        let split = 3_000_000usize;
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}/encoder.onnx", server.url());
+        let range = format!("bytes={split}-");
+        let mut oversized = body[split..].to_vec();
+        oversized.extend_from_slice(b"extra-bytes");
+        let mock = server
+            .mock("GET", "/encoder.onnx")
+            .match_header("range", range.as_str())
+            .with_status(206)
+            .with_body(&oversized)
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "overrun-large",
+            vec![file_entry("encoder.onnx", &body, Some(url.clone()))],
+        );
+        seed_resume_part(
+            dir.path(),
+            "overrun-large",
+            "encoder.onnx",
+            &url,
+            &body[..split],
+            Some("\"etag-1\""),
+        );
+
+        let cancel = AtomicBool::new(false);
+        let err = store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StoreError::SizeMismatch {
+                    expected,
+                    actual,
+                    ..
+                } if expected == body.len() as u64 && actual > expected
+            ),
+            "expected streaming SizeMismatch, got {err:?}"
+        );
+        mock.assert_async().await;
+        assert!(!dir.path().join("overrun-large.tmp").exists());
+        assert!(!dir.path().join("overrun-large").exists());
+    }
+
+    #[tokio::test]
+    async fn install_large_file_http_error_keeps_part_for_resume() {
+        let body = large_body();
+        let split = 3_000_000usize;
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}/encoder.onnx", server.url());
+        let _mock = server
+            .mock("GET", "/encoder.onnx")
+            .with_status(503)
+            .with_body("try later")
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "keep-part",
+            vec![file_entry("encoder.onnx", &body, Some(url.clone()))],
+        );
+        seed_resume_part(
+            dir.path(),
+            "keep-part",
+            "encoder.onnx",
+            &url,
+            &body[..split],
+            Some("\"etag-1\""),
+        );
+
+        let cancel = AtomicBool::new(false);
+        let err = store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Http(_)), "got {err:?}");
+        let tmp = dir.path().join("keep-part.tmp");
+        assert!(tmp.join(RESUME_MARKER).is_file());
+        let (part, meta_path) = part_paths(&tmp.join("encoder.onnx"));
+        assert_eq!(std::fs::read(&part).unwrap(), body[..split]);
+        assert!(meta_path.is_file());
+        assert!(!dir.path().join("keep-part").exists());
+    }
+
+    #[tokio::test]
+    async fn install_large_file_sha_mismatch_removes_part_and_tmp() {
+        let body = large_body();
+        let split = 3_000_000usize;
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}/encoder.onnx", server.url());
+        let mut bad_tail = body[split..].to_vec();
+        let last = bad_tail.len() - 1;
+        bad_tail[last] ^= 0xff;
+        let _mock = server
+            .mock("GET", "/encoder.onnx")
+            .with_status(206)
+            .with_body(&bad_tail)
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "bad-large-sha",
+            vec![file_entry("encoder.onnx", &body, Some(url.clone()))],
+        );
+        seed_resume_part(
+            dir.path(),
+            "bad-large-sha",
+            "encoder.onnx",
+            &url,
+            &body[..split],
+            None,
+        );
+
+        let cancel = AtomicBool::new(false);
+        let err = store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StoreError::ShaMismatch { .. }), "got {err:?}");
+        assert!(!dir.path().join("bad-large-sha.tmp").exists());
+        assert!(!dir.path().join("bad-large-sha").exists());
+    }
+
+    #[tokio::test]
+    async fn install_rejects_concurrent_same_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        // Register an in-flight install flag directly and re-enter
+        // install_manifest to assert the store-level duplicate guard.
+        let cancel = AtomicBool::new(false);
+        let manifest = test_manifest("dup-store", vec![file_entry("encoder.onnx", b"x", None)]);
+        {
+            let mut map = store.lock_cancels();
+            map.insert("dup-store".to_string(), Arc::new(AtomicBool::new(false)));
+        }
+        let err = store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::AlreadyDownloading(ref id) if id == "dup-store"),
+            "got {err:?}"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn install_not_enough_space_fails_before_download() {
@@ -2536,14 +3269,20 @@ mod tests {
             matches!(&err, StoreError::ShaMismatch { path, .. } if path == "encoder.onnx"),
             "unexpected: {err:?}"
         );
-        assert!(err.to_string().contains("encoder.onnx"), "unexpected: {err}");
+        assert!(
+            err.to_string().contains("encoder.onnx"),
+            "unexpected: {err}"
+        );
     }
 
     #[test]
     fn verify_reports_size_mismatch_by_name() {
         let dir = tempfile::tempdir().unwrap();
         let store = ModelStore::new(dir.path());
-        let manifest = test_manifest("verify-size", vec![file_entry("encoder.onnx", b"abc", None)]);
+        let manifest = test_manifest(
+            "verify-size",
+            vec![file_entry("encoder.onnx", b"abc", None)],
+        );
         write_file(
             &dir.path().join("verify-size/manifest.json"),
             serde_json::to_string(&manifest).unwrap().as_bytes(),
@@ -2555,7 +3294,10 @@ mod tests {
             matches!(&err, StoreError::SizeMismatch { path, .. } if path == "encoder.onnx"),
             "unexpected: {err:?}"
         );
-        assert!(err.to_string().contains("encoder.onnx"), "unexpected: {err}");
+        assert!(
+            err.to_string().contains("encoder.onnx"),
+            "unexpected: {err}"
+        );
     }
 
     #[test]
@@ -2564,16 +3306,25 @@ mod tests {
         let store = ModelStore::new(dir.path());
 
         let unknown = store.verify("not-installed").unwrap_err();
-        assert!(matches!(unknown, StoreError::NotFound(_)), "unexpected: {unknown:?}");
+        assert!(
+            matches!(unknown, StoreError::NotFound(_)),
+            "unexpected: {unknown:?}"
+        );
 
         // Folder exists but has no manifest.json.
         write_file(&dir.path().join("no-manifest/encoder.onnx"), b"abc");
         let missing = store.verify("no-manifest").unwrap_err();
-        assert!(matches!(missing, StoreError::NotFound(_)), "unexpected: {missing:?}");
+        assert!(
+            matches!(missing, StoreError::NotFound(_)),
+            "unexpected: {missing:?}"
+        );
 
         // Invalid path id is rejected before touching disk.
         let invalid = store.verify("../evil").unwrap_err();
-        assert!(matches!(invalid, StoreError::InvalidId(_)), "unexpected: {invalid:?}");
+        assert!(
+            matches!(invalid, StoreError::InvalidId(_)),
+            "unexpected: {invalid:?}"
+        );
     }
 
     #[test]

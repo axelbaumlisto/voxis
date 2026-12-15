@@ -140,7 +140,13 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
 
       const invokeCalls: { cmd: string; args: any }[] = [];
       const callbacks = new Map<number, (data: any) => void>();
+      const eventListeners = new Map<string, Map<number, number>>();
       let callbackId = 0;
+      let eventIdCounter = 0;
+
+      (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+        unregisterListener: () => {},
+      };
       let pendingInstall:
         | { id: string; resolve: (value: any) => void }
         | null = null;
@@ -296,12 +302,24 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
               return false;
 
             case "plugin:event|listen": {
-              const eventId = callbackId++;
+              const eventId = eventIdCounter++;
+              const event = String(args?.event ?? "");
+              const handler = Number(args?.handler ?? -1);
+              let handlers = eventListeners.get(event);
+              if (!handlers) {
+                handlers = new Map();
+                eventListeners.set(event, handlers);
+              }
+              handlers.set(eventId, handler);
               return eventId;
             }
 
-            case "plugin:event|unlisten":
+            case "plugin:event|unlisten": {
+              const event = String(args?.event ?? "");
+              const eventId = Number(args?.eventId ?? -1);
+              eventListeners.get(event)?.delete(eventId);
               return null;
+            }
 
             default:
               return undefined;
@@ -321,6 +339,11 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
           invokeCalls.filter((call) => call.cmd === cmd),
         getConfig: () => clone(currentConfig),
         getModels: () => clone(currentModels),
+        emitEvent: (event: string, payload: unknown) => {
+          for (const handlerId of eventListeners.get(event)?.values() ?? []) {
+            callbacks.get(handlerId)?.({ event, payload });
+          }
+        },
       };
     },
     [options]
@@ -631,5 +654,84 @@ test.describe("Local models settings", () => {
       (window as any).__testHelpers.getConfig()
     );
     expect(config.active_provider).toBe("groq");
+  });
+
+  test("Leaving Settings during a download keeps progress in the global indicator and on return", async ({
+    page,
+  }) => {
+    const downloading: MockModel = {
+      ...gigaamNotInstalled,
+      status: {
+        status: "downloading",
+        bytes: 123_500_000,
+        total: 247_000_000,
+      },
+    };
+    await setupLocalModelsMock(page, {
+      config: makeConfig(),
+      models: [downloading, whisperInstalledActive],
+    });
+    await gotoSettings(page);
+
+    // Restored snapshot from local_models_list is shown at 50%.
+    const progressbar = page.getByTestId(
+      "local-model-progress-gigaam-v4-rnnt-int8"
+    );
+    await expect(progressbar).toBeVisible();
+    await expect(progressbar).toHaveAttribute("aria-valuenow", "50");
+
+    // The provider subscribes to progress events once a download is active.
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (window as any).__testHelpers
+            .getInvokeCalls()
+            .filter(
+              (call: any) =>
+                call.cmd === "plugin:event|listen" &&
+                call.args?.event === "local-model-progress"
+            ).length
+        )
+      )
+      .toBeGreaterThan(0);
+
+    // Simulate a backend progress event: 75%.
+    await page.evaluate(() => {
+      (window as any).__testHelpers.emitEvent("local-model-progress", {
+        id: "gigaam-v4-rnnt-int8",
+        bytes: 185_250_000,
+        total: 247_000_000,
+      });
+    });
+    await expect(progressbar).toHaveAttribute("aria-valuenow", "75");
+
+    // Navigate away from Settings (History tab): the global indicator shows
+    // the live download on the other page.
+    await page.locator(".tabs a", { hasText: "History" }).click();
+    await expect(page).toHaveURL(/\/history/);
+    const indicator = page.getByTestId("local-models-indicator");
+    await expect(indicator).toBeVisible();
+    await expect(
+      page.getByTestId("local-models-indicator-gigaam-v4-rnnt-int8")
+    ).toContainText("Downloading GigaAM v4 RNNT int8 75%");
+
+    // Return to Settings: progress is still shown at 75%.
+    await page.locator(".tabs a", { hasText: "Settings" }).click();
+    await expect(page).toHaveURL(/\/settings/);
+    await expect(
+      page.getByTestId("local-model-progress-gigaam-v4-rnnt-int8")
+    ).toHaveAttribute("aria-valuenow", "75");
+
+    // Cancel from the indicator reaches the backend for the model id.
+    await page
+      .getByTestId("local-models-indicator-cancel-gigaam-v4-rnnt-int8")
+      .click();
+    await expect
+      .poll(
+        async () => (await getCalls(page, "local_model_install_cancel")).length
+      )
+      .toBeGreaterThan(0);
+    const cancelCalls = await getCalls(page, "local_model_install_cancel");
+    expect(cancelCalls[0].args.id).toBe("gigaam-v4-rnnt-int8");
   });
 });

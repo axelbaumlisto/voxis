@@ -7,6 +7,7 @@ import HistoryPage from "./pages/HistoryPage";
 import DictionaryPage from "./pages/DictionaryPage";
 import OnboardingPage from "./pages/OnboardingPage";
 import { commands } from "./bindings";
+import { LocalModelsProvider } from "./hooks/useLocalModels";
 
 /** First-run gate: if `commands.isFirstRun()` is true, push the user
  *  to `/onboarding` once on mount. Failures of the command (e.g. in
@@ -45,7 +46,8 @@ function App() {
   useFirstRunGate();
 
   return (
-    <Routes>
+    <LocalModelsProvider>
+      <Routes>
       <Route path="/" element={<Layout />}>
         {/* History is the home page. `/history` is kept as a mandatory
             alias because several e2e specs navigate to it directly. */}
@@ -56,8 +58,9 @@ function App() {
       </Route>
       {/* Onboarding lives outside the Layout shell so the first-run
           flow gets a clean full-page canvas. */}
-      <Route path="/onboarding" element={<OnboardingPage />} />
-    </Routes>
+        <Route path="/onboarding" element={<OnboardingPage />} />
+      </Routes>
+    </LocalModelsProvider>
   );
 }
 

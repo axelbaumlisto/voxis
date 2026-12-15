@@ -1,20 +1,13 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import {
-  AppConfig,
-  LocalModelInfo,
-  LocalModelProgress,
-  cancelLocalModelInstall,
-  importLocalModel,
-  installLocalModel,
-  listLocalModels,
-  removeLocalModel,
-  setActiveLocalModel,
-  verifyLocalModel,
-} from "../../lib/commands";
+import { AppConfig, LocalModelInfo } from "../../lib/commands";
 import { getErrorMessage } from "../../lib/errors";
+import {
+  LocalModelsProvider,
+  useLocalModelsService,
+  useOptionalLocalModelsService,
+} from "../../hooks/useLocalModels";
 import FieldWrapper from "./FieldWrapper";
 
 export interface LocalModelsPanelProps {
@@ -35,7 +28,7 @@ function formatMb(bytes: number): string {
   return (bytes / 1_000_000).toFixed(1);
 }
 
-function progressPercent(progress: LocalModelProgress): number {
+function progressPercent(progress: { bytes: number; total: number }): number {
   if (progress.total <= 0) {
     return 0;
   }
@@ -52,12 +45,13 @@ function withoutKey<T>(record: Record<string, T>, id: string): Record<string, T>
 /**
  * Settings → Provider panel for local (in-process) ASR models (PLAN §4.10).
  *
- * Self-contained: loads the model list directly via commands.*, subscribes to
- * `local-model-progress` events while downloading, and reports config changes
- * (active provider / active model) through `onChange` so the Settings page's
- * save state stays consistent with what the backend persisted.
+ * State/actions come from the app-level `LocalModelsService` (same owner as
+ * the global download indicator), so a download keeps running and its
+ * progress is still shown after navigating away from Settings and back. This
+ * component only owns transient per-card UI state (errors, inline delete
+ * confirmation, verified badge, form input).
  */
-function LocalModelsPanel({
+function LocalModelsPanelWithService({
   config,
   onChange,
   onPersistedConfigChange,
@@ -65,19 +59,16 @@ function LocalModelsPanel({
 }: LocalModelsPanelProps) {
   const { t } = useTranslation();
   const importInputId = useId();
+  const service = useLocalModelsService();
+  const { models, loading, loadError, downloads, anyDownloading } = service;
 
-  const [models, setModels] = useState<LocalModelInfo[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [importError, setImportError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [installing, setInstalling] = useState<Record<string, boolean>>({});
   const [cancelling, setCancelling] = useState<Record<string, boolean>>({});
   const [verifying, setVerifying] = useState<Record<string, boolean>>({});
   const [verified, setVerified] = useState<Set<string>>(() => new Set());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [progress, setProgress] = useState<Record<string, LocalModelProgress>>({});
   const [importSource, setImportSource] = useState("");
   const [importing, setImporting] = useState(false);
 
@@ -89,6 +80,25 @@ function LocalModelsPanel({
     };
   }, []);
 
+  // Lift refreshed models to SettingsPage (registry gating predicates).
+  useEffect(() => {
+    onModelsChange?.(models);
+  }, [models, onModelsChange]);
+
+  // Keep the verified badge set pruned to still-installed models.
+  useEffect(() => {
+    setVerified((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (models.some((m) => m.id === id && m.status.status === "installed")) {
+          next.add(id);
+        }
+      }
+      return next;
+    });
+  }, [models]);
+
   const setCardError = useCallback((id: string, message: string) => {
     setErrors((prev) => ({ ...prev, [id]: message }));
   }, []);
@@ -97,110 +107,14 @@ function LocalModelsPanel({
     setErrors((prev) => withoutKey(prev, id));
   }, []);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await listLocalModels();
-      if (mounted.current) {
-        // Defensive: tests/older backends may return undefined for unknown
-        // commands; render an empty list instead of crashing.
-        const safeList = Array.isArray(list) ? list : [];
-        setModels(safeList);
-        onModelsChange?.(safeList);
-        setLoadError(null);
-
-        // Restore progress for downloads already running (e.g. after remount).
-        setInstalling(() => {
-          const next: Record<string, boolean> = {};
-          for (const model of safeList) {
-            if (model.status.status === "downloading") {
-              next[model.id] = true;
-            }
-          }
-          return next;
-        });
-        setProgress((prev) => {
-          const next: Record<string, LocalModelProgress> = {};
-          for (const model of safeList) {
-            if (model.status.status === "downloading") {
-              const live = prev[model.id];
-              const snapshot = {
-                id: model.id,
-                bytes: model.status.bytes,
-                total: model.status.total,
-              };
-              next[model.id] =
-                live && live.bytes >= snapshot.bytes ? live : snapshot;
-            }
-          }
-          return next;
-        });
-        setVerified((prev) => {
-          const next = new Set<string>();
-          for (const id of prev) {
-            if (
-              safeList.some(
-                (m) => m.id === id && m.status.status === "installed"
-              )
-            ) {
-              next.add(id);
-            }
-          }
-          return next;
-        });
-        setConfirmDeleteId((prev) =>
-          prev && safeList.some((m) => m.id === prev) ? prev : null
-        );
-      }
-    } catch (err) {
-      if (mounted.current) {
-        setLoadError(getErrorMessage(err));
-      }
-    } finally {
-      if (mounted.current) {
-        setLoading(false);
-      }
-    }
-  }, [onModelsChange]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  // Progress events: { id, bytes, total } emitted ~10 Hz during downloads.
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    listen<LocalModelProgress>("local-model-progress", (event) => {
-      const payload = event.payload;
-      if (!payload || !payload.id) return;
-      setProgress((prev) => ({ ...prev, [payload.id]: payload }));
-    })
-      .then((fn) => {
-        if (cancelled) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {
-        // Non-Tauri environment (tests/plain browser) — progress stays static.
-      });
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, []);
-
   const isLocalActive = config.active_provider === "local";
   const activeBackend = config.local_backend ?? "";
   const activeModelInstalled = models.some(
     (m) => m.id === activeBackend && m.status.status === "installed"
   );
 
-  const anyInstalling = models.some(
-    (m) => Boolean(installing[m.id]) || m.status.status === "downloading"
-  );
+  const anyInstalling =
+    anyDownloading || models.some((m) => m.status.status === "downloading");
 
   const installedSize = models.reduce(
     (sum, m) => sum + (m.status.status === "installed" ? m.status.size : 0),
@@ -216,14 +130,9 @@ function LocalModelsPanel({
     clearCardError(id);
     setNotice(null);
     setConfirmDeleteId(null);
-    setInstalling((prev) => ({ ...prev, [id]: true }));
-    setProgress((prev) => ({
-      ...prev,
-      [id]: { id, bytes: 0, total: model.size_bytes },
-    }));
     let installedId: string | null = null;
     try {
-      const outcome = await installLocalModel(id);
+      const outcome = await service.install(id);
       if (outcome?.outcome === "cancelled") {
         if (mounted.current) {
           setNotice(t("settings.localModels.downloadCancelled"));
@@ -231,12 +140,8 @@ function LocalModelsPanel({
       } else if (outcome?.outcome === "installed") {
         installedId = outcome.model?.id ?? id;
       }
-      if (mounted.current) {
-        await refresh();
-        const verifiedId = installedId;
-        if (verifiedId) {
-          setVerified((prev) => new Set(prev).add(verifiedId));
-        }
+      if (mounted.current && installedId) {
+        setVerified((prev) => new Set(prev).add(installedId!));
       }
     } catch (err) {
       if (mounted.current) {
@@ -244,8 +149,6 @@ function LocalModelsPanel({
       }
     } finally {
       if (mounted.current) {
-        setInstalling((prev) => withoutKey(prev, id));
-        setProgress((prev) => withoutKey(prev, id));
         setCancelling((prev) => withoutKey(prev, id));
       }
     }
@@ -256,7 +159,7 @@ function LocalModelsPanel({
     setNotice(null);
     setCancelling((prev) => ({ ...prev, [id]: true }));
     try {
-      await cancelLocalModelInstall(id);
+      await service.cancel(id);
     } catch (err) {
       if (mounted.current) {
         setCancelling((prev) => withoutKey(prev, id));
@@ -270,14 +173,13 @@ function LocalModelsPanel({
     setNotice(null);
     setConfirmDeleteId(null);
     try {
-      await setActiveLocalModel(id);
+      await service.setActive(id);
       onChange("active_provider", "local");
       onChange("local_backend", id);
       onPersistedConfigChange?.({
         active_provider: "local",
         local_backend: id,
       });
-      await refresh();
     } catch (err) {
       if (mounted.current) {
         setCardError(id, getErrorMessage(err));
@@ -290,7 +192,7 @@ function LocalModelsPanel({
     setNotice(null);
     setVerifying((prev) => ({ ...prev, [id]: true }));
     try {
-      await verifyLocalModel(id);
+      await service.verify(id);
       if (mounted.current) {
         setVerified((prev) => new Set(prev).add(id));
       }
@@ -315,7 +217,7 @@ function LocalModelsPanel({
     clearCardError(model.id);
     setNotice(null);
     try {
-      await removeLocalModel(model.id);
+      await service.remove(model.id);
       const wasActive =
         model.is_active ||
         (config.active_provider === "local" && config.local_backend === model.id);
@@ -330,7 +232,6 @@ function LocalModelsPanel({
           return next;
         });
       }
-      await refresh();
     } catch (err) {
       if (mounted.current) {
         setCardError(model.id, getErrorMessage(err));
@@ -361,11 +262,10 @@ function LocalModelsPanel({
     setImportError(null);
     setImporting(true);
     try {
-      await importLocalModel(importSource.trim());
+      await service.importModel(importSource.trim());
       if (mounted.current) {
         setImportSource("");
       }
-      await refresh();
     } catch (err) {
       if (mounted.current) {
         setImportError(getErrorMessage(err));
@@ -475,13 +375,13 @@ function LocalModelsPanel({
               const status = model.status;
               const isDownloading = status.status === "downloading";
               const isInstalling =
-                Boolean(installing[model.id]) || isDownloading;
+                Boolean(downloads[model.id]) || isDownloading;
               const isCancelling = Boolean(cancelling[model.id]);
               const isVerifying = Boolean(verifying[model.id]);
               const isVerified = verified.has(model.id);
               const isConfirmingDelete = confirmDeleteId === model.id;
               const currentProgress =
-                progress[model.id] ??
+                downloads[model.id] ??
                 (isDownloading
                   ? {
                       id: model.id,
@@ -817,6 +717,24 @@ function LocalModelsPanel({
       </div>
     </div>
   );
+}
+
+/**
+ * Panel entry point: uses the app-level provider when present, otherwise
+ * wraps itself in a standalone provider (SettingsPage rendered in isolation
+ * in tests/storybook). In the real app App mounts the shared provider above
+ * the router, so downloads survive navigation and power the global indicator.
+ */
+function LocalModelsPanel(props: LocalModelsPanelProps) {
+  const service = useOptionalLocalModelsService();
+  if (!service) {
+    return (
+      <LocalModelsProvider>
+        <LocalModelsPanelWithService {...props} />
+      </LocalModelsProvider>
+    );
+  }
+  return <LocalModelsPanelWithService {...props} />;
 }
 
 export default LocalModelsPanel;

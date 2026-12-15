@@ -15,19 +15,19 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Emitter, State};
+use voxis_core::transcription::local::{DownloadKind, DownloadsRegistry};
 
 use crate::config::AppConfig;
 use crate::storage::{AppPaths, ConfigSqliteStorage};
 use crate::transcription::{
-    LocalModelHost, LocalModelInfo as CoreLocalModelInfo, ModelStatus, ModelStore, ModelUnloader,
-    StoreError,
+    LocalModelHost, LocalModelInfo as CoreLocalModelInfo, LocalModelManifest, ModelStatus,
+    ModelStore, ModelUnloader, StoreError,
 };
 
 /// Event emitted while a catalog model is being downloaded.
@@ -92,106 +92,15 @@ pub struct LocalModelProgress {
 // Per-id download state (managed state)
 // =============================================================================
 
-/// Live state of one in-flight install: cancel flag plus latest progress.
-#[derive(Debug)]
-pub struct LocalModelDownload {
-    flag: Arc<AtomicBool>,
-    bytes: AtomicU64,
-    total: AtomicU64,
-}
+/// The download registry now lives in `voxis-core` (SRP/DRY: shared by catalog
+/// installs and URL imports, unit-testable without Tauri). The Tauri managed
+/// state keeps the original type name as a thin alias.
+pub type LocalModelDownloads = DownloadsRegistry;
 
-impl LocalModelDownload {
-    /// Cancel flag passed to [`ModelStore::install`].
-    pub fn flag(&self) -> &AtomicBool {
-        self.flag.as_ref()
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::SeqCst)
-    }
-
-    pub fn bytes(&self) -> u64 {
-        self.bytes.load(Ordering::SeqCst)
-    }
-
-    pub fn total(&self) -> u64 {
-        self.total.load(Ordering::SeqCst)
-    }
-
-    fn update_progress(&self, bytes: u64, total: u64) {
-        self.bytes.store(bytes, Ordering::SeqCst);
-        self.total.store(total, Ordering::SeqCst);
-    }
-}
-
-/// Tracks in-flight installs so `local_model_install_cancel` can flip their
-/// cancel flag and `local_models_list` can report `Downloading` progress.
-/// Registered once via `Builder::manage` in `lib.rs`.
-#[derive(Default)]
-pub struct LocalModelDownloads {
-    entries: Mutex<HashMap<String, Arc<LocalModelDownload>>>,
-}
-
-impl LocalModelDownloads {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<LocalModelDownload>>> {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Register a fresh download entry for `id`; rejects concurrent installs
-    /// of the same model.
-    pub fn try_begin(&self, id: &str) -> Result<Arc<LocalModelDownload>, String> {
-        let mut entries = self.lock();
-        if entries.contains_key(id) {
-            return Err(format!("model '{id}' is already being downloaded"));
-        }
-        let entry = Arc::new(LocalModelDownload {
-            flag: Arc::new(AtomicBool::new(false)),
-            bytes: AtomicU64::new(0),
-            total: AtomicU64::new(0),
-        });
-        entries.insert(id.to_string(), entry.clone());
-        Ok(entry)
-    }
-
-    /// Request cancellation of an active install; a no-op when `id` is not
-    /// installing.
-    pub fn cancel(&self, id: &str) -> bool {
-        let entries = self.lock();
-        match entries.get(id) {
-            Some(entry) => {
-                entry.flag.store(true, Ordering::SeqCst);
-                true
-            }
-            None => false,
-        }
-    }
-
-    fn finish(&self, id: &str, entry: &Arc<LocalModelDownload>) {
-        let mut entries = self.lock();
-        let is_ours = entries
-            .get(id)
-            .map(|existing| Arc::ptr_eq(existing, entry))
-            .unwrap_or(false);
-        if is_ours {
-            entries.remove(id);
-        }
-    }
-
-    /// Snapshot of all in-flight downloads (sorted by id for stable output).
-    pub fn list_in_progress(&self) -> Vec<LocalModelProgress> {
-        let entries = self.lock();
-        let mut out: Vec<LocalModelProgress> = entries
-            .iter()
-            .map(|(id, entry)| LocalModelProgress {
-                id: id.clone(),
-                bytes: entry.bytes(),
-                total: entry.total(),
-            })
-            .collect();
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        out
-    }
-}
+/// Placeholder registry key used while a URL import fetches its manifest (the
+/// model id is only known after parsing it). Re-keyed to the real id before
+/// any file download starts so progress attaches to the model card.
+pub const URL_IMPORT_SLOT_ID: &str = "url-import";
 
 // =============================================================================
 // Helpers
@@ -209,9 +118,9 @@ fn load_config(paths: &AppPaths) -> AppConfig {
 
 fn store_error(err: StoreError) -> String {
     match err {
-        StoreError::Busy(id) => format!(
-            "model '{id}' is in use; try again after the current recording finishes"
-        ),
+        StoreError::Busy(id) => {
+            format!("model '{id}' is in use; try again after the current recording finishes")
+        }
         StoreError::Cancelled(_) => "Download cancelled".to_string(),
         other => other.to_string(),
     }
@@ -256,7 +165,7 @@ pub(crate) fn list_models(
     let store = ModelStore::new(models_dir(paths));
     let models = store.list().map_err(store_error)?;
     let in_progress: HashMap<String, (u64, u64)> = downloads
-        .list_in_progress()
+        .snapshot()
         .into_iter()
         .map(|p| (p.id, (p.bytes, p.total)))
         .collect();
@@ -331,6 +240,40 @@ fn progress_emitter(app: AppHandle, id: String) -> impl Fn(u64, u64) + Send + Sy
     }
 }
 
+/// Throttled progress emitter whose id may change mid-flight (URL import
+/// starts under a placeholder id and re-keys once the manifest is parsed).
+fn dynamic_progress_emitter(app: AppHandle) -> impl Fn(&str, u64, u64) + Send + Sync {
+    let last: Mutex<Option<(String, u64, Instant)>> = Mutex::new(None);
+    move |id: &str, bytes: u64, total: u64| {
+        let mut guard = last.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let step = (total / 100).max(1);
+        let should_emit = match &*guard {
+            None => true,
+            Some((last_id, last_bytes, last_at)) => {
+                last_id != id
+                    || bytes == 0
+                    || bytes >= total
+                    || bytes.saturating_sub(*last_bytes) >= step
+                    || now.duration_since(*last_at) >= Duration::from_millis(500)
+            }
+        };
+        if !should_emit {
+            return;
+        }
+        *guard = Some((id.to_string(), bytes, now));
+        drop(guard);
+        let _ = app.emit(
+            LOCAL_MODEL_PROGRESS_EVENT,
+            LocalModelProgress {
+                id: id.to_string(),
+                bytes,
+                total,
+            },
+        );
+    }
+}
+
 /// Core install routine, decoupled from Tauri state so it can be unit-tested.
 ///
 /// Tracks progress in `downloads` *before* invoking the event/progress
@@ -345,7 +288,9 @@ pub(crate) async fn run_install(
     downloads: &LocalModelDownloads,
     progress: impl Fn(u64, u64) + Send + Sync,
 ) -> Result<LocalModelInstallOutcome, String> {
-    let entry = downloads.try_begin(id)?;
+    let entry = downloads
+        .try_begin(id, DownloadKind::Install, 0)
+        .map_err(|e| e.to_string())?;
     let store = ModelStore::with_unloader(models_dir.to_path_buf(), unloader);
     let tracked = |bytes: u64, total: u64| {
         entry.update_progress(bytes, total);
@@ -372,13 +317,62 @@ pub(crate) async fn run_install(
     }
 }
 
+/// Core URL-import routine, decoupled from Tauri state so it can be unit-tested.
+///
+/// Uses the shared [`DownloadsRegistry`]: starts under the
+/// [`URL_IMPORT_SLOT_ID`] placeholder (rejects concurrent URL imports), then
+/// re-keys to the manifest's model id as soon as it is known (rejecting a
+/// concurrent install/import of that id — F2) so progress events and
+/// `local_models_list` attach to the model row. `progress(id, bytes, total)`
+/// receives the current id.
+pub(crate) async fn run_import_url(
+    url: &str,
+    models_dir: &Path,
+    unloader: Arc<dyn ModelUnloader>,
+    downloads: &LocalModelDownloads,
+    progress: impl Fn(&str, u64, u64) + Send + Sync,
+) -> Result<LocalModelManifest, String> {
+    run_import_url_impl(url, true, models_dir, unloader, downloads, progress).await
+}
+
+async fn run_import_url_impl(
+    url: &str,
+    enforce_https: bool,
+    models_dir: &Path,
+    unloader: Arc<dyn ModelUnloader>,
+    downloads: &LocalModelDownloads,
+    progress: impl Fn(&str, u64, u64) + Send + Sync,
+) -> Result<LocalModelManifest, String> {
+    let entry = downloads
+        .try_begin(URL_IMPORT_SLOT_ID, DownloadKind::UrlImport, 0)
+        .map_err(|e| e.to_string())?;
+    let current_id = Mutex::new(URL_IMPORT_SLOT_ID.to_string());
+    let tracked = |bytes: u64, total: u64| {
+        entry.update_progress(bytes, total);
+        let id = current_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        progress(&id, bytes, total);
+    };
+    let on_manifest = |manifest: &LocalModelManifest| -> Result<(), StoreError> {
+        downloads
+            .rekey(URL_IMPORT_SLOT_ID, &manifest.id)
+            .map_err(|e| StoreError::AlreadyDownloading(e.id))?;
+        *current_id.lock().unwrap_or_else(|e| e.into_inner()) = manifest.id.clone();
+        Ok(())
+    };
+    let store = ModelStore::with_unloader(models_dir.to_path_buf(), unloader);
+    let result = store
+        .import_url_with_https(url, enforce_https, &tracked, entry.flag(), &on_manifest)
+        .await;
+    let final_id = current_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    downloads.finish(&final_id, &entry);
+    result.map_err(store_error)
+}
+
 /// Verify an installed model off the async runtime: validates the id,
 /// manifest, and every file's size + sha256 on disk.
 pub(crate) async fn run_verify(models_dir: PathBuf, id: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        ModelStore::new(models_dir)
-            .verify(&id)
-            .map_err(store_error)
+        ModelStore::new(models_dir).verify(&id).map_err(store_error)
     })
     .await
     .map_err(|e| format!("verify task failed: {e}"))?
@@ -433,10 +427,7 @@ pub fn local_model_install_cancel(
 /// Verify an installed model's manifest and files (size + sha256) on disk.
 #[tauri::command]
 #[specta::specta]
-pub async fn local_model_verify(
-    id: String,
-    paths: State<'_, AppPaths>,
-) -> Result<(), String> {
+pub async fn local_model_verify(id: String, paths: State<'_, AppPaths>) -> Result<(), String> {
     run_verify(models_dir(paths.inner()), id).await
 }
 
@@ -445,15 +436,26 @@ pub async fn local_model_verify(
 #[specta::specta]
 pub async fn local_model_import(
     source: String,
+    app: AppHandle,
     paths: State<'_, AppPaths>,
     host: State<'_, Arc<LocalModelHost>>,
+    downloads: State<'_, LocalModelDownloads>,
 ) -> Result<LocalModelInfo, String> {
     let dir = models_dir(paths.inner());
     let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
     let manifest = match classify_import_source(&source)? {
         ImportSource::Url(url) => {
-            let store = ModelStore::with_unloader(dir.clone(), unloader);
-            store.import_url(&url).await.map_err(store_error)?
+            let emit = dynamic_progress_emitter(app);
+            run_import_url(
+                &url,
+                &dir,
+                unloader,
+                downloads.inner(),
+                |id, bytes, total| {
+                    emit(id, bytes, total);
+                },
+            )
+            .await?
         }
         ImportSource::Folder(path) => {
             let dir_for_task = dir.clone();
@@ -542,10 +544,7 @@ pub(crate) fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), String> {
 /// Make an installed model the active local backend.
 #[tauri::command]
 #[specta::specta]
-pub fn local_model_set_active(
-    id: String,
-    paths: State<'_, AppPaths>,
-) -> Result<(), String> {
+pub fn local_model_set_active(id: String, paths: State<'_, AppPaths>) -> Result<(), String> {
     run_set_active(paths.inner(), &id)
 }
 
@@ -607,7 +606,12 @@ mod tests {
             .import_folder(&src)
             .unwrap();
 
-        let models = list_models(&paths, &AppConfig::default(), &LocalModelDownloads::default()).unwrap();
+        let models = list_models(
+            &paths,
+            &AppConfig::default(),
+            &LocalModelDownloads::default(),
+        )
+        .unwrap();
         let imported = models
             .iter()
             .find(|m| m.id == "my-whisper")
@@ -638,20 +642,25 @@ mod tests {
     #[test]
     fn download_state_marks_active_flag_tracks_progress_and_releases_after_finish() {
         let downloads = LocalModelDownloads::default();
-        let entry = downloads.try_begin("demo").unwrap();
+        let entry = downloads
+            .try_begin("demo", DownloadKind::Install, 0)
+            .unwrap();
         assert!(!entry.is_cancelled());
         assert_eq!(entry.bytes(), 0);
         assert_eq!(entry.total(), 0);
         // A second concurrent install of the same id is rejected.
-        assert!(downloads.try_begin("demo").is_err());
+        assert!(downloads
+            .try_begin("demo", DownloadKind::Install, 0)
+            .is_err());
 
         entry.update_progress(42, 100);
         assert_eq!(
-            downloads.list_in_progress(),
-            vec![LocalModelProgress {
+            downloads.snapshot(),
+            vec![voxis_core::transcription::local::DownloadInfo {
                 id: "demo".to_string(),
                 bytes: 42,
                 total: 100,
+                kind: DownloadKind::Install,
             }]
         );
 
@@ -659,9 +668,11 @@ mod tests {
         assert!(entry.is_cancelled());
 
         downloads.finish("demo", &entry);
-        assert!(downloads.list_in_progress().is_empty());
+        assert!(downloads.snapshot().is_empty());
         // After finishing the id can be installed again, starting uncancelled.
-        let fresh = downloads.try_begin("demo").unwrap();
+        let fresh = downloads
+            .try_begin("demo", DownloadKind::Install, 0)
+            .unwrap();
         assert!(!fresh.is_cancelled());
         downloads.finish("demo", &fresh);
     }
@@ -697,8 +708,10 @@ mod tests {
         assert!(!models_dir.join("gigaam-v4-rnnt-int8").exists());
         assert!(!models_dir.join("gigaam-v4-rnnt-int8.tmp").exists());
         // The download slot is released after cancellation.
-        assert!(downloads.list_in_progress().is_empty());
-        let fresh = downloads.try_begin("gigaam-v4-rnnt-int8").unwrap();
+        assert!(downloads.snapshot().is_empty());
+        let fresh = downloads
+            .try_begin("gigaam-v4-rnnt-int8", DownloadKind::Install, 0)
+            .unwrap();
         downloads.finish("gigaam-v4-rnnt-int8", &fresh);
     }
 
@@ -881,11 +894,232 @@ mod tests {
         std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
 
         let err = run_set_active(&paths, "load-error-model").unwrap_err();
+        assert!(err.contains("failed to load config"), "unexpected: {err}");
+        assert!(models_dir(&paths).join("load-error-model").exists());
+    }
+
+    fn url_import_manifest_json(id: &str, body: &[u8], file_url: &str) -> String {
+        use sha2::{Digest, Sha256};
+        use std::collections::BTreeMap;
+        use voxis_core::transcription::local::{ModelCapabilities, ModelFile, RuntimeConfig};
+        let mut hasher = Sha256::new();
+        hasher.update(body);
+        let sha = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let manifest = LocalModelManifest {
+            schema: 1,
+            id: id.to_string(),
+            name: format!("Import {id}"),
+            version: "1".to_string(),
+            license: "MIT".to_string(),
+            engine: "sherpa-onnx".to_string(),
+            architecture: "nemo_transducer".to_string(),
+            languages: vec!["en".to_string()],
+            capabilities: ModelCapabilities { translate: false },
+            files: vec![ModelFile {
+                path: "encoder.onnx".to_string(),
+                size: body.len() as u64,
+                sha256: sha,
+                url: Some(file_url.to_string()),
+            }],
+            config: BTreeMap::from([("encoder".to_string(), "encoder.onnx".to_string())]),
+            runtime: RuntimeConfig::default(),
+        };
+        serde_json::to_string(&manifest).unwrap()
+    }
+
+    fn empty_url_import_manifest_json(id: &str) -> String {
+        use std::collections::BTreeMap;
+        use voxis_core::transcription::local::{ModelCapabilities, RuntimeConfig};
+        let manifest = LocalModelManifest {
+            schema: 1,
+            id: id.to_string(),
+            name: format!("Import {id}"),
+            version: "1".to_string(),
+            license: "MIT".to_string(),
+            engine: "sherpa-onnx".to_string(),
+            architecture: "nemo_transducer".to_string(),
+            languages: vec!["en".to_string()],
+            capabilities: ModelCapabilities { translate: false },
+            files: Vec::new(),
+            config: BTreeMap::new(),
+            runtime: RuntimeConfig::default(),
+        };
+        serde_json::to_string(&manifest).unwrap()
+    }
+
+    #[tokio::test]
+    async fn run_import_url_reports_progress_under_manifest_id_and_releases_slot() {
+        let mut server = mockito::Server::new_async().await;
+        let manifest_json = empty_url_import_manifest_json("import-by-url");
+        let _manifest_mock = server
+            .mock("GET", "/manifest.json")
+            .with_status(200)
+            .with_body(manifest_json)
+            .create_async()
+            .await;
+        let url = format!("{}/manifest.json", server.url());
+
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let downloads = LocalModelDownloads::default();
+        let seen = Mutex::new(Vec::new());
+        let manifest = run_import_url_impl(
+            &url,
+            false,
+            &models_dir,
+            Arc::new(NoopUnloader),
+            &downloads,
+            |id, bytes, total| {
+                seen.lock().unwrap().push((id.to_string(), bytes, total));
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(manifest.id, "import-by-url");
+        assert!(models_dir
+            .join("import-by-url")
+            .join("manifest.json")
+            .is_file());
+        let events = seen.into_inner().unwrap();
         assert!(
-            err.contains("failed to load config"),
+            events.iter().any(|(id, _, _)| id == "import-by-url"),
+            "expected progress under the manifest id, got {events:?}"
+        );
+        assert!(!events.iter().any(|(id, _, _)| id == "url-import"));
+        assert!(downloads.snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_import_url_cancel_by_manifest_id_returns_cancelled_and_releases_slot() {
+        let body = b"cancel-url-import".to_vec();
+        let mut server = mockito::Server::new_async().await;
+        // The manifest is valid (https file URL) but cancellation fires on
+        // the initial progress tick, before any file request is issued.
+        let manifest_json =
+            url_import_manifest_json("cancel-by-url", &body, "https://example.com/encoder.onnx");
+        let _manifest_mock = server
+            .mock("GET", "/manifest.json")
+            .with_status(200)
+            .with_body(manifest_json)
+            .create_async()
+            .await;
+        let url = format!("{}/manifest.json", server.url());
+
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let downloads = LocalModelDownloads::default();
+        let cancel = |id: &str, bytes: u64, total: u64| {
+            if id == "cancel-by-url" && bytes == 0 && total > 0 {
+                assert!(downloads.cancel(id), "slot must be re-keyed to the id");
+            }
+        };
+        let err = run_import_url_impl(
+            &url,
+            false,
+            &models_dir,
+            Arc::new(NoopUnloader),
+            &downloads,
+            cancel,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("cancelled"), "unexpected: {err}");
+        assert!(!models_dir.join("cancel-by-url").exists());
+        assert!(!models_dir.join("cancel-by-url.tmp").exists());
+        assert!(downloads.snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_import_url_rejects_duplicate_id_and_concurrent_url_import() {
+        let body = b"dup-url-import".to_vec();
+        let mut server = mockito::Server::new_async().await;
+        let manifest_json =
+            url_import_manifest_json("dup-url-model", &body, "https://example.com/encoder.onnx");
+        let _manifest_mock = server
+            .mock("GET", "/manifest.json")
+            .with_status(200)
+            .with_body(manifest_json)
+            .create_async()
+            .await;
+        let url = format!("{}/manifest.json", server.url());
+
+        // (a) A model id already downloading (e.g. catalog install) blocks the
+        // URL import once the manifest id is known (F2), leaving the existing
+        // slot untouched and releasing the placeholder.
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let downloads = LocalModelDownloads::default();
+        let existing = downloads
+            .try_begin("dup-url-model", DownloadKind::Install, 1)
+            .unwrap();
+        let err = run_import_url_impl(
+            &url,
+            false,
+            &models_dir,
+            Arc::new(NoopUnloader),
+            &downloads,
+            |_, _, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("already being downloaded"),
             "unexpected: {err}"
         );
-        assert!(models_dir(&paths).join("load-error-model").exists());
+        assert!(!models_dir.join("dup-url-model").exists());
+        assert!(downloads.is_active("dup-url-model"));
+        assert!(!downloads.is_active(URL_IMPORT_SLOT_ID));
+        downloads.finish("dup-url-model", &existing);
+
+        // (b) A second URL import is rejected while the placeholder is held.
+        let placeholder = downloads
+            .try_begin(URL_IMPORT_SLOT_ID, DownloadKind::UrlImport, 0)
+            .unwrap();
+        let err = run_import_url_impl(
+            &url,
+            false,
+            &models_dir,
+            Arc::new(NoopUnloader),
+            &downloads,
+            |_, _, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("already being downloaded"),
+            "unexpected: {err}"
+        );
+        downloads.finish(URL_IMPORT_SLOT_ID, &placeholder);
+        assert!(downloads.snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_install_rejects_duplicate_in_flight_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let models_dir = dir.path().join("models");
+        let downloads = LocalModelDownloads::default();
+        let existing = downloads
+            .try_begin("gigaam-v4-rnnt-int8", DownloadKind::Install, 0)
+            .unwrap();
+        let err = run_install(
+            &models_dir,
+            Arc::new(NoopUnloader),
+            "gigaam-v4-rnnt-int8",
+            &AppConfig::default(),
+            &downloads,
+            |_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("already being downloaded"),
+            "unexpected: {err}"
+        );
+        downloads.finish("gigaam-v4-rnnt-int8", &existing);
     }
 
     #[test]
@@ -895,10 +1129,7 @@ mod tests {
         std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
 
         let err = run_remove(&paths, "load-error-remove", Arc::new(NoopUnloader)).unwrap_err();
-        assert!(
-            err.contains("failed to load config"),
-            "unexpected: {err}"
-        );
+        assert!(err.contains("failed to load config"), "unexpected: {err}");
         assert!(models_dir(&paths).join("load-error-remove").exists());
     }
 }
