@@ -660,6 +660,70 @@ mod tests {
         assert_eq!(config.max_recording_ms, 600_000);
     }
 
+    /// PLAN §4.7 / §5 row 8: the local ASR default is the bundled catalog's
+    /// GigaAM-v4 entry id, while cloud selection stays on Groq until the
+    /// user opts into local.
+    #[test]
+    fn default_local_backend_is_gigaam_catalog_id() {
+        let config = AppConfig::default();
+        assert_eq!(config.local_backend, "gigaam-v4-rnnt-int8");
+        assert_eq!(config.local_backend, DEFAULT_LOCAL_BACKEND);
+        assert_eq!(config.active_provider, "groq");
+        assert_eq!(config.cloud_provider, "groq");
+    }
+
+    /// Same defaults must hold through serde's `#[serde(default)]` path
+    /// (old/minimal JSON with no provider keys at all).
+    #[test]
+    fn empty_json_defaults_local_backend_to_gigaam_and_keeps_cloud_defaults() {
+        let config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.local_backend, "gigaam-v4-rnnt-int8");
+        assert_eq!(config.active_provider, "groq");
+        assert_eq!(config.cloud_provider, "groq");
+    }
+
+    /// A config written before local models existed carries old backend
+    /// identifiers (`faster-whisper`, `mlx`). Deserialization must preserve
+    /// whatever was stored — no silent rewrite — so provider resolution can
+    /// report the exact missing model id.
+    #[test]
+    fn legacy_local_config_json_loads_without_losing_backend_id() {
+        for legacy in ["faster-whisper", "mlx"] {
+            let json = format!(r#"{{"active_provider":"local","local_backend":"{legacy}"}}"#);
+            let config: AppConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(config.active_provider, "local");
+            assert_eq!(config.local_backend, legacy);
+            assert_eq!(config.cloud_provider, "groq");
+        }
+    }
+
+    /// With `local-asr` enabled and no local engine host (`None` in
+    /// tests/CLI), a legacy local config must fail as `ModelNotInstalled`
+    /// naming `config.local_backend` — the path the UI uses to prompt for
+    /// install instead of falling back to cloud or panicking.
+    #[cfg(feature = "local-asr")]
+    #[test]
+    fn legacy_local_backend_without_host_resolves_to_model_not_installed() {
+        use crate::transcription::{resolve_provider, TranscriptionError};
+
+        for legacy in ["faster-whisper", "mlx"] {
+            let config = AppConfig {
+                active_provider: "local".to_string(),
+                local_backend: legacy.to_string(),
+                ..AppConfig::default()
+            };
+            let err = resolve_provider(&config, None)
+                .err()
+                .expect("legacy local backend without a host must error");
+            match err {
+                TranscriptionError::ModelNotInstalled(id) => {
+                    assert_eq!(id, legacy, "error must name config.local_backend")
+                }
+                other => panic!("expected ModelNotInstalled({legacy}), got {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn test_recording_guard_defaults_from_empty_json() {
         // Layer 5 test 24: defaults must also hold via serde `#[serde(default)]`

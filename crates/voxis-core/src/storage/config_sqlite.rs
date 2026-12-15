@@ -590,6 +590,46 @@ mod tests {
     /// (`Settings -> Provider`'s custom endpoint field, `docs/
     /// SELF_HOSTED_TRANSCRIPTION.md`), not something introduced by the
     /// plugin work.
+    /// PLAN §4.7 / TASKS Task 8: a pre-existing config written with the
+    /// legacy local backend id (`active_provider = "local"`,
+    /// `local_backend = "faster-whisper"`) must load through SQLite
+    /// untouched (no schema/behavior change rewrites it), and provider
+    /// resolution with no local host reports `ModelNotInstalled` naming
+    /// that exact stored id.
+    #[test]
+    fn legacy_local_config_round_trips_through_sqlite() {
+        let file = NamedTempFile::new().unwrap();
+        let storage = ConfigSqliteStorage::new(file.path().to_path_buf());
+
+        let legacy = AppConfig {
+            active_provider: "local".to_string(),
+            cloud_provider: "groq".to_string(),
+            local_backend: "faster-whisper".to_string(),
+            ..AppConfig::default()
+        };
+        storage.save(&legacy).unwrap();
+        let loaded = storage.load().unwrap();
+
+        assert_eq!(loaded.active_provider, "local");
+        assert_eq!(loaded.local_backend, "faster-whisper");
+        assert_eq!(loaded.cloud_provider, "groq");
+
+        #[cfg(feature = "local-asr")]
+        {
+            use crate::transcription::{resolve_provider, TranscriptionError};
+
+            let err = resolve_provider(&loaded, None)
+                .err()
+                .expect("legacy local backend without a host must error");
+            match err {
+                TranscriptionError::ModelNotInstalled(id) => {
+                    assert_eq!(id, "faster-whisper", "error must name config.local_backend");
+                }
+                other => panic!("expected ModelNotInstalled, got {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn api_url_override_round_trips_some() {
         let file = NamedTempFile::new().unwrap();
