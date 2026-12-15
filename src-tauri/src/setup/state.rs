@@ -223,6 +223,18 @@ pub(super) fn create_app_state(
 
     app.manage(HotkeyState { hotkey_listener });
 
+    // Long-lived local ASR host (PLAN §4.6): owns loaded local model engines
+    // under `<config_dir>/models`. Registered unconditionally so local commands
+    // and the transcription pipeline can resolve it from managed state.
+    let models_dir = app
+        .state::<storage::AppPaths>()
+        .config_dir()
+        .join("models");
+    app.manage(Arc::new(crate::transcription::LocalModelHost::new(
+        models_dir,
+        crate::transcription::EngineRegistry::builtin(),
+    )));
+
     tracing::debug!("Setup: domain states registered");
     orchestrator
 }

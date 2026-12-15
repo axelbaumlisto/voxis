@@ -8,6 +8,8 @@ use crate::orchestrator::transcription::run_transcription;
 use crate::storage::{
     AppPaths, ConfigSqliteStorage, FailedAudioStorage, FailedTranscription, HistorySqliteStorage,
 };
+use crate::transcription::LocalModelHost;
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 /// Get all failed transcriptions.
@@ -31,7 +33,14 @@ pub fn dismiss_failed_transcription(id: String, paths: State<'_, AppPaths>) -> R
 /// Core retry logic — testable without Tauri state injection.
 ///
 /// Uses `config.api_url_override` when set (e.g. for testing with mockito).
-pub async fn retry_inner(paths: &AppPaths, id: &str, config: &AppConfig) -> Result<String, String> {
+/// `local` is the managed [`LocalModelHost`] for `active_provider == "local"`
+/// (or `None` in tests/CLI without a local engine).
+pub async fn retry_inner(
+    paths: &AppPaths,
+    id: &str,
+    config: &AppConfig,
+    local: Option<&Arc<LocalModelHost>>,
+) -> Result<String, String> {
     let storage = FailedAudioStorage::new(paths.config_dir())?;
 
     // Get metadata and verify it exists
@@ -45,7 +54,7 @@ pub async fn retry_inner(paths: &AppPaths, id: &str, config: &AppConfig) -> Resu
     let audio = storage.get_audio(id)?;
 
     // Retry transcription
-    let result = run_transcription(config, audio).await?;
+    let result = run_transcription(config, audio, local).await?;
 
     // Success - add to history
     let history = HistorySqliteStorage::new(paths.history_file());
@@ -69,11 +78,12 @@ pub async fn retry_transcription(
     id: String,
     app: AppHandle,
     paths: State<'_, AppPaths>,
+    local: State<'_, Arc<LocalModelHost>>,
 ) -> Result<String, String> {
     let config_storage = ConfigSqliteStorage::new(paths.config_db());
     let config: AppConfig = config_storage.load().unwrap_or_default();
 
-    let text = retry_inner(&paths, &id, &config).await?;
+    let text = retry_inner(&paths, &id, &config, Some(local.inner())).await?;
 
     // Emit events to update UI
     let _ = app.emit("failed-transcriptions-updated", ());
@@ -192,7 +202,7 @@ mod tests {
             ..AppConfig::default()
         };
 
-        let result = retry_inner(&paths, &id, &config).await;
+        let result = retry_inner(&paths, &id, &config, None).await;
 
         // Assert: result is Ok with expected text
         assert!(result.is_ok(), "retry_inner failed: {:?}", result.err());
@@ -244,7 +254,7 @@ mod tests {
             ..AppConfig::default()
         };
 
-        let result = retry_inner(&paths, &id, &config).await;
+        let result = retry_inner(&paths, &id, &config, None).await;
 
         // Assert: result is Err
         assert!(result.is_err());
@@ -281,8 +291,143 @@ mod tests {
             ..AppConfig::default()
         };
 
-        let result = retry_inner(&paths, "nonexistent-id", &config).await;
+        let result = retry_inner(&paths, "nonexistent-id", &config, None).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("not found"));
+    }
+
+    // ======================================================================
+    // Local retry path (PLAN §4.6 / §5 row 7)
+    // ======================================================================
+
+    const LOCAL_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn local_manifest(id: &str) -> String {
+        serde_json::json!({
+            "schema": 1,
+            "id": id,
+            "name": "Test Local Model",
+            "version": "1",
+            "license": "MIT",
+            "engine": "sherpa-onnx",
+            "architecture": "whisper",
+            "languages": ["ru", "en"],
+            "capabilities": { "translate": false },
+            "files": [{
+                "path": "model.onnx",
+                "size": 1,
+                "sha256": LOCAL_SHA,
+                "url": "https://example.com/model.onnx"
+            }],
+            "config": { "encoder": "model.onnx" }
+        })
+        .to_string()
+    }
+
+    struct FixedEngine {
+        text: String,
+    }
+
+    impl crate::transcription::LocalAsrEngine for FixedEngine {
+        fn transcribe(
+            &self,
+            _pcm16k: &[f32],
+            _opts: &crate::transcription::TranscribeOptions,
+        ) -> Result<crate::transcription::TranscriptionResult, crate::transcription::EngineError>
+        {
+            Ok(crate::transcription::TranscriptionResult {
+                text: self.text.clone(),
+                language: None,
+                duration: None,
+            })
+        }
+
+        fn capabilities(&self) -> crate::transcription::Capabilities {
+            crate::transcription::Capabilities::default()
+        }
+    }
+
+    fn local_test_host(
+        models_dir: &std::path::Path,
+        id: &str,
+        install_manifest: bool,
+    ) -> std::sync::Arc<crate::transcription::LocalModelHost> {
+        if install_manifest {
+            let dir = models_dir.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("manifest.json"), local_manifest(id)).unwrap();
+        }
+        let text = format!("retried:{id}");
+        let builder: crate::transcription::Builder =
+            std::sync::Arc::new(move |_m, _dir| Ok(Box::new(FixedEngine { text: text.clone() })));
+        let registry = crate::transcription::EngineRegistry::with([("whisper".to_string(), builder)]);
+        std::sync::Arc::new(crate::transcription::LocalModelHost::new(
+            models_dir, registry,
+        ))
+    }
+
+    #[tokio::test]
+    async fn test_retry_inner_local_success() {
+        use super::retry_inner;
+        use crate::config::AppConfig;
+
+        let temp = TempDir::new().unwrap();
+        let paths = AppPaths::from_config_dir(temp.path().to_path_buf());
+        let storage = FailedAudioStorage::new(paths.config_dir()).unwrap();
+        let id = storage
+            .save(&test_audio_data(), "local error", None, "local:test-model")
+            .unwrap();
+
+        let model_temp = TempDir::new().unwrap();
+        let host = local_test_host(model_temp.path(), "test-model", true);
+        let config = AppConfig {
+            active_provider: "local".to_string(),
+            local_backend: "test-model".to_string(),
+            api_key: String::new(),
+            ..AppConfig::default()
+        };
+
+        let result = retry_inner(&paths, &id, &config, Some(&host)).await;
+        assert_eq!(result.unwrap(), "retried:test-model");
+        assert!(storage.list().unwrap().is_empty());
+        let history = HistorySqliteStorage::new(paths.history_file());
+        assert_eq!(history.count().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_retry_inner_local_missing_model_reports_not_installed() {
+        use super::retry_inner;
+        use crate::config::AppConfig;
+
+        let temp = TempDir::new().unwrap();
+        let paths = AppPaths::from_config_dir(temp.path().to_path_buf());
+        let storage = FailedAudioStorage::new(paths.config_dir()).unwrap();
+        let id = storage
+            .save(
+                &test_audio_data(),
+                "local error",
+                None,
+                "local:gigaam-v4-rnnt-int8",
+            )
+            .unwrap();
+
+        let model_temp = TempDir::new().unwrap();
+        let host = local_test_host(model_temp.path(), "gigaam-v4-rnnt-int8", false);
+        let config = AppConfig {
+            active_provider: "local".to_string(),
+            local_backend: "gigaam-v4-rnnt-int8".to_string(),
+            ..AppConfig::default()
+        };
+
+        let err = retry_inner(&paths, &id, &config, Some(&host))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("Local model not installed: gigaam-v4-rnnt-int8"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(storage.list().unwrap().len(), 1);
+        let history = HistorySqliteStorage::new(paths.history_file());
+        assert_eq!(history.count().unwrap(), 0);
     }
 }

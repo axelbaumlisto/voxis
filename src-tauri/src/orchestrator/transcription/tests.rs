@@ -931,3 +931,212 @@ fn test_failed_audio_storage_save_and_list() {
     assert!(entries[0].error.contains("timeout"));
     assert_eq!(entries[0].provider, "groq");
 }
+
+// ==========================================================================
+// Provider-dependent gates + local transcription path (PLAN §4.8, Task 7)
+// ==========================================================================
+
+#[test]
+fn test_validate_config_local_without_api_key_passes() {
+    let config = AppConfig {
+        active_provider: "local".to_string(),
+        local_backend: "gigaam-v4-rnnt-int8".to_string(),
+        api_key: String::new(),
+        ..AppConfig::default()
+    };
+    assert!(validate_config(&config).is_ok());
+}
+
+#[test]
+fn test_validate_config_cloud_without_api_key_fails() {
+    let config = AppConfig {
+        active_provider: "groq".to_string(),
+        api_key: String::new(),
+        ..AppConfig::default()
+    };
+    assert_eq!(
+        validate_config(&config).unwrap_err(),
+        "API key not configured"
+    );
+}
+
+#[test]
+fn test_size_gate_applies_to_cloud_and_skips_local() {
+    use crate::orchestrator::transcription::pipeline::audio_exceeds_gate;
+    use crate::transcription::MAX_AUDIO_BYTES;
+
+    let cloud = AppConfig {
+        active_provider: "groq".to_string(),
+        ..AppConfig::default()
+    };
+    assert!(audio_exceeds_gate(&cloud, MAX_AUDIO_BYTES + 1));
+    assert!(!audio_exceeds_gate(&cloud, MAX_AUDIO_BYTES));
+
+    let local = AppConfig {
+        active_provider: "local".to_string(),
+        ..AppConfig::default()
+    };
+    assert!(!audio_exceeds_gate(&local, MAX_AUDIO_BYTES + 1));
+    assert!(!audio_exceeds_gate(&local, MAX_AUDIO_BYTES * 2));
+}
+
+#[test]
+fn test_failed_provider_label_local_and_cloud() {
+    use crate::orchestrator::transcription::pipeline::failed_provider_label;
+
+    let cloud = AppConfig {
+        active_provider: "groq".to_string(),
+        cloud_provider: "groq".to_string(),
+        ..AppConfig::default()
+    };
+    assert_eq!(failed_provider_label(&cloud), "groq");
+
+    let local = AppConfig {
+        active_provider: "local".to_string(),
+        local_backend: "gigaam-v4-rnnt-int8".to_string(),
+        ..AppConfig::default()
+    };
+    assert_eq!(failed_provider_label(&local), "local:gigaam-v4-rnnt-int8");
+}
+
+const LOCAL_TEST_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn local_test_manifest(id: &str) -> String {
+    serde_json::json!({
+        "schema": 1,
+        "id": id,
+        "name": "Test Local Model",
+        "version": "1",
+        "license": "MIT",
+        "engine": "sherpa-onnx",
+        "architecture": "whisper",
+        "languages": ["ru", "en"],
+        "capabilities": { "translate": false },
+        "files": [{
+            "path": "model.onnx",
+            "size": 1,
+            "sha256": LOCAL_TEST_SHA,
+            "url": "https://example.com/model.onnx"
+        }],
+        "config": { "encoder": "model.onnx" }
+    })
+    .to_string()
+}
+
+struct FixedLocalEngine {
+    text: String,
+}
+
+impl crate::transcription::LocalAsrEngine for FixedLocalEngine {
+    fn transcribe(
+        &self,
+        _pcm16k: &[f32],
+        _opts: &crate::transcription::TranscribeOptions,
+    ) -> Result<crate::transcription::TranscriptionResult, crate::transcription::EngineError> {
+        Ok(crate::transcription::TranscriptionResult {
+            text: self.text.clone(),
+            language: None,
+            duration: None,
+        })
+    }
+
+    fn capabilities(&self) -> crate::transcription::Capabilities {
+        crate::transcription::Capabilities {
+            languages: vec!["ru".to_string(), "en".to_string()],
+            translate: false,
+        }
+    }
+}
+
+fn local_test_host(
+    models_dir: &std::path::Path,
+    id: &str,
+    install_manifest: bool,
+) -> Arc<crate::transcription::LocalModelHost> {
+    if install_manifest {
+        let dir = models_dir.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), local_test_manifest(id)).unwrap();
+    }
+    let text = format!("local text:{id}");
+    let builder: crate::transcription::Builder =
+        Arc::new(move |_manifest, _dir| Ok(Box::new(FixedLocalEngine { text: text.clone() })));
+    let registry = crate::transcription::EngineRegistry::with([("whisper".to_string(), builder)]);
+    Arc::new(crate::transcription::LocalModelHost::new(
+        models_dir, registry,
+    ))
+}
+
+#[tokio::test]
+async fn test_run_transcription_local_with_host_success() {
+    let model_dir = tempfile::TempDir::new().unwrap();
+    let host = local_test_host(model_dir.path(), "test-model", true);
+    let config = AppConfig {
+        active_provider: "local".to_string(),
+        local_backend: "test-model".to_string(),
+        api_key: String::new(),
+        ..AppConfig::default()
+    };
+
+    let result = run_transcription(&config, test_audio_data(), Some(&host)).await;
+    assert_eq!(result.unwrap().text, "local text:test-model");
+}
+
+#[tokio::test]
+async fn test_run_transcription_local_without_host_reports_not_installed() {
+    let config = AppConfig {
+        active_provider: "local".to_string(),
+        local_backend: "gigaam-v4-rnnt-int8".to_string(),
+        api_key: String::new(),
+        ..AppConfig::default()
+    };
+    let err = run_transcription(&config, test_audio_data(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Local model not installed: gigaam-v4-rnnt-int8"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn test_run_transcription_local_missing_model_reports_not_installed() {
+    let model_dir = tempfile::TempDir::new().unwrap();
+    let host = local_test_host(model_dir.path(), "gigaam-v4-rnnt-int8", false);
+    let config = AppConfig {
+        active_provider: "local".to_string(),
+        local_backend: "gigaam-v4-rnnt-int8".to_string(),
+        ..AppConfig::default()
+    };
+    let err = run_transcription(&config, test_audio_data(), Some(&host))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("Local model not installed: gigaam-v4-rnnt-int8"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn test_run_transcription_cloud_uses_override_url_with_no_local_host() {
+    let mut server = mockito::Server::new_async().await;
+    let mock = server
+        .mock("POST", "/transcriptions")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"text": "Hello cloud", "language": "en"}"#)
+        .create_async()
+        .await;
+
+    let config = AppConfig {
+        api_key: "test-key".to_string(),
+        api_url_override: Some(format!("{}/transcriptions", server.url())),
+        ..AppConfig::default()
+    };
+
+    let result = run_transcription(&config, test_audio_data(), None)
+        .await
+        .unwrap();
+    assert_eq!(result.text, "Hello cloud");
+    mock.assert_async().await;
+}

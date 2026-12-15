@@ -219,8 +219,11 @@ pub const DEFAULT_HISTORY_DAYS: u32 = 30;
 /// Default provider ID.
 pub const DEFAULT_PROVIDER: &str = "groq";
 
-/// Default local backend for transcription.
-pub const DEFAULT_LOCAL_BACKEND: &str = "mlx";
+/// Default local ASR model id for transcription (an entry id from the bundled
+/// local model catalog, PLAN §4.7). Legacy values (`"mlx"`, `"faster-whisper"`,
+/// `"whisper_cpp"`) in existing configs resolve to `ModelNotInstalled` until
+/// the user installs/selects a model.
+pub const DEFAULT_LOCAL_BACKEND: &str = "gigaam-v4-rnnt-int8";
 
 /// Default value for auto-detection fields.
 pub const DEFAULT_AUTO: &str = "auto";

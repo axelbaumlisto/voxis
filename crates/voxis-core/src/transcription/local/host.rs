@@ -31,7 +31,7 @@ use super::audio::TARGET_RATE;
 use super::engines::{EngineError, EngineRegistry, LocalAsrEngine};
 use super::manifest::LocalModelManifest;
 use super::store::{ModelUnloader, StoreError};
-use crate::transcription::{TranscribeOptions, TranscriptionResult};
+use crate::transcription::{Capabilities, TranscribeOptions, TranscriptionResult};
 
 const MANIFEST_FILE: &str = "manifest.json";
 
@@ -148,6 +148,18 @@ impl LocalModelHost {
         Ok(())
     }
 
+    /// Languages and features advertised by the installed manifest for
+    /// `model_id`, without loading the engine. Missing model directories
+    /// surface as [`HostError::ModelNotInstalled`]; invalid ids/manifests as
+    /// [`HostError::InvalidModel`].
+    pub fn model_capabilities(&self, model_id: &str) -> Result<Capabilities, HostError> {
+        let manifest = self.read_manifest(model_id)?;
+        Ok(Capabilities {
+            languages: manifest.languages.clone(),
+            translate: manifest.capabilities.translate,
+        })
+    }
+
     /// Transcribe 16 kHz mono PCM with `model_id`, lazily loading (and
     /// caching) its engine.
     ///
@@ -200,9 +212,8 @@ impl LocalModelHost {
         Ok(engine)
     }
 
-    /// Validate `<models_dir>/<model_id>/manifest.json`, resolve it through
-    /// the registry, and return the engine as an `Arc`.
-    fn load_engine(&self, model_id: &str) -> Result<Arc<dyn LocalAsrEngine>, HostError> {
+    /// Validate and parse `<models_dir>/<model_id>/manifest.json`.
+    fn read_manifest(&self, model_id: &str) -> Result<LocalModelManifest, HostError> {
         if !is_valid_model_id(model_id) {
             return Err(HostError::InvalidModel(format!(
                 "invalid model id '{model_id}': must match ^[a-z0-9][a-z0-9._-]{{0,63}}$ and not end in '.tmp' or '.old'"
@@ -231,6 +242,14 @@ impl LocalModelHost {
                 manifest.id
             )));
         }
+        Ok(manifest)
+    }
+
+    /// Validate `<models_dir>/<model_id>/manifest.json`, resolve it through
+    /// the registry, and return the engine as an `Arc`.
+    fn load_engine(&self, model_id: &str) -> Result<Arc<dyn LocalAsrEngine>, HostError> {
+        let manifest = self.read_manifest(model_id)?;
+        let dir = self.models_dir.join(model_id);
 
         let engine = self
             .registry

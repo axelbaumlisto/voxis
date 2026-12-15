@@ -3,14 +3,36 @@ use crate::orchestrator::hallucination::is_likely_hallucination;
 use crate::orchestrator::post_process::apply_post_processing;
 use crate::orchestrator::state::RecordingState;
 use crate::storage::{self, FailedAudioStorage};
-use crate::transcription::{exceeds_size_limit, TranscriptionError, MAX_AUDIO_BYTES};
+use crate::transcription::{
+    exceeds_size_limit, LocalModelHost, TranscriptionError, MAX_AUDIO_BYTES,
+};
+use std::sync::Arc;
 use std::time::Instant;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use super::context::TranscriptionContext;
 use super::debug::{save_debug_audio, save_debug_log};
 use super::error::{handle_transcription_error, show_idle_overlay};
 use super::{finalize_output, run_transcription, validate_config};
+
+/// Provider-dependent 25 MB upload gate (PLAN §4.8).
+///
+/// The limit is a cloud upload constraint (Groq / Whisper endpoints); local
+/// in-process transcription has no such ceiling and is bounded by
+/// `max_recording_ms` plus the host's `LOCAL_MAX_AUDIO_SECS` guard instead.
+pub(crate) fn audio_exceeds_gate(config: &AppConfig, bytes: usize) -> bool {
+    config.active_provider != "local" && exceeds_size_limit(bytes)
+}
+
+/// Provider label persisted with failed audio: `local:<model_id>` for local
+/// failures, `config.cloud_provider` otherwise (PLAN §4.8).
+pub(crate) fn failed_provider_label(config: &AppConfig) -> String {
+    if config.active_provider == "local" {
+        format!("local:{}", config.local_backend)
+    } else {
+        config.cloud_provider.clone()
+    }
+}
 
 /// Perform transcription and output (runs in background).
 ///
@@ -39,7 +61,7 @@ pub async fn transcribe_and_output(
     // way every time. Placed ahead of `validate_config` deliberately — a
     // stuck recording that also has a stale API key should surface the
     // more actionable "too large" message, not "API key not configured".
-    if exceeds_size_limit(audio_size) {
+    if audio_exceeds_gate(&config, audio_size) {
         crate::diagnostics::breadcrumbs::sites::transcription_failed();
         let message = format!(
             "Transcription failed: {}",
@@ -78,7 +100,11 @@ pub async fn transcribe_and_output(
     // full-buffer copy living in `ctx.audio_data` for the entire pipeline,
     // success path included).
     let transcription_start = Instant::now();
-    let result = match run_transcription(&config, audio_data.clone()).await {
+    let local = ctx
+        .app
+        .try_state::<Arc<LocalModelHost>>()
+        .map(|state| state.inner().clone());
+    let result = match run_transcription(&config, audio_data.clone(), local.as_ref()).await {
         Ok(r) => r,
         Err(e) => {
             crate::diagnostics::breadcrumbs::sites::transcription_failed();
@@ -192,7 +218,7 @@ pub async fn transcribe_and_output(
 /// path, but a future caller reaching this function directly must not
 /// resurrect the double-dump bug.
 fn save_failed_audio(app: &tauri::AppHandle, audio: &[u8], config: &AppConfig, error: &str) {
-    if exceeds_size_limit(audio.len()) {
+    if audio_exceeds_gate(config, audio.len()) {
         tracing::warn!(
             "save_failed_audio: refusing to persist {} bytes (> {} byte limit) — \
              not retryable, would fail identically",
@@ -204,7 +230,8 @@ fn save_failed_audio(app: &tauri::AppHandle, audio: &[u8], config: &AppConfig, e
     if let Some(paths) = storage::get_app_paths(app) {
         match FailedAudioStorage::new(paths.config_dir()) {
             Ok(storage) => {
-                if let Err(save_err) = storage.save(audio, error, None, &config.cloud_provider) {
+                let provider = failed_provider_label(config);
+                if let Err(save_err) = storage.save(audio, error, None, &provider) {
                     tracing::warn!("Failed to save for retry: {}", save_err);
                 } else {
                     let _ = app.emit("failed-transcriptions-updated", ());

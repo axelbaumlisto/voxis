@@ -8,10 +8,12 @@ pub mod audio;
 pub mod engines;
 pub mod host;
 pub mod manifest;
+pub mod provider;
 pub mod store;
 
 pub use engines::{Builder, EngineError, EngineRegistry, LocalAsrEngine};
 pub use host::{HostError, LocalModelHost, LOCAL_INFER_TIMEOUT, LOCAL_MAX_AUDIO_SECS};
+pub use provider::LocalProvider;
 
 pub use audio::{wav_to_pcm16k, AudioError, TARGET_RATE};
 pub use manifest::{
