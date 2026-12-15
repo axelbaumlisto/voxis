@@ -1,5 +1,13 @@
 import { vi } from "vitest";
-import type { AppConfig, HistoryEntry, DictionaryEntry, AudioDevice, TranscriptionResult, LlmProvider } from "../../lib/commands";
+import type {
+  AppConfig,
+  HistoryEntry,
+  DictionaryEntry,
+  AudioDevice,
+  TranscriptionResult,
+  LlmProvider,
+  LocalModelInfo,
+} from "../../lib/commands";
 
 // =============================================================================
 // Mock Data
@@ -115,6 +123,31 @@ export const mockLlmProviders: LlmProvider[] = [
     models: [{ id: "custom-model", name: "Custom Model" }],
     default_model: "custom-model",
     builtin: false,
+  },
+];
+
+export const mockLocalModels: LocalModelInfo[] = [
+  {
+    id: "gigaam-v4-rnnt-int8",
+    name: "GigaAM-v4 RNN-T (RU/EN, int8)",
+    size_bytes: 247_000_000,
+    license: "MIT",
+    languages: ["ru", "en"],
+    capabilities: { translate: false },
+    status: { status: "not_installed" },
+    is_active: false,
+    is_builtin: true,
+  },
+  {
+    id: "whisper-large-v3-turbo-int8",
+    name: "Whisper large-v3-turbo (int8)",
+    size_bytes: 1_040_000_000,
+    license: "MIT",
+    languages: ["ru", "en"],
+    capabilities: { translate: true },
+    status: { status: "not_installed" },
+    is_active: false,
+    is_builtin: true,
   },
 ];
 
@@ -243,6 +276,33 @@ export function setupDefaultMocks() {
       case "retry_transcription":
         return "";
       case "dismiss_failed_transcription":
+        return undefined;
+      // Local ASR model commands
+      case "local_models_list":
+        return mockLocalModels.map((m) => ({ ...m }));
+      case "local_model_install":
+        return {
+          ...mockLocalModels[0],
+          status: {
+            status: "installed",
+            path: `/tmp/models/${String(args?.id ?? mockLocalModels[0].id)}`,
+            size: mockLocalModels[0].size_bytes,
+          },
+        };
+      case "local_model_install_cancel":
+        return undefined;
+      case "local_model_import":
+        return {
+          ...mockLocalModels[1],
+          status: {
+            status: "installed",
+            path: `/tmp/models/${String(args?.source ?? "imported")}`,
+            size: mockLocalModels[1].size_bytes,
+          },
+        };
+      case "local_model_remove":
+        return undefined;
+      case "local_model_set_active":
         return undefined;
       default:
         throw new Error(`Unknown command: ${cmd}`);

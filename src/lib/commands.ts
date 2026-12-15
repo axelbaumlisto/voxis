@@ -163,6 +163,34 @@ export interface CrashDiagnosticsReport {
   fatal_handler_install_error: string | null;
 }
 
+export interface LocalModelCapabilities {
+  translate: boolean;
+}
+
+export type LocalModelStatus =
+  | { status: "not_installed" }
+  | { status: "installed"; path: string; size: number }
+  | { status: "broken"; reason: string };
+
+export interface LocalModelInfo {
+  id: string;
+  name: string;
+  size_bytes: number;
+  license: string;
+  languages: string[];
+  capabilities: LocalModelCapabilities;
+  status: LocalModelStatus;
+  is_active: boolean;
+  is_builtin: boolean;
+}
+
+/** Payload of the `local-model-progress` Tauri event. */
+export interface LocalModelProgress {
+  id: string;
+  bytes: number;
+  total: number;
+}
+
 // =============================================================================
 // Config Commands
 // =============================================================================
@@ -639,4 +667,32 @@ export async function exportProfileFile(
     path,
     passphrase: passphrase ?? null,
   });
+}
+
+// =============================================================================
+// Local ASR Models Commands (PLAN §4.9, §4.10)
+// =============================================================================
+
+export async function listLocalModels(): Promise<LocalModelInfo[]> {
+  return invoke<LocalModelInfo[]>("local_models_list");
+}
+
+export async function installLocalModel(id: string): Promise<LocalModelInfo> {
+  return invoke<LocalModelInfo>("local_model_install", { id });
+}
+
+export async function cancelLocalModelInstall(id: string): Promise<void> {
+  return invoke<void>("local_model_install_cancel", { id });
+}
+
+export async function importLocalModel(source: string): Promise<LocalModelInfo> {
+  return invoke<LocalModelInfo>("local_model_import", { source });
+}
+
+export async function removeLocalModel(id: string): Promise<void> {
+  return invoke<void>("local_model_remove", { id });
+}
+
+export async function setActiveLocalModel(id: string): Promise<void> {
+  return invoke<void>("local_model_set_active", { id });
 }

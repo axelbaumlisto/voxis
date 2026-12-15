@@ -213,5 +213,11 @@ pub fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 
         commands::profile_share::stop_profile_share,
         commands::profile_share::list_share_interfaces,
         commands::profile_share::export_profile_file,
+        commands::local_models::local_models_list,
+        commands::local_models::local_model_install,
+        commands::local_models::local_model_install_cancel,
+        commands::local_models::local_model_import,
+        commands::local_models::local_model_remove,
+        commands::local_models::local_model_set_active,
     ]
 }

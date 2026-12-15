@@ -1,14 +1,16 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../i18n";
 import { useSettings } from "../hooks/useSettings";
 import { useAudioDevices } from "../hooks/useAudioDevices";
 import { getConfigValue } from "../lib/config";
+import { LocalModelInfo, listLocalModels } from "../lib/commands";
 import {
   getSections,
   getSettingsBySection,
   SettingDefinition,
   SettingOption,
+  SettingsGatingContext,
 } from "../lib/settingsRegistry";
 import Section from "../components/settings/Section";
 import { renderBuiltinField, renderCustomWidget } from "./settingsRenderers";
@@ -50,6 +52,39 @@ function SettingsPage() {
 
   const { options: audioDeviceOptions, error: audioDeviceError } =
     useAudioDevices(config?.audio_device);
+
+  // Active local model capabilities (PLAN §4.10): fetched while the local
+  // provider is selected, and kept in sync by LocalModelsPanel's
+  // onModelsChange callback. Used by registry predicates to gate language and
+  // translate_to_english. Not fetched in cloud mode.
+  const activeProvider = config?.active_provider;
+  const localBackend = config?.local_backend;
+  const [localModels, setLocalModels] = useState<LocalModelInfo[]>([]);
+  const handleLocalModelsChange = useCallback((models: LocalModelInfo[]) => {
+    setLocalModels(models);
+  }, []);
+
+  useEffect(() => {
+    if (activeProvider !== "local") {
+      setLocalModels([]);
+      return;
+    }
+    let cancelled = false;
+    listLocalModels()
+      .then((models) => {
+        if (!cancelled) {
+          setLocalModels(Array.isArray(models) ? models : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLocalModels([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProvider, localBackend]);
 
   // Handlers for ProviderSelect
   const handleProviderChange = useCallback(
@@ -117,7 +152,24 @@ function SettingsPage() {
     String(getConfigValue(config, "api_url_override") ?? "")
   );
 
+  // Runtime context for registry gating predicates (PLAN §4.10).
+  const gatingCtx: SettingsGatingContext = {
+    config,
+    activeLocalModel:
+      config.active_provider === "local"
+        ? localModels.find(
+            (m) =>
+              m.id === config.local_backend && m.status.status === "installed"
+          ) ?? null
+        : null,
+  };
+
   const renderSettingField = (setting: SettingDefinition) => {
+    // Registry-level visibility gating (e.g. cloud fields hidden in local mode).
+    if (setting.visibleWhen && !setting.visibleWhen(gatingCtx)) {
+      return null;
+    }
+
     const label = resolveLabel(setting.label, setting.labelKey);
     const description =
       setting.description !== undefined || setting.descriptionKey !== undefined
@@ -134,6 +186,7 @@ function SettingsPage() {
         onChange: (key, value) => updateNestedConfig(key as string, value),
         onProviderChange: handleProviderChange,
         onModelChange: handleModelChange,
+        onLocalModelsChange: handleLocalModelsChange,
       });
       if (rendered !== null) return <div key={setting.key}>{rendered}</div>;
       return null;
@@ -144,18 +197,50 @@ function SettingsPage() {
     const options =
       setting.key === "audio_device"
         ? audioDeviceOptions
-        : (setting.getOptions?.() ?? setting.options ?? []);
+        : (setting.getOptions?.(gatingCtx) ?? setting.options ?? []);
+
+    const disabled = setting.disabledWhen?.(gatingCtx) ?? false;
+    const disabledNoteKey = disabled
+      ? setting.getDisabledNoteKey?.(gatingCtx)
+      : undefined;
+
+    const control = renderBuiltinField(setting.widgetType, {
+      label,
+      description,
+      value,
+      onChange: (v) => updateNestedConfig(setting.key, v),
+      options: resolveOptions(options),
+      placeholder: setting.placeholder,
+    });
 
     return (
       <div key={setting.key}>
-        {renderBuiltinField(setting.widgetType, {
-          label,
-          description,
-          value,
-          onChange: (v) => updateNestedConfig(setting.key, v),
-          options: resolveOptions(options),
-          placeholder: setting.placeholder,
-        })}
+        {disabled ? (
+          <fieldset
+            disabled
+            data-testid={`setting-disabled-${setting.key}`}
+            style={{
+              border: "none",
+              padding: 0,
+              margin: 0,
+              minWidth: 0,
+              opacity: 0.6,
+            }}
+          >
+            {control}
+          </fieldset>
+        ) : (
+          control
+        )}
+        {disabled && disabledNoteKey && (
+          <p
+            className="settings-field-description"
+            data-testid={`setting-disabled-note-${setting.key}`}
+            style={{ marginTop: "0.25rem" }}
+          >
+            {t(disabledNoteKey)}
+          </p>
+        )}
         {setting.key === "audio_device" && audioDeviceError && (
           <p
             className="settings-field-error"

@@ -16,6 +16,7 @@ import {
   OVERLAY_SIZE_OPTIONS,
   WHISPER_MODEL_OPTIONS,
 } from "./constants";
+import type { AppConfig, LocalModelInfo } from "./commands";
 
 export type WidgetType = "select" | "switch" | "input" | "password" | "hotkey" | "custom";
 
@@ -24,6 +25,16 @@ export interface SettingOption {
   value: string;
   /** Optional i18n key resolved at the render boundary; falls back to label. */
   labelKey?: string;
+}
+
+/**
+ * Runtime context handed to registry predicates/options at render time.
+ * `activeLocalModel` is the installed local model matching
+ * `config.local_backend` when `config.active_provider === "local"`, else null.
+ */
+export interface SettingsGatingContext {
+  config: AppConfig;
+  activeLocalModel: LocalModelInfo | null;
 }
 
 export interface SettingDefinition {
@@ -35,14 +46,48 @@ export interface SettingDefinition {
   section: string;
   /** Static options array */
   options?: SettingOption[];
-  /** Dynamic options function (called at render time) */
-  getOptions?: () => SettingOption[];
+  /** Dynamic options function (called at render time). */
+  getOptions?: (ctx?: SettingsGatingContext) => SettingOption[];
   placeholder?: string;
   description?: string;
   /** i18n key for the description, resolved via t() at the render boundary. */
   descriptionKey?: string;
   /** For custom widgets, the component name to render */
   customComponent?: string;
+  /** Hide the setting when this returns false (default: always visible). */
+  visibleWhen?: (ctx: SettingsGatingContext) => boolean;
+  /** Disable the setting's control when this returns true (default: enabled). */
+  disabledWhen?: (ctx: SettingsGatingContext) => boolean;
+  /** i18n key (or resolver) for the note shown while the control is disabled. */
+  getDisabledNoteKey?: (ctx: SettingsGatingContext) => string | undefined;
+}
+
+// =============================================================================
+// Gating helpers (PLAN §4.10)
+// =============================================================================
+
+/** Cloud-only fields are hidden while the local provider is selected. */
+const cloudOnly = (ctx: SettingsGatingContext): boolean =>
+  ctx.config.active_provider !== "local";
+
+const isLocalActive = (ctx: SettingsGatingContext): boolean =>
+  ctx.config.active_provider === "local";
+
+/** Restrict language choices to the active local model's advertised languages. */
+export function getLanguageOptions(
+  ctx?: SettingsGatingContext
+): SettingOption[] {
+  if (!ctx || !isLocalActive(ctx) || !ctx.activeLocalModel) {
+    return LANGUAGE_OPTIONS;
+  }
+  const supported = new Set(ctx.activeLocalModel.languages);
+  const filtered = LANGUAGE_OPTIONS.filter(
+    (opt) => opt.value === "auto" || supported.has(opt.value)
+  );
+  // Always keep auto-detect reachable even for models with non-UI language codes.
+  return filtered.length > 0
+    ? filtered
+    : LANGUAGE_OPTIONS.filter((opt) => opt.value === "auto");
 }
 
 // =============================================================================
@@ -52,7 +97,19 @@ export interface SettingDefinition {
 export const SETTINGS_REGISTRY: SettingDefinition[] = [
   // Provider section
   {
+    key: "active_provider",
+    label: "Transcription source",
+    labelKey: "settings.transcriptionSource",
+    widgetType: "custom",
+    section: "Provider",
+    description:
+      "Choose cloud transcription (Groq/OpenAI-compatible API) or an on-device model that runs inside Voxis.",
+    descriptionKey: "settings.transcriptionSourceDesc",
+    customComponent: "local-models-panel",
+  },
+  {
     key: "cloud_provider",
+    visibleWhen: cloudOnly,
     label: "Provider",
     labelKey: "settings.provider",
     widgetType: "select",
@@ -64,6 +121,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
   },
   {
     key: "api_key",
+    visibleWhen: cloudOnly,
     label: "API Key",
     labelKey: "settings.apiKey",
     widgetType: "password",
@@ -72,6 +130,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
   },
   {
     key: "model",
+    visibleWhen: cloudOnly,
     label: "Model",
     labelKey: "settings.model",
     widgetType: "select",
@@ -85,9 +144,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "select",
     section: "Provider",
     options: LANGUAGE_OPTIONS,
+    getOptions: getLanguageOptions,
+    disabledWhen: (ctx) => isLocalActive(ctx) && !ctx.activeLocalModel,
+    getDisabledNoteKey: (ctx) =>
+      isLocalActive(ctx) && !ctx.activeLocalModel
+        ? "settings.localGating.localModelMissing"
+        : undefined,
   },
   {
     key: "api_url_override",
+    visibleWhen: cloudOnly,
     label: "Custom Endpoint URL (Advanced)",
     labelKey: "settings.apiUrlOverride",
     widgetType: "input",
@@ -223,6 +289,14 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     description:
       "Ask Whisper to translate the audio to English instead of transcribing in the source language (Groq / OpenAI task=translate).",
     descriptionKey: "settings.translateToEnglishDesc",
+    disabledWhen: (ctx) =>
+      isLocalActive(ctx) && !(ctx.activeLocalModel?.capabilities.translate ?? false),
+    getDisabledNoteKey: (ctx) =>
+      isLocalActive(ctx) && !(ctx.activeLocalModel?.capabilities.translate ?? false)
+        ? ctx.activeLocalModel
+          ? "settings.localGating.translateUnsupported"
+          : "settings.localGating.localModelMissing"
+        : undefined,
   },
   {
     key: "auto_submit_key",

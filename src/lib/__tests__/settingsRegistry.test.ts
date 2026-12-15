@@ -5,8 +5,10 @@ import {
   getSections,
   getSettingsBySection,
   SettingDefinition,
+  SettingsGatingContext,
   WidgetType,
 } from "../settingsRegistry";
+import type { AppConfig, LocalModelInfo } from "../commands";
 import en from "../../i18n/locales/en.json";
 import ru from "../../i18n/locales/ru.json";
 
@@ -535,4 +537,132 @@ describe("settingsRegistry.ts", () => {
       }
     });
   });
+  // ===========================================================================
+  // Local-provider gating (PLAN §4.10)
+  // ===========================================================================
+  describe("local-provider gating (PLAN §4.10)", () => {
+    const cloudKeys = ["cloud_provider", "api_key", "model", "api_url_override"];
+
+    const installedModel = (
+      overrides: Partial<LocalModelInfo> = {}
+    ): LocalModelInfo => ({
+      id: "gigaam-v4-rnnt-int8",
+      name: "GigaAM-v4 RNN-T (RU/EN, int8)",
+      size_bytes: 247_000_000,
+      license: "MIT",
+      languages: ["ru", "en"],
+      capabilities: { translate: false },
+      status: { status: "installed", path: "/tmp/models/gigaam", size: 247_000_000 },
+      is_active: true,
+      is_builtin: true,
+      ...overrides,
+    });
+
+    const gigaam = installedModel();
+    const whisper = installedModel({
+      id: "whisper-large-v3-turbo-int8",
+      name: "Whisper large-v3-turbo (int8)",
+      languages: ["ru", "en", "de"],
+      capabilities: { translate: true },
+    });
+
+    const ctx = (
+      provider: string,
+      activeLocalModel: LocalModelInfo | null
+    ): SettingsGatingContext => ({
+      config: {
+        active_provider: provider,
+        local_backend: activeLocalModel?.id ?? "gigaam-v4-rnnt-int8",
+      } as AppConfig,
+      activeLocalModel,
+    });
+
+    const getSetting = (key: string): SettingDefinition => {
+      const setting = SETTINGS_REGISTRY.find((s) => s.key === key);
+      expect(setting, `missing setting ${key}`).toBeDefined();
+      return setting!;
+    };
+
+    it("hides cloud-only Provider fields in local mode and shows them in cloud mode", () => {
+      const localCtx = ctx("local", gigaam);
+      const cloudCtx = ctx("groq", null);
+
+      for (const key of cloudKeys) {
+        const setting = getSetting(key);
+        expect(setting.visibleWhen, `${key} has visibleWhen`).toBeDefined();
+        expect(setting.visibleWhen!(localCtx), `${key} hidden in local mode`).toBe(false);
+        expect(setting.visibleWhen!(cloudCtx), `${key} shown in cloud mode`).toBe(true);
+      }
+
+      // The Active source switcher itself is never hidden.
+      const source = getSetting("active_provider");
+      expect(source.visibleWhen).toBeUndefined();
+    });
+
+    it("disables translate_to_english when the active local model cannot translate", () => {
+      const translate = getSetting("translate_to_english");
+
+      expect(translate.disabledWhen!(ctx("local", gigaam))).toBe(true);
+      expect(translate.getDisabledNoteKey!(ctx("local", gigaam))).toBe(
+        "settings.localGating.translateUnsupported"
+      );
+
+      expect(translate.disabledWhen!(ctx("local", whisper))).toBe(false);
+      expect(translate.getDisabledNoteKey!(ctx("local", whisper))).toBeUndefined();
+
+      // Cloud mode behaves as before.
+      expect(translate.disabledWhen!(ctx("groq", null))).toBe(false);
+      expect(translate.getDisabledNoteKey!(ctx("groq", null))).toBeUndefined();
+    });
+
+    it("disables translate_to_english and language with a note when the local model is missing", () => {
+      const missingCtx = ctx("local", null);
+      const translate = getSetting("translate_to_english");
+      const language = getSetting("language");
+
+      expect(translate.disabledWhen!(missingCtx)).toBe(true);
+      expect(translate.getDisabledNoteKey!(missingCtx)).toBe(
+        "settings.localGating.localModelMissing"
+      );
+      expect(language.disabledWhen!(missingCtx)).toBe(true);
+      expect(language.getDisabledNoteKey!(missingCtx)).toBe(
+        "settings.localGating.localModelMissing"
+      );
+    });
+
+    it("restricts language options to the active local model's languages", () => {
+      const language = getSetting("language");
+      const optionValues = (c: SettingsGatingContext) =>
+        (language.getOptions?.(c) ?? []).map((o) => o.value);
+
+      expect(language.disabledWhen!(ctx("local", gigaam))).toBe(false);
+      expect(optionValues(ctx("local", gigaam))).toEqual(["auto", "ru", "en"]);
+
+      expect(optionValues(ctx("local", whisper))).toEqual([
+        "auto",
+        "ru",
+        "en",
+        "de",
+      ]);
+
+      // Models with non-UI language codes still keep auto-detect.
+      const exotic = installedModel({ languages: ["und"] });
+      expect(optionValues(ctx("local", exotic))).toEqual(["auto"]);
+    });
+
+    it("keeps full language options and enabled controls in cloud mode", () => {
+      const cloudCtx = ctx("groq", null);
+      const language = getSetting("language");
+      const options = language.getOptions?.(cloudCtx) ?? [];
+      const values = options.map((o) => o.value);
+
+      expect(language.disabledWhen!(cloudCtx)).toBe(false);
+      expect(values).toContain("de");
+      expect(values).toContain("fr");
+      expect(values.length).toBeGreaterThan(5);
+      // Calling getOptions with no context (existing tests/back-compat) also works.
+      expect(language.getOptions?.()).toEqual(options);
+    });
+  });
 });
+

@@ -506,6 +506,74 @@ async resetShortcutBinding(id: string) : Promise<Result<ShortcutBinding, string>
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * List catalog entries and installed local models.
+ */
+async localModelsList() : Promise<Result<LocalModelInfo[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("local_models_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Download and install a catalog model. Emits `local-model-progress`.
+ */
+async localModelInstall(id: string) : Promise<Result<LocalModelInfo, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("local_model_install", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Request cancellation of an in-flight install. No-op when nothing is
+ * installing for `id`.
+ */
+async localModelInstallCancel(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("local_model_install_cancel", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Import a model from a local folder or an https manifest URL.
+ */
+async localModelImport(source: string) : Promise<Result<LocalModelInfo, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("local_model_import", { source }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Remove a model directory. If the removed model was the active local
+ * backend, config is reset to the cloud (`groq`) provider.
+ */
+async localModelRemove(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("local_model_remove", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Make an installed model the active local backend.
+ */
+async localModelSetActive(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("local_model_set_active", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async isFirstRun() : Promise<Result<boolean, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("is_first_run") };
@@ -1179,6 +1247,22 @@ export type LlmPrompt = { id: string; name: string; prompt: string }
  * An LLM provider configuration.
  */
 export type LlmProvider = { id: string; name: string; api_url: string; models: LlmModel[]; default_model: string; builtin?: boolean }
+/**
+ * Capabilities advertised by a local model (subset relevant to the UI).
+ */
+export type LocalModelCapabilities = { 
+/**
+ * Whisper models can translate to English; nemo_transducer cannot.
+ */
+translate: boolean }
+/**
+ * One row in the Settings → Provider local model list.
+ */
+export type LocalModelInfo = { id: string; name: string; size_bytes: number; license: string; languages: string[]; capabilities: LocalModelCapabilities; status: LocalModelStatus; is_active: boolean; is_builtin: boolean }
+/**
+ * On-disk status of a local model.
+ */
+export type LocalModelStatus = { status: "not_installed" } | { status: "installed"; path: string; size: number } | { status: "broken"; reason: string }
 /**
  * Recording overlay settings.
  */

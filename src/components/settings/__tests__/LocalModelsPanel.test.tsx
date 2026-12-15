@@ -1,0 +1,693 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { listen } from "@tauri-apps/api/event";
+import LocalModelsPanel from "../LocalModelsPanel";
+import SettingsPage from "../../../pages/SettingsPage";
+import { mockInvoke, resetMocks, mockConfig } from "../../../test/mocks/tauri";
+import type {
+  AppConfig,
+  LocalModelInfo,
+  LocalModelProgress,
+} from "../../../lib/commands";
+
+type ProgressHandler = (event: { payload: LocalModelProgress }) => void;
+
+let progressHandler: ProgressHandler | null = null;
+
+function setupListen() {
+  progressHandler = null;
+  vi.mocked(listen).mockImplementation(((
+    _event: string,
+    handler: ProgressHandler
+  ) => {
+    progressHandler = handler;
+    return Promise.resolve(() => {});
+  }) as unknown as typeof listen);
+}
+
+const gigaamNotInstalled: LocalModelInfo = {
+  id: "gigaam-v4-rnnt-int8",
+  name: "GigaAM-v4 RNN-T (RU/EN, int8)",
+  size_bytes: 247_000_000,
+  license: "MIT",
+  languages: ["ru", "en"],
+  capabilities: { translate: false },
+  status: { status: "not_installed" },
+  is_active: false,
+  is_builtin: true,
+};
+
+const gigaamInstalled: LocalModelInfo = {
+  ...gigaamNotInstalled,
+  status: {
+    status: "installed",
+    path: "/tmp/models/gigaam-v4-rnnt-int8",
+    size: 247_000_000,
+  },
+};
+
+const whisperInstalled: LocalModelInfo = {
+  id: "whisper-large-v3-turbo-int8",
+  name: "Whisper large-v3-turbo (int8)",
+  size_bytes: 1_040_000_000,
+  license: "MIT",
+  languages: ["ru", "en"],
+  capabilities: { translate: true },
+  status: {
+    status: "installed",
+    path: "/tmp/models/whisper-large-v3-turbo-int8",
+    size: 1_040_000_000,
+  },
+  is_active: false,
+  is_builtin: true,
+};
+
+const brokenModel: LocalModelInfo = {
+  id: "custom-broken",
+  name: "custom-broken",
+  size_bytes: 0,
+  license: "",
+  languages: [],
+  capabilities: { translate: false },
+  status: { status: "broken", reason: "sha256 mismatch for 'encoder.onnx'" },
+  is_active: false,
+  is_builtin: false,
+};
+
+function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
+  return {
+    ...mockConfig,
+    active_provider: "groq",
+    local_backend: "gigaam-v4-rnnt-int8",
+    ...overrides,
+  } as AppConfig;
+}
+
+function renderPanel(overrides: Partial<AppConfig> = {}) {
+  const onChange = vi.fn();
+  const config = makeConfig(overrides);
+  const utils = render(<LocalModelsPanel config={config} onChange={onChange} />);
+  return { ...utils, onChange, config };
+}
+
+function mockListOnly(models: LocalModelInfo[]) {
+  mockInvoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "local_models_list") return models;
+    if (cmd === "local_model_install_cancel") return undefined;
+    return undefined;
+  });
+}
+
+describe("LocalModelsPanel", () => {
+  beforeEach(() => {
+    resetMocks();
+    vi.clearAllMocks();
+    setupListen();
+  });
+
+  it("renders catalog and imported models with statuses, size, license, languages and translate capability", async () => {
+    mockListOnly([gigaamNotInstalled, whisperInstalled, brokenModel]);
+    renderPanel();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-list")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByText("GigaAM-v4 RNN-T (RU/EN, int8)")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Whisper large-v3-turbo (int8)")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("local-model-status-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent("Not installed");
+    expect(
+      screen.getByTestId("local-model-status-whisper-large-v3-turbo-int8")
+    ).toHaveTextContent("Installed");
+    expect(
+      screen.getByTestId("local-model-status-custom-broken")
+    ).toHaveTextContent("Broken");
+    expect(
+      screen.getByTestId("local-model-broken-reason-custom-broken")
+    ).toHaveTextContent("sha256 mismatch for 'encoder.onnx'");
+
+    expect(
+      screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent("247.0 MB");
+    expect(
+      screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent("License: MIT");
+    expect(
+      screen.getByTestId("local-model-languages-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent("ru, en");
+    expect(
+      screen.getByTestId("local-model-translate-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent("not supported");
+    expect(
+      screen.getByTestId("local-model-translate-whisper-large-v3-turbo-int8")
+    ).toHaveTextContent("supported");
+
+    // Download offered for builtin not-installed, not for a broken imported model.
+    expect(
+      screen.getByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("local-model-download-custom-broken")
+    ).toBeNull();
+    // Delete offered for installed/broken models, not for not-installed ones.
+    expect(
+      screen.getByTestId("local-model-delete-custom-broken")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("local-model-delete-gigaam-v4-rnnt-int8")
+    ).toBeNull();
+  });
+
+  it("toggles between cloud and local via active_provider config updates", async () => {
+    mockListOnly([gigaamNotInstalled]);
+    const { onChange } = renderPanel({ active_provider: "groq" });
+
+    const cloud = await screen.findByTestId("local-models-mode-cloud");
+    const local = screen.getByTestId("local-models-mode-local");
+    expect(cloud).toHaveAttribute("aria-pressed", "true");
+    expect(local).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(local);
+    expect(onChange).toHaveBeenCalledWith("active_provider", "local");
+
+    fireEvent.click(cloud);
+    expect(onChange).toHaveBeenCalledWith("active_provider", "groq");
+  });
+
+  it("shows a choose-model banner when local is active but no installed model matches", async () => {
+    mockListOnly([gigaamNotInstalled]);
+    const first = renderPanel({
+      active_provider: "local",
+      local_backend: "legacy-backend",
+    });
+
+    const banner = await screen.findByTestId("local-models-choose-banner");
+    expect(banner).toHaveTextContent(/choose a model/i);
+    first.unmount();
+
+    // No banner when the active backend is actually installed.
+    resetMocks();
+    mockListOnly([
+      { ...gigaamInstalled, is_active: true },
+    ]);
+    render(
+      <LocalModelsPanel
+        config={makeConfig({
+          active_provider: "local",
+          local_backend: "gigaam-v4-rnnt-int8",
+        })}
+        onChange={vi.fn()}
+      />
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-list")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("local-models-choose-banner")).toBeNull();
+  });
+
+  it("downloads a model, renders progress events, and refreshes to Installed", async () => {
+    let installed = false;
+    let resolveInstall!: (info: LocalModelInfo) => void;
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return installed ? [gigaamInstalled] : [gigaamNotInstalled];
+      }
+      if (cmd === "local_model_install") {
+        return new Promise<LocalModelInfo>((resolve) => {
+          resolveInstall = (info: LocalModelInfo) => {
+            installed = true;
+            resolve(info);
+          };
+        });
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    await waitFor(() => expect(progressHandler).not.toBeNull());
+
+    fireEvent.click(
+      await screen.findByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install", {
+        id: "gigaam-v4-rnnt-int8",
+      });
+    });
+
+    const progressbar = await screen.findByTestId(
+      "local-model-progress-gigaam-v4-rnnt-int8"
+    );
+    expect(progressbar).toHaveAttribute("aria-valuenow", "0");
+
+    act(() => {
+      progressHandler!({
+        payload: { id: "gigaam-v4-rnnt-int8", bytes: 123_500_000, total: 247_000_000 },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-progress-gigaam-v4-rnnt-int8")
+      ).toHaveAttribute("aria-valuenow", "50");
+    });
+    expect(screen.getByTestId("local-model-gigaam-v4-rnnt-int8")).toHaveTextContent(
+      "Downloading 50% (123.5 / 247.0 MB)"
+    );
+
+    await act(async () => {
+      resolveInstall(gigaamInstalled);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-status-gigaam-v4-rnnt-int8")
+      ).toHaveTextContent("Installed");
+    });
+    expect(
+      screen.queryByTestId("local-model-progress-gigaam-v4-rnnt-int8")
+    ).toBeNull();
+    // List was re-fetched after install.
+    const listCalls = mockInvoke.mock.calls.filter(
+      ([cmd]) => cmd === "local_models_list"
+    );
+    expect(listCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("cancel button calls local_model_install_cancel and clears the download state", async () => {
+    let rejectInstall!: (reason: unknown) => void;
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [gigaamNotInstalled];
+      if (cmd === "local_model_install") {
+        return new Promise<LocalModelInfo>((_resolve, reject) => {
+          rejectInstall = reject;
+        });
+      }
+      if (cmd === "local_model_install_cancel") return undefined;
+      return undefined;
+    });
+
+    renderPanel();
+    fireEvent.click(
+      await screen.findByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    );
+
+    const cancelBtn = await screen.findByTestId(
+      "local-model-cancel-gigaam-v4-rnnt-int8"
+    );
+    fireEvent.click(cancelBtn);
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install_cancel", {
+        id: "gigaam-v4-rnnt-int8",
+      });
+    });
+
+    await act(async () => {
+      rejectInstall("Download cancelled");
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-download-gigaam-v4-rnnt-int8")
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("local-models-error")).toHaveTextContent(
+      "Download cancelled"
+    );
+  });
+
+  it("select calls local_model_set_active and updates config", async () => {
+    let active = false;
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return [
+          active ? { ...whisperInstalled, is_active: true } : whisperInstalled,
+        ];
+      }
+      if (cmd === "local_model_set_active") {
+        active = true;
+        return undefined;
+      }
+      return undefined;
+    });
+
+    const { onChange } = renderPanel();
+    fireEvent.click(
+      await screen.findByTestId("local-model-select-whisper-large-v3-turbo-int8")
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_set_active", {
+        id: "whisper-large-v3-turbo-int8",
+      });
+    });
+    expect(onChange).toHaveBeenCalledWith("local_backend", "whisper-large-v3-turbo-int8");
+    expect(onChange).toHaveBeenCalledWith("active_provider", "local");
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-active-whisper-large-v3-turbo-int8")
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("delete on the active model refreshes the list and resets config to cloud", async () => {
+    let removed = false;
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return removed
+          ? [gigaamNotInstalled]
+          : [{ ...whisperInstalled, is_active: true }];
+      }
+      if (cmd === "local_model_remove") {
+        removed = true;
+        return undefined;
+      }
+      return undefined;
+    });
+
+    const { onChange } = renderPanel({
+      active_provider: "local",
+      local_backend: "whisper-large-v3-turbo-int8",
+    });
+
+    fireEvent.click(
+      await screen.findByTestId("local-model-delete-whisper-large-v3-turbo-int8")
+    );
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_remove", {
+        id: "whisper-large-v3-turbo-int8",
+      });
+    });
+    expect(onChange).toHaveBeenCalledWith("active_provider", "groq");
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("local-model-whisper-large-v3-turbo-int8")
+      ).toBeNull();
+      expect(
+        screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
+      ).toBeInTheDocument();
+    });
+    const listCalls = mockInvoke.mock.calls.filter(
+      ([cmd]) => cmd === "local_models_list"
+    );
+    expect(listCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("import shows the concrete backend error (unknown layout / sha mismatch)", async () => {
+    const backendError =
+      "unknown model layout: expected nemo_transducer (encoder*.onnx, decoder*.onnx, joiner*.onnx, tokens.txt) or whisper (*encoder*.onnx, *decoder*.onnx, *tokens*.txt); found: foo.bin";
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [];
+      if (cmd === "local_model_import") throw backendError;
+      return undefined;
+    });
+
+    renderPanel();
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-import-input")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByTestId("local-models-import-input"), {
+      target: { value: "/tmp/broken-folder" },
+    });
+    fireEvent.click(screen.getByTestId("local-models-import-button"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_import", {
+        source: "/tmp/broken-folder",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-error")).toHaveTextContent(
+        backendError
+      );
+    });
+  });
+
+  it("import passes an https manifest URL through and refreshes on success", async () => {
+    let imported = false;
+
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return imported ? [gigaamNotInstalled, brokenModel] : [gigaamNotInstalled];
+      }
+      if (cmd === "local_model_import") {
+        imported = true;
+        return { ...brokenModel, status: { status: "installed", path: "/tmp/x", size: 10 } };
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-import-input")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByTestId("local-models-import-input"), {
+      target: { value: "https://example.com/model/manifest.json" },
+    });
+    fireEvent.click(screen.getByTestId("local-models-import-button"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_import", {
+        source: "https://example.com/model/manifest.json",
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-custom-broken")
+      ).toBeInTheDocument();
+    });
+    // Input is cleared after a successful import.
+    expect(screen.getByTestId("local-models-import-input")).toHaveValue("");
+  });
+});
+
+describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
+  function mockSettingsInvoke(
+    config: AppConfig,
+    models: LocalModelInfo[]
+  ) {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "get_config":
+          return config;
+        case "save_config":
+          return undefined;
+        case "list_audio_devices":
+          return [];
+        case "get_llm_providers":
+          return [];
+        case "get_visualization_themes":
+          return [];
+        case "local_models_list":
+          return models;
+        default:
+          return undefined;
+      }
+    });
+  }
+
+  async function renderLoadedSettings() {
+    render(<SettingsPage />);
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    });
+  }
+
+  const fieldLabels = () =>
+    Array.from(document.querySelectorAll(".settings-field-label")).map(
+      (el) => el.textContent
+    );
+
+  const getFieldControl = <T extends HTMLElement>(
+    labelText: string,
+    selector: string
+  ): T => {
+    const label = screen.getByText(labelText);
+    const field = label.closest(".settings-field");
+    const control = field?.querySelector(selector) as T | null;
+    expect(control).not.toBeNull();
+    return control as T;
+  };
+
+  beforeEach(() => {
+    resetMocks();
+    vi.clearAllMocks();
+    setupListen();
+  });
+
+  it("hides cloud fields and gates translate/language for an active GigaAM (translate=false)", async () => {
+    mockSettingsInvoke(
+      makeConfig({
+        active_provider: "local",
+        local_backend: "gigaam-v4-rnnt-int8",
+      }),
+      [{ ...gigaamInstalled, is_active: true }]
+    );
+
+    await renderLoadedSettings();
+    await screen.findByTestId("local-models-list");
+
+    // Cloud-only Provider fields are hidden in local mode.
+    const labels = fieldLabels();
+    expect(labels).not.toContain("Provider");
+    expect(labels).not.toContain("API Key");
+    expect(labels).not.toContain("Model");
+    expect(labels).not.toContain("Custom Endpoint URL (Advanced)");
+
+    // translate_to_english is disabled with an explanatory note.
+    await screen.findByTestId("setting-disabled-translate_to_english");
+    const translateCheckbox = getFieldControl<HTMLInputElement>(
+      "Translate to English",
+      'input[type="checkbox"]'
+    );
+    expect(translateCheckbox).toBeDisabled();
+    expect(
+      screen.getByTestId("setting-disabled-note-translate_to_english")
+    ).toHaveTextContent(
+      "Translate to English is not supported by the active local model."
+    );
+
+    // Language is restricted to auto + GigaAM's languages (ru, en).
+    const languageSelect = getFieldControl<HTMLSelectElement>(
+      "Language",
+      "select"
+    );
+    expect(languageSelect).not.toBeDisabled();
+    const values = Array.from(languageSelect.options).map((o) => o.value);
+    expect(values).toEqual(["auto", "ru", "en"]);
+    expect(screen.queryByRole("option", { name: "German" })).toBeNull();
+
+    // Local model management list remains visible.
+    expect(
+      screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+  });
+
+  it("keeps translate enabled for an active Whisper (translate=true) and restricts language to its languages", async () => {
+    mockSettingsInvoke(
+      makeConfig({
+        active_provider: "local",
+        local_backend: "whisper-large-v3-turbo-int8",
+      }),
+      [
+        {
+          ...whisperInstalled,
+          languages: ["ru", "en", "de"],
+          is_active: true,
+        },
+      ]
+    );
+
+    await renderLoadedSettings();
+    await screen.findByTestId("local-models-list");
+    await waitFor(() => {
+      const labels = fieldLabels();
+      expect(labels).not.toContain("API Key");
+    });
+
+    // Wait until the active model capabilities are fetched (list rendered).
+    const translateCheckbox = getFieldControl<HTMLInputElement>(
+      "Translate to English",
+      'input[type="checkbox"]'
+    );
+    await waitFor(() => {
+      expect(translateCheckbox).not.toBeDisabled();
+    });
+    expect(
+      screen.queryByTestId("setting-disabled-translate_to_english")
+    ).toBeNull();
+
+    const languageSelect = getFieldControl<HTMLSelectElement>(
+      "Language",
+      "select"
+    );
+    const values = Array.from(languageSelect.options).map((o) => o.value);
+    expect(values).toEqual(["auto", "ru", "en", "de"]);
+    expect(screen.queryByRole("option", { name: "French" })).toBeNull();
+  });
+
+  it("disables translate and language with a note when local is active but no installed model matches", async () => {
+    mockSettingsInvoke(
+      makeConfig({
+        active_provider: "local",
+        local_backend: "legacy-backend",
+      }),
+      [gigaamNotInstalled]
+    );
+
+    await renderLoadedSettings();
+    await screen.findByTestId("local-models-choose-banner");
+
+    await screen.findByTestId("setting-disabled-translate_to_english");
+    const languageWrapper = await screen.findByTestId(
+      "setting-disabled-language"
+    );
+    expect(languageWrapper).toBeInTheDocument();
+    expect(
+      screen.getByTestId("setting-disabled-note-language")
+    ).toHaveTextContent(
+      "Select an installed local model to use this setting."
+    );
+    expect(
+      screen.getByTestId("setting-disabled-note-translate_to_english")
+    ).toHaveTextContent(
+      "Select an installed local model to use this setting."
+    );
+  });
+
+  it("keeps cloud fields, translate and full language options unchanged in cloud mode", async () => {
+    mockSettingsInvoke(
+      makeConfig({ active_provider: "groq" }),
+      [{ ...gigaamInstalled }]
+    );
+
+    await renderLoadedSettings();
+    await screen.findByTestId("local-models-list");
+
+    const labels = fieldLabels();
+    expect(labels).toContain("Provider");
+    expect(labels).toContain("API Key");
+    expect(labels).toContain("Model");
+    expect(labels).toContain("Custom Endpoint URL (Advanced)");
+
+    const translateCheckbox = getFieldControl<HTMLInputElement>(
+      "Translate to English",
+      'input[type="checkbox"]'
+    );
+    expect(translateCheckbox).not.toBeDisabled();
+    expect(
+      screen.queryByTestId("setting-disabled-translate_to_english")
+    ).toBeNull();
+
+    const languageSelect = getFieldControl<HTMLSelectElement>(
+      "Language",
+      "select"
+    );
+    const values = Array.from(languageSelect.options).map((o) => o.value);
+    expect(values).toContain("de");
+    expect(values).toContain("fr");
+    expect(languageSelect).not.toBeDisabled();
+
+    // Local models list remains available for management in cloud mode.
+    expect(
+      screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+  });
+});

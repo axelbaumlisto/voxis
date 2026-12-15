@@ -15,8 +15,9 @@ import ShortcutBindingList from "../components/settings/ShortcutBindingList";
 import OverlayBackendSelector from "../components/settings/OverlayBackendSelector";
 import PasteShortcutCheckboxes from "../components/settings/PasteShortcutCheckboxes";
 import ProviderSelect from "../components/settings/ProviderSelect";
+import LocalModelsPanel from "../components/settings/LocalModelsPanel";
 import ThemeSelect from "../components/settings/ThemeSelect";
-import { AppConfig } from "../lib/commands";
+import { AppConfig, LocalModelInfo } from "../lib/commands";
 import { SettingOption, WidgetType } from "../lib/settingsRegistry";
 
 /**
@@ -48,6 +49,8 @@ export interface CustomWidgetProps {
     defaultModel: string
   ) => void;
   onModelChange?: (modelId: string) => void;
+  /** Called by LocalModelsPanel after it refreshes the model list. */
+  onLocalModelsChange?: (models: LocalModelInfo[]) => void;
 }
 
 /**
@@ -143,6 +146,7 @@ export function renderCustomWidget(
     onChange,
     onProviderChange,
     onModelChange,
+    onLocalModelsChange,
   } = props;
 
   switch (name) {
@@ -154,6 +158,14 @@ export function renderCustomWidget(
           apiUrl={config.llm.api_url}
           onProviderChange={onProviderChange ?? (() => {})}
           onModelChange={onModelChange ?? (() => {})}
+        />
+      );
+    case "local-models-panel":
+      return (
+        <LocalModelsPanel
+          config={config}
+          onChange={(key, value) => onChange(key, value)}
+          onModelsChange={onLocalModelsChange}
         />
       );
     case "theme-select":
