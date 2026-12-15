@@ -50,7 +50,7 @@ tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 # adapter lives in `hotkey/mod.rs`. voxis-core has zero Tauri dependency at
 # all now (Task 1b's deferred Task-1a minor M1 replaced
 # `AppPaths::new(&AppHandle)` with the tauri-free `AppPaths::for_desktop()`).
-voxis-core = { path = "../crates/voxis-core", features = ["rdev"] }
+voxis-core = { path = "../crates/voxis-core", features = ["rdev", "local-asr"] }
 
 # Parsing
 # (rusqlite/rust-ini/regex moved to voxis-core with config/storage in Task

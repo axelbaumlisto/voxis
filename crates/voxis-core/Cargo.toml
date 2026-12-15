@@ -3,6 +3,12 @@ name = "voxis-core"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.77.2"
+# NOTE (local-asr): the `rust-version` above is the MSRV of the default
+# (no-feature) build, including iOS. Enabling the optional `local-asr`
+# feature raises the *effective* MSRV of that build: `sherpa-onnx-sys`
+# pulls build-dep `zip` 9 (needs rustc >= 1.88), and `rubato` 5.x declares
+# `rust-version = 1.87`. `cargo check -p voxis-core` without features stays
+# on 1.77.2; desktop builds enable the feature and therefore require >= 1.88.
 description = "Pure-Rust core (config + storage + transcription + llm + learning + hotkey/guard logic) for Voxis, buildable for iOS with no Tauri/desktop deps"
 license = "MIT"
 
@@ -85,9 +91,21 @@ base64 = "0.23"
 # `#[derive(Zeroize, ZeroizeOnDrop)]`.
 zeroize = { version = "1.8.2", features = ["derive"] }
 
+# Optional local ASR stack (`transcription::local`), gated behind the
+# `local-asr` feature below (desktop only; iOS build never enables it).
+# `sherpa-onnx` 2.0.4 uses its default `static` feature (prebuilt static
+# libs downloaded anonymously from GitHub Releases — see
+# research/local-asr/G0-report.md for the linkage spike). `rubato` 5.x is
+# the samplerate converter used by `local::audio`; `tokio` backs the host's
+# spawn_blocking/timeout (features merged with the dev-dep below).
+sherpa-onnx = { version = "2.0.4", optional = true }
+rubato = { version = "5.1.1", optional = true }
+tokio = { version = "1", features = ["rt", "time", "sync"], optional = true }
+
 [features]
 rdev = ["dep:rdev"]
 test-utils = ["dep:tempfile"]
+local-asr = ["dep:sherpa-onnx", "dep:rubato", "dep:tokio"]
 
 [dev-dependencies]
 # Unconditional here so voxis-core's own `cargo test` always has it,
