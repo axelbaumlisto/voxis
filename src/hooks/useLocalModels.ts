@@ -291,9 +291,18 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
     [refresh]
   );
 
-  const verify = useCallback(async (id: string): Promise<void> => {
-    await verifyLocalModel(id);
-  }, []);
+  const verify = useCallback(
+    async (id: string): Promise<void> => {
+      try {
+        await verifyLocalModel(id);
+      } finally {
+        // Refresh even on failure: the backend clears a stale `.verified`
+        // marker when verification fails, and the list carries the flag.
+        await refresh();
+      }
+    },
+    [refresh]
+  );
 
   const value = useMemo<LocalModelsService>(
     () => ({

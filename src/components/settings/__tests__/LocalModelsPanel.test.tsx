@@ -52,6 +52,7 @@ const gigaamInstalled: LocalModelInfo = {
     status: "installed",
     path: "/tmp/models/gigaam-v4-rnnt-int8",
     size: 247_000_000,
+    verified: true,
   },
 };
 
@@ -66,9 +67,20 @@ const whisperInstalled: LocalModelInfo = {
     status: "installed",
     path: "/tmp/models/whisper-large-v3-turbo-int8",
     size: 1_040_000_000,
+    verified: false,
   },
   is_active: false,
   is_builtin: true,
+};
+
+const whisperInstalledVerified: LocalModelInfo = {
+  ...whisperInstalled,
+  status: {
+    status: "installed",
+    path: "/tmp/models/whisper-large-v3-turbo-int8",
+    size: 1_040_000_000,
+    verified: true,
+  },
 };
 
 const brokenModel: LocalModelInfo = {
@@ -421,13 +433,19 @@ describe("LocalModelsPanel", () => {
     ).toBeDisabled();
   });
 
-  it("verify success shows Checking then Verified badge", async () => {
+  it("verify success shows Checking then Verified badge via refreshed list", async () => {
+    let verified = false;
     let resolveVerify!: () => void;
     mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "local_models_list") return [whisperInstalled];
+      if (cmd === "local_models_list") {
+        return [verified ? whisperInstalledVerified : whisperInstalled];
+      }
       if (cmd === "local_model_verify") {
         return new Promise<void>((resolve) => {
-          resolveVerify = resolve;
+          resolveVerify = () => {
+            verified = true;
+            resolve();
+          };
         });
       }
       return undefined;
@@ -461,6 +479,48 @@ describe("LocalModelsPanel", () => {
     });
     expect(verifyBtn).not.toBeDisabled();
     expect(verifyBtn).toHaveTextContent("Verify");
+    // Verify refreshes the list so the badge comes from backend state, not
+    // component-local memory.
+    const listCalls = mockInvoke.mock.calls.filter(
+      ([cmd]) => cmd === "local_models_list"
+    );
+    expect(listCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("shows the Verified badge from list state and it survives remounts", async () => {
+    mockListOnly([whisperInstalledVerified]);
+    const { unmount } = renderPanel();
+    expect(
+      await screen.findByTestId(
+        "local-model-verified-whisper-large-v3-turbo-int8"
+      )
+    ).toHaveTextContent("Verified ✓");
+    // No verify click was needed: the flag came from local_models_list.
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "local_model_verify",
+      expect.anything()
+    );
+
+    unmount();
+    mockInvoke.mockClear();
+    mockListOnly([whisperInstalledVerified]);
+    renderPanel();
+    expect(
+      await screen.findByTestId(
+        "local-model-verified-whisper-large-v3-turbo-int8"
+      )
+    ).toHaveTextContent("Verified ✓");
+  });
+
+  it("does not show the Verified badge for an installed but unverified model", async () => {
+    mockListOnly([whisperInstalled]);
+    renderPanel();
+    expect(
+      await screen.findByTestId("local-model-status-whisper-large-v3-turbo-int8")
+    ).toHaveTextContent("Installed");
+    expect(
+      screen.queryByTestId("local-model-verified-whisper-large-v3-turbo-int8")
+    ).toBeNull();
   });
 
   it("verify failure shows a per-card error and no Verified badge", async () => {
@@ -802,7 +862,15 @@ describe("LocalModelsPanel", () => {
       }
       if (cmd === "local_model_import") {
         imported = true;
-        return { ...brokenModel, status: { status: "installed", path: "/tmp/x", size: 10 } };
+        return {
+          ...brokenModel,
+          status: {
+            status: "installed",
+            path: "/tmp/x",
+            size: 10,
+            verified: true,
+          },
+        };
       }
       return undefined;
     });
@@ -1331,6 +1399,7 @@ describe("LocalModelsProvider service + global indicator", () => {
         status: "installed",
         path: "/tmp/models/url-imported-model",
         size: 1_000,
+        verified: true,
       },
     };
     let imported = false;

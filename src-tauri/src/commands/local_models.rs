@@ -52,7 +52,14 @@ pub struct LocalModelCapabilities {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum LocalModelStatus {
     NotInstalled,
-    Installed { path: String, size: u64 },
+    Installed {
+        path: String,
+        size: u64,
+        /// True when the model carries a fresh `.verified` marker (written by
+        /// install/import/verify); persists across restarts until the manifest
+        /// changes or verification fails.
+        verified: bool,
+    },
     Broken { reason: String },
     Downloading { bytes: u64, total: u64 },
 }
@@ -129,9 +136,14 @@ fn store_error(err: StoreError) -> String {
 fn status_to_dto(status: ModelStatus) -> LocalModelStatus {
     match status {
         ModelStatus::NotInstalled => LocalModelStatus::NotInstalled,
-        ModelStatus::Installed { path, size } => LocalModelStatus::Installed {
+        ModelStatus::Installed {
+            path,
+            size,
+            verified,
+        } => LocalModelStatus::Installed {
             path: path.to_string_lossy().into_owned(),
             size,
+            verified,
         },
         ModelStatus::Broken { reason } => LocalModelStatus::Broken { reason },
     }
@@ -520,7 +532,11 @@ pub fn local_model_remove(
 
 /// Core set-active routine, decoupled from Tauri state so it can be
 /// unit-tested. Propagates config load errors instead of defaulting (F5).
-pub(crate) fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), String> {
+///
+/// Integrity is re-verified (manifest + every file's size/sha256 on a blocking
+/// thread) *before* touching config: activating a tampered/broken model is
+/// refused with a readable error and the stored config stays unchanged (F8).
+pub(crate) async fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), String> {
     let store = ModelStore::new(models_dir(paths));
     let models = store.list().map_err(store_error)?;
     let model = models
@@ -530,6 +546,13 @@ pub(crate) fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), String> {
     if !matches!(model.status, ModelStatus::Installed { .. }) {
         return Err(format!("model '{id}' is not installed"));
     }
+
+    // A 1 GB model takes a couple of seconds to hash: keep it off the async
+    // runtime with spawn_blocking. A failed verify aborts before any config
+    // read/save, so the previously active backend is left untouched.
+    run_verify(models_dir(paths), id.to_string())
+        .await
+        .map_err(|err| format!("cannot activate model '{id}': verification failed: {err}"))?;
 
     let config_storage = ConfigSqliteStorage::new(paths.config_db());
     let mut config = config_storage
@@ -541,11 +564,11 @@ pub(crate) fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Make an installed model the active local backend.
+/// Make an installed model the active local backend (verifies integrity first).
 #[tauri::command]
 #[specta::specta]
-pub fn local_model_set_active(id: String, paths: State<'_, AppPaths>) -> Result<(), String> {
-    run_set_active(paths.inner(), &id)
+pub async fn local_model_set_active(id: String, paths: State<'_, AppPaths>) -> Result<(), String> {
+    run_set_active(paths.inner(), &id).await
 }
 
 #[cfg(test)]
@@ -619,7 +642,7 @@ mod tests {
         assert!(!imported.is_builtin);
         assert!(matches!(
             imported.status,
-            LocalModelStatus::Installed { .. }
+            LocalModelStatus::Installed { verified: true, .. }
         ));
         assert!(imported.capabilities.translate);
     }
@@ -852,15 +875,15 @@ mod tests {
         assert_eq!(loaded.api_url_override, expected.api_url_override);
     }
 
-    #[test]
-    fn set_active_preserves_cloud_config_fields() {
+    #[tokio::test]
+    async fn set_active_preserves_cloud_config_fields() {
         let (_dir, paths) = temp_paths();
         install_importable_model(&paths, "preserve-model");
         let storage = ConfigSqliteStorage::new(paths.config_db());
         let original = cloud_config_with_secret_fields();
         storage.save(&original).unwrap();
 
-        run_set_active(&paths, "preserve-model").unwrap();
+        run_set_active(&paths, "preserve-model").await.unwrap();
 
         let loaded = storage.load().unwrap();
         assert_eq!(loaded.active_provider, "local");
@@ -868,14 +891,14 @@ mod tests {
         assert_cloud_fields_preserved(&loaded, &original);
     }
 
-    #[test]
-    fn remove_active_model_preserves_cloud_config_fields() {
+    #[tokio::test]
+    async fn remove_active_model_preserves_cloud_config_fields() {
         let (_dir, paths) = temp_paths();
         install_importable_model(&paths, "remove-model");
         let storage = ConfigSqliteStorage::new(paths.config_db());
         let original = cloud_config_with_secret_fields();
         storage.save(&original).unwrap();
-        run_set_active(&paths, "remove-model").unwrap();
+        run_set_active(&paths, "remove-model").await.unwrap();
         assert_eq!(storage.load().unwrap().active_provider, "local");
 
         run_remove(&paths, "remove-model", Arc::new(NoopUnloader)).unwrap();
@@ -886,16 +909,62 @@ mod tests {
         assert_cloud_fields_preserved(&loaded, &original);
     }
 
-    #[test]
-    fn set_active_propagates_config_load_error() {
+    #[tokio::test]
+    async fn set_active_propagates_config_load_error() {
         let (_dir, paths) = temp_paths();
         install_importable_model(&paths, "load-error-model");
         // Corrupt config.db so load() errors instead of defaulting + saving.
         std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
 
-        let err = run_set_active(&paths, "load-error-model").unwrap_err();
+        let err = run_set_active(&paths, "load-error-model").await.unwrap_err();
         assert!(err.contains("failed to load config"), "unexpected: {err}");
         assert!(models_dir(&paths).join("load-error-model").exists());
+    }
+
+    #[tokio::test]
+    async fn set_active_verifies_and_rejects_tampered_model_without_changing_config() {
+        let (_dir, paths) = temp_paths();
+        install_importable_model(&paths, "tampered-model");
+        let storage = ConfigSqliteStorage::new(paths.config_db());
+        let original = cloud_config_with_secret_fields();
+        storage.save(&original).unwrap();
+
+        // Same-size tamper: list() status stays Installed, but the full
+        // verify (sha256) in set_active must reject it.
+        let encoder = models_dir(&paths).join("tampered-model/tiny-encoder.onnx");
+        assert_eq!(std::fs::metadata(&encoder).unwrap().len(), b"encoder-bytes".len() as u64);
+        std::fs::write(&encoder, b"tampered-byte").unwrap();
+
+        let err = run_set_active(&paths, "tampered-model").await.unwrap_err();
+        assert!(err.contains("verification failed"), "unexpected: {err}");
+        assert!(err.contains("tiny-encoder.onnx"), "unexpected: {err}");
+
+        let loaded = storage.load().unwrap();
+        assert_eq!(loaded.active_provider, original.active_provider);
+        assert_eq!(loaded.local_backend, original.local_backend);
+        assert_eq!(loaded.api_key, original.api_key);
+    }
+
+    #[tokio::test]
+    async fn set_active_rejects_missing_and_unknown_models() {
+        let (_dir, paths) = temp_paths();
+        let storage = ConfigSqliteStorage::new(paths.config_db());
+        let original = cloud_config_with_secret_fields();
+        storage.save(&original).unwrap();
+
+        // Catalog model that is not installed.
+        let err = run_set_active(&paths, "gigaam-v4-rnnt-int8")
+            .await
+            .unwrap_err();
+        assert!(err.contains("not installed"), "unexpected: {err}");
+
+        // Unknown id.
+        let err = run_set_active(&paths, "no-such-model").await.unwrap_err();
+        assert!(err.contains("unknown model"), "unexpected: {err}");
+
+        let loaded = storage.load().unwrap();
+        assert_eq!(loaded.active_provider, original.active_provider);
+        assert_eq!(loaded.local_backend, original.local_backend);
     }
 
     fn url_import_manifest_json(id: &str, body: &[u8], file_url: &str) -> String {

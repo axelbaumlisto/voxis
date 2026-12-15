@@ -21,8 +21,8 @@ pub use downloads::{
     AlreadyDownloading, DownloadInfo, DownloadKind, DownloadSlot, DownloadsRegistry,
 };
 pub use manifest::{
-    catalog, find_in_catalog, LocalModelManifest, ManifestError, ModelCapabilities, ModelFile,
-    RuntimeConfig,
+    catalog, catalog_from_str, find_in_catalog, LocalModelManifest, ManifestError,
+    ModelCapabilities, ModelFile, RuntimeConfig,
 };
 pub use store::{
     sha256_file, LocalModelInfo, ModelStatus, ModelStore, ModelUnloader, NoopUnloader, StoreError,

@@ -19,7 +19,7 @@ interface MockModel {
   capabilities: { translate: boolean };
   status:
     | { status: "not_installed" }
-    | { status: "installed"; path: string; size: number }
+    | { status: "installed"; path: string; size: number; verified: boolean }
     | { status: "broken"; reason: string }
     | { status: "downloading"; bytes: number; total: number };
   is_active: boolean;
@@ -98,6 +98,7 @@ const gigaamInstalled: MockModel = {
     status: "installed",
     path: "/models/gigaam-v4-rnnt-int8",
     size: 247_000_000,
+    verified: true,
   },
 };
 
@@ -112,6 +113,7 @@ const whisperInstalledActive: MockModel = {
     status: "installed",
     path: "/models/whisper-large-v3-turbo",
     size: 1_040_000_000,
+    verified: true,
   },
   is_active: true,
   is_builtin: true,
@@ -193,6 +195,7 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
                         status: "installed",
                         path: `/models/${id}`,
                         size: model.size_bytes,
+                        verified: true,
                       },
                     }
                   : model
@@ -214,8 +217,18 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
               return undefined;
             }
 
-            case "local_model_verify":
+            case "local_model_verify": {
+              const id: string = args?.id ?? "";
+              currentModels = currentModels.map((model) =>
+                model.id === id && model.status.status === "installed"
+                  ? {
+                      ...model,
+                      status: { ...model.status, verified: true },
+                    }
+                  : model
+              );
               return null;
+            }
 
             case "local_model_set_active": {
               const id: string = args?.id ?? "";

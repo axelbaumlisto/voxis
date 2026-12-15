@@ -262,16 +262,50 @@ fn is_https_url(url: &str) -> bool {
     url.starts_with("https://") && url.len() > "https://".len()
 }
 
+/// Parse and validate a catalog JSON array, skipping invalid entries.
+///
+/// A malformed top-level document or an individual entry with schema /
+/// validation errors is logged via `tracing::error` and omitted instead of
+/// panicking the app (F6): one bad catalog record must not crash startup or
+/// hide every other model.
+pub fn catalog_from_str(src: &str) -> Vec<LocalModelManifest> {
+    let values: Vec<serde_json::Value> = match serde_json::from_str(src) {
+        Ok(values) => values,
+        Err(err) => {
+            tracing::error!(error = %err, "local model catalog is not valid JSON; ignoring catalog");
+            return Vec::new();
+        }
+    };
+    values
+        .into_iter()
+        .filter_map(|value| {
+            let id = value
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("<unknown>")
+                .to_string();
+            match serde_json::from_value::<LocalModelManifest>(value) {
+                Ok(manifest) => match manifest.validate() {
+                    Ok(()) => Some(manifest),
+                    Err(err) => {
+                        tracing::error!(id = %id, error = %err, "skipping invalid local model catalog entry");
+                        None
+                    }
+                },
+                Err(err) => {
+                    tracing::error!(id = %id, error = %err, "skipping invalid local model catalog entry");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 /// Parse and validate the bundled catalog (`include_str!("catalog.json")`).
+///
+/// Invalid entries are skipped and logged (see [`catalog_from_str`]).
 pub fn catalog() -> Vec<LocalModelManifest> {
-    let entries: Vec<LocalModelManifest> = serde_json::from_str(include_str!("catalog.json"))
-        .expect("bundled catalog.json must be valid JSON matching the manifest schema");
-    for entry in &entries {
-        entry.validate().unwrap_or_else(|e| {
-            panic!("bundled catalog entry '{}' is invalid: {e}", entry.id)
-        });
-    }
-    entries
+    catalog_from_str(include_str!("catalog.json"))
 }
 
 /// Look up a catalog entry by id.
@@ -641,6 +675,34 @@ mod tests {
             LocalModelManifest::parse("{not json"),
             Err(ManifestError::Json(_))
         ));
+    }
+
+    #[test]
+    fn catalog_from_str_skips_broken_entries_and_keeps_valid_ones() {
+        let valid = valid_manifest_json();
+        let mut broken = valid_manifest_json();
+        broken["id"] = json!("broken-entry");
+        broken["schema"] = json!(99);
+        let mut malformed = valid_manifest_json();
+        malformed["id"] = json!("malformed-entry");
+        malformed["files"][0]["path"] = json!("../escape");
+        let src = json!([valid, broken, malformed]).to_string();
+
+        let entries = catalog_from_str(&src);
+        assert_eq!(entries.len(), 1, "broken entries must be skipped: {entries:?}");
+        assert_eq!(entries[0].id, "gigaam-v4-rnnt-int8");
+    }
+
+    #[test]
+    fn catalog_from_str_handles_invalid_json_without_panicking() {
+        assert!(catalog_from_str("{not json").is_empty());
+        assert!(catalog_from_str("{}").is_empty());
+        // An entry missing required fields is skipped; a valid sibling remains.
+        let valid = valid_manifest_json();
+        let src = json!([valid, { "id": "missing-fields" }]).to_string();
+        let entries = catalog_from_str(&src);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "gigaam-v4-rnnt-int8");
     }
 
     #[test]

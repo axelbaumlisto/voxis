@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -30,7 +31,13 @@ use super::manifest::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelStatus {
     NotInstalled,
-    Installed { path: PathBuf, size: u64 },
+    Installed {
+        path: PathBuf,
+        size: u64,
+        /// True when a `.verified` marker exists whose stored manifest sha256
+        /// matches the current `manifest.json` (written by install/import/verify).
+        verified: bool,
+    },
     Broken { reason: String },
 }
 
@@ -169,7 +176,11 @@ impl ModelStore {
             let status = match disk_by_folder.get(cat.id.as_str()) {
                 None => ModelStatus::NotInstalled,
                 Some(disk_model) => match &disk_model.parsed {
-                    Ok(m) if m.id == cat.id => status_from_verified_dir(&disk_model.dir, m),
+                    Ok(m) if m.id == cat.id => status_from_verified_dir(
+                        &disk_model.dir,
+                        m,
+                        disk_model.manifest_sha.as_deref(),
+                    ),
                     Ok(m) => ModelStatus::Broken {
                         reason: format!(
                             "manifest id '{}' does not match folder '{}'",
@@ -210,7 +221,11 @@ impl ModelStore {
                             ),
                         }
                     } else {
-                        status_from_verified_dir(&disk_model.dir, m)
+                        status_from_verified_dir(
+                            &disk_model.dir,
+                            m,
+                            disk_model.manifest_sha.as_deref(),
+                        )
                     };
                     LocalModelInfo {
                         id: disk_model.folder.clone(),
@@ -307,9 +322,11 @@ impl ModelStore {
         let target = self.dir.join(&manifest.id);
         let manifest_json =
             serde_json::to_string_pretty(&manifest).map_err(|e| StoreError::Json(e.to_string()))?;
+        let manifest_sha = sha256_hex_bytes(manifest_json.as_bytes());
         let copy_result = (|| -> Result<(), StoreError> {
             copy_dir_all(src, &target, 0)?;
             fs::write(target.join("manifest.json"), &manifest_json)?;
+            write_verify_marker(&target, &manifest_sha)?;
             Ok(())
         })();
         if let Err(err) = copy_result {
@@ -441,7 +458,19 @@ impl ModelStore {
                 manifest.id
             )));
         }
-        verify_manifest_files_on_disk(&dir, &manifest)
+        match verify_manifest_files_on_disk(&dir, &manifest) {
+            Ok(()) => {
+                let manifest_sha = sha256_hex_bytes(text.as_bytes());
+                write_verify_marker(&dir, &manifest_sha)?;
+                Ok(())
+            }
+            Err(err) => {
+                // A failed verification invalidates any previous marker so the
+                // list stops reporting the model as verified.
+                let _ = fs::remove_file(dir.join(VERIFY_MARKER_FILE));
+                Err(err)
+            }
+        }
     }
 
     /// Remove an installed model directory.
@@ -526,10 +555,10 @@ impl ModelStore {
         let target = self.dir.join(id);
         let old = self.dir.join(format!("{id}.old"));
         fs::create_dir_all(&self.dir)?;
-        // Clean up a stale backup left by an interrupted swap.
-        if old.exists() {
-            fs::remove_dir_all(&old)?;
-        }
+        // Clean up a stale backup left by an interrupted swap. If the
+        // directory cannot be removed (e.g. locked read-only files), move it
+        // aside to `<id>.old-<timestamp>` and continue with the install (F7).
+        cleanup_stale_old_backup(&old)?;
 
         let total = manifest
             .files
@@ -654,11 +683,21 @@ impl ModelStore {
         // complete model folder atomically.
         let manifest_json =
             serde_json::to_string_pretty(manifest).map_err(|e| StoreError::Json(e.to_string()))?;
-        fs::write(tmp.join("manifest.json"), manifest_json)?;
+        let manifest_sha = sha256_hex_bytes(manifest_json.as_bytes());
+        fs::write(tmp.join("manifest.json"), &manifest_json)?;
+        write_verify_marker(tmp, &manifest_sha)?;
 
         // Atomic swap: move the existing model aside, publish the verified
         // temp dir at `target`, then drop the backup. On rename failure the
         // old model is restored.
+        //
+        // F9 note: between the two renames below the model id is briefly
+        // absent from disk. A host that has the engine cached keeps serving
+        // from memory (the cached engine is not affected); a cold load that
+        // races this window can observe `ModelNotInstalled` and succeeds on
+        // retry once the swap completes. The window is two metadata-only
+        // renames, so callers should treat `ModelNotInstalled` during a
+        // reinstall as transient and retry.
         if target.exists() {
             fs::rename(&target, &old)?;
             if let Err(err) = fs::rename(tmp, &target) {
@@ -689,9 +728,15 @@ impl ModelStore {
                 continue;
             }
             let folder = entry.file_name().to_string_lossy().into_owned();
-            // Hidden folders are reserved; `*.tmp` are in-flight downloads and
-            // `*.old` are swap backups (skipped even if they contain a manifest).
-            if folder.starts_with('.') || folder.ends_with(".tmp") || folder.ends_with(".old") {
+            // Hidden folders are reserved; `*.tmp` are in-flight downloads,
+            // `*.old` are swap backups and `*.old-<timestamp>` are stale backups
+            // moved aside when deletion failed (skipped even if they contain a
+            // manifest).
+            if folder.starts_with('.')
+                || folder.ends_with(".tmp")
+                || folder.ends_with(".old")
+                || is_old_backup_folder(&folder)
+            {
                 continue;
             }
             let dir = entry.path();
@@ -699,13 +744,22 @@ impl ModelStore {
             if !manifest_path.is_file() {
                 continue;
             }
-            let parsed = fs::read_to_string(&manifest_path)
-                .map_err(|e| format!("failed to read manifest.json: {e}"))
-                .and_then(|s| LocalModelManifest::parse(&s).map_err(|e| e.to_string()));
+            let raw = fs::read_to_string(&manifest_path);
+            let (parsed, manifest_sha) = match raw {
+                Ok(raw) => (
+                    LocalModelManifest::parse(&raw).map_err(|e| e.to_string()),
+                    Some(sha256_hex_bytes(raw.as_bytes())),
+                ),
+                Err(e) => (
+                    Err(format!("failed to read manifest.json: {e}")),
+                    None,
+                ),
+            };
             out.push(DiskModel {
                 folder,
                 dir,
                 parsed,
+                manifest_sha,
             });
         }
         out.sort_by(|a, b| a.folder.cmp(&b.folder));
@@ -734,15 +788,119 @@ struct DiskModel {
     folder: String,
     dir: PathBuf,
     parsed: Result<LocalModelManifest, String>,
+    /// SHA-256 of the raw `manifest.json` bytes, used to validate `.verified`.
+    manifest_sha: Option<String>,
 }
 
-fn status_from_verified_dir(dir: &Path, manifest: &LocalModelManifest) -> ModelStatus {
+fn status_from_verified_dir(
+    dir: &Path,
+    manifest: &LocalModelManifest,
+    manifest_sha: Option<&str>,
+) -> ModelStatus {
     match verify_dir_sizes(dir, manifest) {
-        Ok(size) => ModelStatus::Installed {
-            path: dir.to_path_buf(),
-            size,
-        },
+        Ok(size) => {
+            let verified = manifest_sha
+                .map(|sha| verify_marker_matches(dir, sha))
+                .unwrap_or(false);
+            ModelStatus::Installed {
+                path: dir.to_path_buf(),
+                size,
+                verified,
+            }
+        }
         Err(reason) => ModelStatus::Broken { reason },
+    }
+}
+
+/// Persistent verification marker written into `<models>/<id>/.verified`
+/// after a successful install/import/verify. It ties the verified state to the
+/// exact `manifest.json` content: if the manifest changes (e.g. a manual edit
+/// or a different installed version), the marker is stale and `verified` is
+/// reported as `false` until verified again.
+const VERIFY_MARKER_FILE: &str = ".verified";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct VerifyMarker {
+    manifest_sha256: String,
+    verified_at: u64,
+}
+
+fn verify_marker_matches(dir: &Path, manifest_sha256: &str) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join(VERIFY_MARKER_FILE)) else {
+        return false;
+    };
+    match serde_json::from_str::<VerifyMarker>(&text) {
+        Ok(marker) => marker.manifest_sha256 == manifest_sha256,
+        Err(_) => false,
+    }
+}
+
+fn write_verify_marker(dir: &Path, manifest_sha256: &str) -> Result<(), StoreError> {
+    let verified_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let marker = VerifyMarker {
+        manifest_sha256: manifest_sha256.to_string(),
+        verified_at,
+    };
+    let json = serde_json::to_string(&marker).map_err(|e| StoreError::Json(e.to_string()))?;
+    fs::write(dir.join(VERIFY_MARKER_FILE), json)?;
+    Ok(())
+}
+
+fn sha256_hex_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// `<id>.old-<unix_timestamp>` fallback backups created when a stale `.old`
+/// directory could not be removed (F7).
+fn is_old_backup_folder(name: &str) -> bool {
+    let Some((_, ts)) = name.rsplit_once(".old-") else {
+        return false;
+    };
+    !ts.is_empty() && ts.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn cleanup_stale_old_backup(old: &Path) -> Result<(), StoreError> {
+    if !old.exists() {
+        return Ok(());
+    }
+    match fs::remove_dir_all(old) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            // F7: a stale `.old` must never block a install/reinstall. Move it
+            // aside (best-effort) and continue; the scan ignores such backups.
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let mut backup = old.as_os_str().to_os_string();
+            backup.push(format!("-{ts}"));
+            let backup = PathBuf::from(backup);
+            match fs::rename(old, &backup) {
+                Ok(()) => tracing::warn!(
+                    path = %old.display(),
+                    backup = %backup.display(),
+                    error = %err,
+                    "failed to delete stale .old backup; moved it aside"
+                ),
+                Err(rename_err) => tracing::warn!(
+                    path = %old.display(),
+                    error = %err,
+                    rename_error = %rename_err,
+                    "failed to delete or move aside stale .old backup; continuing"
+                ),
+            }
+            Ok(())
+        }
     }
 }
 
@@ -3405,6 +3563,7 @@ mod tests {
             ModelStatus::Installed {
                 path: dir.path().join("user-model"),
                 size: 3,
+                verified: false,
             }
         );
         assert_eq!(installed.size_bytes, 3);
@@ -3465,7 +3624,321 @@ mod tests {
             ModelStatus::Installed {
                 path: dir.path().join("gigaam-v4-rnnt-int8"),
                 size: body.len() as u64,
+                verified: false,
             }
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // verified marker (R3)
+    // -----------------------------------------------------------------------
+
+    fn installed_verified_flag(dir: &Path, id: &str) -> Option<bool> {
+        let store = ModelStore::new(dir);
+        store.list().unwrap().into_iter().find_map(|info| {
+            if info.id != id {
+                return None;
+            }
+            match info.status {
+                ModelStatus::Installed { verified, .. } => Some(verified),
+                _ => None,
+            }
+        })
+    }
+
+    fn write_marker(dir: &Path, id: &str, manifest_sha: &str, ts: u64) {
+        let marker = VerifyMarker {
+            manifest_sha256: manifest_sha.to_string(),
+            verified_at: ts,
+        };
+        write_file(
+            &dir.join(id).join(VERIFY_MARKER_FILE),
+            serde_json::to_string(&marker).unwrap().as_bytes(),
+        );
+    }
+
+    #[test]
+    fn verify_writes_persistent_marker_and_list_reports_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest("verify-persist", vec![file_entry("encoder.onnx", b"abc", None)]);
+        let manifest_json = serde_json::to_string(&manifest).unwrap();
+        write_file(
+            &dir.path().join("verify-persist/manifest.json"),
+            manifest_json.as_bytes(),
+        );
+        write_file(&dir.path().join("verify-persist/encoder.onnx"), b"abc");
+
+        // No marker yet -> installed but not verified.
+        assert_eq!(installed_verified_flag(dir.path(), "verify-persist"), Some(false));
+
+        store.verify("verify-persist").unwrap();
+        let marker_path = dir.path().join("verify-persist/.verified");
+        let marker: VerifyMarker =
+            serde_json::from_str(&std::fs::read_to_string(&marker_path).unwrap()).unwrap();
+        assert_eq!(
+            marker.manifest_sha256,
+            sha256_hex(manifest_json.as_bytes())
+        );
+        assert!(marker.verified_at > 0);
+        assert_eq!(installed_verified_flag(dir.path(), "verify-persist"), Some(true));
+    }
+
+    #[test]
+    fn marker_is_stale_when_manifest_changes_and_cleared_on_failed_verify() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest("marker-stale", vec![file_entry("encoder.onnx", b"abc", None)]);
+        write_file(
+            &dir.path().join("marker-stale/manifest.json"),
+            serde_json::to_string(&manifest).unwrap().as_bytes(),
+        );
+        write_file(&dir.path().join("marker-stale/encoder.onnx"), b"abc");
+        store.verify("marker-stale").unwrap();
+        assert_eq!(installed_verified_flag(dir.path(), "marker-stale"), Some(true));
+
+        // Editing the manifest makes the stored sha stale -> verified false.
+        let edited = serde_json::to_string_pretty(&manifest)
+            .unwrap()
+            .replace("\"version\": \"1\"", "\"version\": \"2\"");
+        write_file(
+            &dir.path().join("marker-stale/manifest.json"),
+            edited.as_bytes(),
+        );
+        assert_eq!(installed_verified_flag(dir.path(), "marker-stale"), Some(false));
+
+        // Re-verifying restores verified=true for the new manifest.
+        store.verify("marker-stale").unwrap();
+        assert_eq!(installed_verified_flag(dir.path(), "marker-stale"), Some(true));
+
+        // A corrupted marker (invalid JSON) also reports false.
+        write_file(&dir.path().join("marker-stale/.verified"), b"not json");
+        assert_eq!(installed_verified_flag(dir.path(), "marker-stale"), Some(false));
+
+        // Re-verify, then tamper the file (same size): failed verify removes
+        // the marker so the model is no longer reported as verified.
+        store.verify("marker-stale").unwrap();
+        assert_eq!(installed_verified_flag(dir.path(), "marker-stale"), Some(true));
+        write_file(&dir.path().join("marker-stale/encoder.onnx"), b"abd");
+        let err = store.verify("marker-stale").unwrap_err();
+        assert!(matches!(err, StoreError::ShaMismatch { .. }), "got {err:?}");
+        assert!(!dir.path().join("marker-stale/.verified").exists());
+        assert_eq!(installed_verified_flag(dir.path(), "marker-stale"), Some(false));
+    }
+
+    #[test]
+    fn marker_with_wrong_timestamp_format_or_sha_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = test_manifest("marker-check", vec![file_entry("encoder.onnx", b"abc", None)]);
+        write_file(
+            &dir.path().join("marker-check/manifest.json"),
+            serde_json::to_string(&manifest).unwrap().as_bytes(),
+        );
+        write_file(&dir.path().join("marker-check/encoder.onnx"), b"abc");
+
+        write_marker(dir.path(), "marker-check", &"0".repeat(64), 1);
+        assert_eq!(installed_verified_flag(dir.path(), "marker-check"), Some(false));
+
+        // A valid marker for the exact manifest bytes is trusted even with an
+        // old timestamp (persistence across restarts).
+        write_file(
+            &dir.path().join("marker-check/manifest.json"),
+            serde_json::to_string(&manifest).unwrap().as_bytes(),
+        );
+        let sha = sha256_hex(
+            serde_json::to_string(&manifest).unwrap().as_bytes(),
+        );
+        write_marker(dir.path(), "marker-check", &sha, 1);
+        assert_eq!(installed_verified_flag(dir.path(), "marker-check"), Some(true));
+    }
+
+    #[tokio::test]
+    async fn install_and_import_write_verified_marker() {
+        let body = b"installed-bytes".to_vec();
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/encoder.onnx")
+            .with_status(200)
+            .with_body(body.clone())
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "installed-verified",
+            vec![file_entry(
+                "encoder.onnx",
+                &body,
+                Some(format!("{}/encoder.onnx", server.url())),
+            )],
+        );
+        let cancel = AtomicBool::new(false);
+        store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap();
+        let marker_path = dir.path().join("installed-verified/.verified");
+        assert!(marker_path.is_file());
+        let marker: VerifyMarker =
+            serde_json::from_str(&std::fs::read_to_string(&marker_path).unwrap()).unwrap();
+        let manifest_bytes =
+            std::fs::read(dir.path().join("installed-verified/manifest.json")).unwrap();
+        assert_eq!(marker.manifest_sha256, sha256_hex(&manifest_bytes));
+
+        // Folder import also writes a marker (auto-detected manifest).
+        let src_root = tempfile::tempdir().unwrap();
+        let src = src_root.path().join("imported-verified");
+        write_file(&src.join("encoder.onnx"), b"e");
+        write_file(&src.join("decoder.onnx"), b"d");
+        write_file(&src.join("joiner.onnx"), b"j");
+        write_file(&src.join("tokens.txt"), b"t");
+        store.import_folder(&src).unwrap();
+        assert!(dir.path().join("imported-verified/.verified").is_file());
+        assert_eq!(
+            installed_verified_flag(dir.path(), "imported-verified"),
+            Some(true)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_moves_undeletable_stale_old_aside_and_continues() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let body = b"fresh-bytes".to_vec();
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/encoder.onnx")
+            .with_status(200)
+            .with_body(body.clone())
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        // Simulate a stale `.old` backup whose contents cannot be deleted:
+        // make the directory read-only so remove_dir_all fails.
+        let old = dir.path().join("stale-model.old");
+        write_file(&old.join("leftover.bin"), b"locked");
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let manifest = test_manifest(
+            "stale-model",
+            vec![file_entry(
+                "encoder.onnx",
+                &body,
+                Some(format!("{}/encoder.onnx", server.url())),
+            )],
+        );
+        let cancel = AtomicBool::new(false);
+        store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap();
+
+        assert!(dir.path().join("stale-model/encoder.onnx").is_file());
+        assert!(!old.exists(), "stale .old should have been moved aside");
+
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("stale-model.old-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "expected one moved-aside backup: {backups:?}");
+        let backup = dir.path().join(&backups[0]);
+        // Backup must not be listed as a model.
+        let listed = store.list().unwrap();
+        assert!(listed.iter().all(|info| info.id != backups[0]));
+        assert!(listed.iter().any(|info| info.id == "stale-model"));
+
+        // Restore permissions so the tempdir can be cleaned up reliably.
+        let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_file(backup.join("leftover.bin"));
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+
+    #[tokio::test]
+    async fn transcribe_during_reinstall_swap_returns_not_installed_then_recovers() {
+        use crate::transcription::local::engines::{Builder, EngineRegistry};
+        use crate::transcription::local::host::{HostError, LocalModelHost};
+        use crate::transcription::{Capabilities, TranscribeOptions, TranscriptionResult};
+
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"model-bytes".to_vec();
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/encoder.onnx")
+            .with_status(200)
+            .with_body(body.clone())
+            .create_async()
+            .await;
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "swap-model",
+            vec![file_entry(
+                "encoder.onnx",
+                &body,
+                Some(format!("{}/encoder.onnx", server.url())),
+            )],
+        );
+        let cancel = AtomicBool::new(false);
+        store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap();
+        // mockito serves http; strip URLs so the installed manifest validates
+        // on re-parse (same shape as a real https install).
+        strip_urls_in_installed_manifest(dir.path(), "swap-model");
+
+        struct FakeEngine;
+        impl crate::transcription::local::engines::LocalAsrEngine for FakeEngine {
+            fn transcribe(
+                &self,
+                _pcm16k: &[f32],
+                _opts: &TranscribeOptions,
+            ) -> Result<TranscriptionResult, crate::transcription::local::engines::EngineError>
+            {
+                Ok(TranscriptionResult {
+                    text: "ok".to_string(),
+                    language: None,
+                    duration: None,
+                })
+            }
+
+            fn capabilities(&self) -> Capabilities {
+                Capabilities {
+                    languages: vec!["en".to_string()],
+                    translate: false,
+                }
+            }
+        }
+        let builder: Builder = Arc::new(|_manifest, _dir| Ok(Box::new(FakeEngine)));
+        let registry = EngineRegistry::with([("nemo_transducer".to_string(), builder)]);
+        let host = Arc::new(LocalModelHost::new(dir.path(), registry));
+
+        // Simulate the F9 swap window: the model directory is moved aside
+        // (as install_manifest does) before the new folder is published.
+        let target = dir.path().join("swap-model");
+        let old = dir.path().join("swap-model.old");
+        std::fs::rename(&target, &old).unwrap();
+
+        let err = host
+            .transcribe("swap-model", vec![0.0; 8], TranscribeOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, HostError::ModelNotInstalled(ref id) if id == "swap-model"),
+            "expected transient ModelNotInstalled during swap, got {err:?}"
+        );
+
+        // Publish the folder (end of swap) and retry: the host recovers.
+        std::fs::rename(&old, &target).unwrap();
+        let res = host
+            .transcribe("swap-model", vec![0.0; 8], TranscribeOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(res.text, "ok");
     }
 }

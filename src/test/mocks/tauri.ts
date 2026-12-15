@@ -291,6 +291,7 @@ export function setupDefaultMocks() {
               status: "installed",
               path: `/tmp/models/${id}`,
               size: base.size_bytes,
+              verified: true,
             },
           },
         };
@@ -306,6 +307,7 @@ export function setupDefaultMocks() {
             status: "installed",
             path: `/tmp/models/${String(args?.source ?? "imported")}`,
             size: mockLocalModels[1].size_bytes,
+            verified: true,
           },
         };
       case "local_model_remove":

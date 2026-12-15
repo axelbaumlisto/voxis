@@ -49,7 +49,8 @@ function withoutKey<T>(record: Record<string, T>, id: string): Record<string, T>
  * the global download indicator), so a download keeps running and its
  * progress is still shown after navigating away from Settings and back. This
  * component only owns transient per-card UI state (errors, inline delete
- * confirmation, verified badge, form input).
+ * confirmation, form input). Verification state comes from the backend list
+ * (`status.verified`) so the badge survives remounts/restarts.
  */
 function LocalModelsPanelWithService({
   config,
@@ -67,7 +68,6 @@ function LocalModelsPanelWithService({
   const [notice, setNotice] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState<Record<string, boolean>>({});
   const [verifying, setVerifying] = useState<Record<string, boolean>>({});
-  const [verified, setVerified] = useState<Set<string>>(() => new Set());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [importSource, setImportSource] = useState("");
   const [importing, setImporting] = useState(false);
@@ -84,20 +84,6 @@ function LocalModelsPanelWithService({
   useEffect(() => {
     onModelsChange?.(models);
   }, [models, onModelsChange]);
-
-  // Keep the verified badge set pruned to still-installed models.
-  useEffect(() => {
-    setVerified((prev) => {
-      if (prev.size === 0) return prev;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (models.some((m) => m.id === id && m.status.status === "installed")) {
-          next.add(id);
-        }
-      }
-      return next;
-    });
-  }, [models]);
 
   const setCardError = useCallback((id: string, message: string) => {
     setErrors((prev) => ({ ...prev, [id]: message }));
@@ -130,18 +116,12 @@ function LocalModelsPanelWithService({
     clearCardError(id);
     setNotice(null);
     setConfirmDeleteId(null);
-    let installedId: string | null = null;
     try {
       const outcome = await service.install(id);
       if (outcome?.outcome === "cancelled") {
         if (mounted.current) {
           setNotice(t("settings.localModels.downloadCancelled"));
         }
-      } else if (outcome?.outcome === "installed") {
-        installedId = outcome.model?.id ?? id;
-      }
-      if (mounted.current && installedId) {
-        setVerified((prev) => new Set(prev).add(installedId!));
       }
     } catch (err) {
       if (mounted.current) {
@@ -192,10 +172,9 @@ function LocalModelsPanelWithService({
     setNotice(null);
     setVerifying((prev) => ({ ...prev, [id]: true }));
     try {
+      // The service refreshes the list on success/failure; the badge is
+      // derived from `status.verified` in the refreshed list.
       await service.verify(id);
-      if (mounted.current) {
-        setVerified((prev) => new Set(prev).add(id));
-      }
     } catch (err) {
       if (mounted.current) {
         setCardError(
@@ -224,13 +203,6 @@ function LocalModelsPanelWithService({
       if (wasActive) {
         onChange("active_provider", "groq");
         onPersistedConfigChange?.({ active_provider: "groq" });
-      }
-      if (mounted.current) {
-        setVerified((prev) => {
-          const next = new Set(prev);
-          next.delete(model.id);
-          return next;
-        });
       }
     } catch (err) {
       if (mounted.current) {
@@ -378,7 +350,8 @@ function LocalModelsPanelWithService({
                 Boolean(downloads[model.id]) || isDownloading;
               const isCancelling = Boolean(cancelling[model.id]);
               const isVerifying = Boolean(verifying[model.id]);
-              const isVerified = verified.has(model.id);
+              const isVerified =
+                status.status === "installed" && status.verified;
               const isConfirmingDelete = confirmDeleteId === model.id;
               const currentProgress =
                 downloads[model.id] ??
@@ -426,7 +399,7 @@ function LocalModelsPanelWithService({
                       {status.status === "downloading" &&
                         t("settings.localModels.statusDownloading")}
                     </span>
-                    {status.status === "installed" && isVerified && (
+                    {isVerified && (
                       <span
                         className="local-models-badge-verified"
                         data-testid={`local-model-verified-${model.id}`}

@@ -69,8 +69,12 @@ Notes:
 - Failed local transcriptions are saved with the provider label
   `local:<model-id>` in failed-audio metadata (instead of
   `cloud_provider`).
-- Selecting a model (`local_model_set_active`) sets both `local_backend`
-  and `active_provider = "local"`. Removing the active model resets
+- Selecting a model (`local_model_set_active`) re-verifies the installed
+  model's manifest and every file's size + sha256 first (on a blocking
+  thread, since hashing a 1 GB model takes a couple of seconds); if
+  verification fails, activation is refused with a readable error and the
+  config is left unchanged. On success it sets both `local_backend` and
+  `active_provider = "local"`. Removing the active model resets
   `active_provider` to `"groq"`.
 
 ---
@@ -102,10 +106,12 @@ for local models:
   other actions are disabled.
 - **Verify.** Installed cards have a **Verify** button (`local_model_verify`)
   that re-checks the manifest's declared file sizes and sha256 on demand
-  (spawn-blocking backend). Success shows a `Verified ✓` badge (also set
-  automatically right after a successful install); failure reports the
-  reason in that card. The badge is cleared if the model is removed or is
-  no longer installed after a refresh.
+  (spawn-blocking backend) and writes the persistent `.verified` marker
+  described below. The list response carries `installed { verified }`, so
+  the `Verified ✓` badge is driven by backend state and survives panel
+  remounts and app restarts: a successful install/import writes the marker
+  immediately, a manual **Verify** refreshes the list, and a failed verify
+  clears the marker and reports the reason in that card.
 - **Per-card errors.** Install/verify/select/delete failures are shown in
   red inside the affected card (a shared load error and a separate import
   error line cover list loading and import).
@@ -132,7 +138,10 @@ for local models:
 ## Bundled model catalog
 
 The catalog is embedded in `voxis-core` (`transcription/local/catalog.json`,
-compiled in via `include_str!` and validated at load time). It contains two
+compiled in via `include_str!` and validated at load time). Parsing is
+fault-tolerant (`catalog_from_str`): a malformed document or an invalid
+entry is logged via `tracing::error` and skipped instead of panicking, so
+one bad record cannot hide the rest of the catalog. It contains two
 entries:
 
 | id | architecture | languages | size | license | runtime | notes |
@@ -320,11 +329,23 @@ sha256, then atomically renamed into `<models>/<id>/`.
 - Models live under **`<app data>/models/<id>/`** (`manifest.json` +
   model files), where `<app data>` is the app's config/data directory
   (`paths.config_dir()`), next to `config.db`, `history.db`, etc.
+- Verification marker: **`<models>/<id>/.verified`** is a small JSON file
+  `{ "manifest_sha256": "<64 lowercase hex>", "verified_at": <unix seconds> }`.
+  It is written after a successful install or import (both already verify
+  every file's sha256), and after a successful `ModelStore::verify(id)`.
+  `local_models_list` / `ModelStatus::Installed { path, size, verified }`
+  reports `verified: true` only when the marker exists **and** its
+  `manifest_sha256` matches the SHA-256 of the current `manifest.json`.
+  Editing the manifest (or replacing the model with another manifest) makes
+  the marker stale → `verified: false` until verified again. A failed
+  verification removes the marker.
 - Scratch folders in the same directory:
   - `<id>.tmp/` — in-progress downloads/imports
   - `<id>.old/` — previous model moved aside during a reinstall swap
-  - Hidden folders (leading `.`) and `*.tmp` / `*.old` folders are ignored
-    by the model list scan.
+  - `<id>.old-<timestamp>/` — fallback name used when a stale `<id>.old`
+    could not be deleted; the install continues and the scan ignores it
+  - Hidden folders (leading `.`), `*.tmp`, `*.old` and `*.old-<digits>`
+    folders are ignored by the model list scan.
 - **Install / reinstall:** precheck free disk space (`>= sum of files[].size`;
   uses `statvfs` on Unix and is skipped on platforms without it), then
   download each file into `.tmp/`. The declared `files[].size` is enforced
@@ -333,8 +354,15 @@ sha256, then atomically renamed into `<models>/<id>/`.
   removed (nothing past the cap is written). On success, files are verified
   (size + sha256), `manifest.json` is written into the staging folder, and the
   folder is atomically renamed into place. Reinstalling an existing model
-  first moves it to `.old/` and restores it if the swap fails. On any
-  error or cancellation the `.tmp/` folder is removed.
+  first moves it to `.old/` and restores it if the swap fails. A stale
+  `.old/` directory left by an interrupted swap is deleted first; if that
+  deletion fails (e.g. locked/read-only files) it is renamed to
+  `<id>.old-<timestamp>` (best-effort) and the install continues (F7).
+  During the swap there is a brief window between the two renames in which
+  the model folder is absent: a host with the engine already cached keeps
+  serving from memory, while a cold load racing the window returns
+  `ModelNotInstalled` and succeeds on retry once the swap completes (F9).
+  On any error or cancellation the `.tmp/` folder is removed.
 - **Progress and cancel:** `local-model-progress {id, bytes, total}` events
   are emitted throttled (≥1% step or ≥500 ms, i.e. roughly 10 Hz);
   `local_model_install_cancel(id)` flips an in-flight install's cancel flag.
@@ -342,10 +370,12 @@ sha256, then atomically renamed into `<models>/<id>/`.
   discards `.tmp/` and the next attempt starts from zero (247 MB–1.04 GB).
 - **List/status:** `local_models_list` returns catalog entries plus
   on-disk folders (`id, name, size_bytes, license, languages,
-  capabilities, status: not_installed | installed | broken{reason},
-  is_active, is_builtin`). Status checks verify that every declared file
-  exists with the declared size; sha256 is verified at install/import time,
-  not on every list.
+  capabilities, status: not_installed | installed{path,size,verified} |
+  broken{reason} | downloading{bytes,total}, is_active, is_builtin`).
+  Status checks verify that every declared file exists with the declared
+  size; `verified` reflects the persistent `.verified` marker (fresh
+  manifest sha256). The full sha256 check runs at install/import time, on
+  **Verify**, and before `local_model_set_active` — not on every list.
 - **Remove:** `local_model_remove(id)` calls the host's `unload_if(id)`
   first, then deletes the folder. If an in-flight transcription still holds
   an engine handle (`Arc` reference count > 1), removal fails with
@@ -452,6 +482,11 @@ sha256, then atomically renamed into `<models>/<id>/`.
   `runtime.provider` rejects anything except `"cpu"`.
 - **No auto-update** of downloaded models — reinstall/import replaces an
   existing model manually.
+- **Verification is a persisted snapshot, not continuous integrity
+  monitoring:** `verified` means "this manifest sha256 passed a full
+  size+sha256 check", not that files are re-hashed on every list. A
+  same-size tamper after verification is caught by **Verify** or by
+  `local_model_set_active` (which verifies before activating).
 - **No signed manifests** — integrity via sha256 only, no authenticity
   guarantees.
 - **Desktop only** — the `local-asr` feature is not enabled for
