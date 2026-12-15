@@ -120,6 +120,13 @@ pub struct VadConfig {
     #[serde(default = "default_vad_hangover_frames")]
     pub hangover_frames: u32,
     /// Past frames included when speech starts (captures word beginning).
+    ///
+    /// Default `6` (180 ms at 30 ms/frame): Silero's first-window detection
+    /// lags the true acoustic onset by ~4 frames and `SmoothedVad` adds
+    /// `onset_frames - 1` = 2 more before triggering, so 2 frames of prefill
+    /// clipped the first 120–150 ms of speech. 6 frames covers window lag +
+    /// onset with margin (measured lost-leading-speech: 0 frames on the
+    /// speech fixture, was 4).
     #[serde(default = "default_vad_prefill_frames")]
     pub prefill_frames: u32,
 }
@@ -132,7 +139,7 @@ impl Default for VadConfig {
             threshold: DEFAULT_VAD_THRESHOLD,
             onset_frames: 3,
             hangover_frames: 5,
-            prefill_frames: 2,
+            prefill_frames: DEFAULT_VAD_PREFILL_FRAMES,
         }
     }
 }
@@ -573,8 +580,10 @@ fn default_vad_hangover_frames() -> u32 {
     5
 }
 
+const DEFAULT_VAD_PREFILL_FRAMES: u32 = 6;
+
 fn default_vad_prefill_frames() -> u32 {
-    2
+    DEFAULT_VAD_PREFILL_FRAMES
 }
 
 fn default_overlay_position() -> String {
@@ -779,6 +788,11 @@ mod tests {
         let vad = VadConfig::default();
         assert!(vad.enabled);
         assert!((vad.threshold - 0.5).abs() < f32::EPSILON);
+        assert_eq!(vad.onset_frames, 3);
+        assert_eq!(vad.hangover_frames, 5);
+        // 6 frames of prefill cover Silero's ~4-frame first-window detection
+        // lag plus SmoothedVad's onset window so the first word is not cut.
+        assert_eq!(vad.prefill_frames, 6);
     }
 
     #[test]

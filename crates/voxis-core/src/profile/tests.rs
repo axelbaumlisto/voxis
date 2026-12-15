@@ -81,6 +81,8 @@ fn from_storage_builds_expected_profile_and_secrets() {
     app_config.api_key = "sk-real-transcription-key".to_string();
     app_config.model = "whisper-large-v3".to_string();
     app_config.cloud_provider = "groq".to_string();
+    app_config.active_provider = "local".to_string();
+    app_config.local_backend = "gigaam-v4-rnnt-int8".to_string();
     app_config.language = "ru".to_string();
     app_config.translate_to_english = true;
     app_config.hotkey = "alt_r".to_string();
@@ -108,6 +110,11 @@ fn from_storage_builds_expected_profile_and_secrets() {
     assert_eq!(profile.version, VoxisProfile::CURRENT_VERSION);
     assert_eq!(profile.config.model, "whisper-large-v3");
     assert_eq!(profile.config.provider, "groq");
+    assert_eq!(profile.config.active_provider.as_deref(), Some("local"));
+    assert_eq!(
+        profile.config.local_backend.as_deref(),
+        Some("gigaam-v4-rnnt-int8")
+    );
     assert_eq!(profile.config.language, "ru");
     assert!(profile.config.translate_to_english);
     assert_eq!(profile.config.api_key_ref.as_deref(), Some(API_KEY_SECRET_NAME));
@@ -205,6 +212,8 @@ fn minimal_profile() -> VoxisProfile {
         config: ProfileConfig {
             provider: "groq".to_string(),
             model: "whisper-large-v3".to_string(),
+            active_provider: Some("local".to_string()),
+            local_backend: Some("gigaam-v4-rnnt-int8".to_string()),
             api_key_ref: Some(API_KEY_SECRET_NAME.to_string()),
             api_url_override: None,
             language: "en".to_string(),
@@ -237,6 +246,127 @@ fn minimal_secrets() -> ProfileSecrets {
         api_key: Some(Secret::new("sk-imported-transcription-key")),
         llm_api_key: Some(Secret::new("sk-imported-llm-key")),
     }
+}
+
+#[test]
+fn profile_config_round_trips_active_provider_and_local_backend() {
+    let profile = minimal_profile();
+    let json = serde_json::to_string(&profile).unwrap();
+    assert!(json.contains("\"activeProvider\":"), "{json}");
+    assert!(json.contains("\"localBackend\":"), "{json}");
+    let parsed: VoxisProfile = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, profile);
+    assert_eq!(parsed.config.active_provider.as_deref(), Some("local"));
+    assert_eq!(
+        parsed.config.local_backend.as_deref(),
+        Some("gigaam-v4-rnnt-int8")
+    );
+}
+
+#[test]
+fn legacy_profile_without_local_fields_deserializes_to_none() {
+    // A v1 profile exported before active_provider/local_backend were
+    // added: both fields absent from the JSON, everything else intact.
+    let mut value = serde_json::to_value(minimal_profile()).unwrap();
+    let obj = value["config"].as_object_mut().unwrap();
+    obj.remove("activeProvider");
+    obj.remove("localBackend");
+    let profile: VoxisProfile =
+        serde_json::from_value(value).expect("legacy profile must still deserialize");
+    profile.check_version().unwrap();
+    assert_eq!(profile.config.active_provider, None);
+    assert_eq!(profile.config.local_backend, None);
+    assert_eq!(profile.config.provider, "groq");
+    assert_eq!(profile.config.model, "whisper-large-v3");
+}
+
+#[test]
+fn apply_to_writes_active_provider_and_local_backend() {
+    let ts = test_storage();
+    let profile = minimal_profile();
+    let secrets = minimal_secrets();
+    let mut sink = MockSecretSink::default();
+    profile
+        .apply_to(
+            &secrets,
+            &ts.factory.config(),
+            &ts.factory.dictionary(),
+            &ts.factory.providers(),
+            &ts.prompts,
+            &mut sink,
+        )
+        .unwrap();
+
+    let stored = ts.factory.config().load().unwrap();
+    assert_eq!(stored.active_provider, "local");
+    assert_eq!(stored.local_backend, "gigaam-v4-rnnt-int8");
+    // `provider` still maps to cloud_provider, unchanged by local sync.
+    assert_eq!(stored.cloud_provider, "groq");
+}
+
+#[test]
+fn apply_to_legacy_profile_preserves_target_local_settings() {
+    let ts = test_storage();
+    // Target machine already selected a different local model + local mode.
+    let config_storage = ts.factory.config();
+    let mut existing = config_storage.load().unwrap();
+    existing.active_provider = "local".to_string();
+    existing.local_backend = "existing-model".to_string();
+    config_storage.save(&existing).unwrap();
+
+    // Legacy profile: fields absent → deserialize to None.
+    let mut value = serde_json::to_value(minimal_profile()).unwrap();
+    let obj = value["config"].as_object_mut().unwrap();
+    obj.remove("activeProvider");
+    obj.remove("localBackend");
+    let legacy: VoxisProfile = serde_json::from_value(value).unwrap();
+
+    let secrets = minimal_secrets();
+    let mut sink = MockSecretSink::default();
+    legacy
+        .apply_to(
+            &secrets,
+            &ts.factory.config(),
+            &ts.factory.dictionary(),
+            &ts.factory.providers(),
+            &ts.prompts,
+            &mut sink,
+        )
+        .unwrap();
+
+    let stored = ts.factory.config().load().unwrap();
+    assert_eq!(stored.active_provider, "local");
+    assert_eq!(stored.local_backend, "existing-model");
+}
+
+#[test]
+fn apply_to_cloud_profile_writes_active_provider_groq() {
+    let ts = test_storage();
+    let config_storage = ts.factory.config();
+    let mut existing = config_storage.load().unwrap();
+    existing.active_provider = "local".to_string();
+    existing.local_backend = "gigaam-v4-rnnt-int8".to_string();
+    config_storage.save(&existing).unwrap();
+
+    let mut profile = minimal_profile();
+    profile.config.active_provider = Some("groq".to_string());
+    let secrets = minimal_secrets();
+    let mut sink = MockSecretSink::default();
+    profile
+        .apply_to(
+            &secrets,
+            &ts.factory.config(),
+            &ts.factory.dictionary(),
+            &ts.factory.providers(),
+            &ts.prompts,
+            &mut sink,
+        )
+        .unwrap();
+
+    let stored = ts.factory.config().load().unwrap();
+    assert_eq!(stored.active_provider, "groq");
+    // local_backend is still carried in the profile and applied verbatim.
+    assert_eq!(stored.local_backend, "gigaam-v4-rnnt-int8");
 }
 
 #[test]
@@ -609,6 +739,10 @@ fn fixture_profile_v1_deserializes_and_is_version_1() {
     profile.check_version().expect("fixture must be version 1");
     assert!(!profile.config.provider.is_empty());
     assert_eq!(profile.config.audio_device.as_deref(), Some("MacBook Pro Microphone"));
+    // Legacy v1 fixture predates local-provider sync: new optional fields
+    // must deserialize as absent (None), not fail or invent values.
+    assert_eq!(profile.config.active_provider, None);
+    assert_eq!(profile.config.local_backend, None);
     assert!(profile.config.api_key_ref.is_some(), "fixture must use a ref, not a raw key");
     assert!(profile.config.llm_api_key_ref.is_some());
     // Synthetic values only \u2014 no secret-shaped content anywhere in the file.

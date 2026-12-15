@@ -166,6 +166,10 @@ export interface LlmProfileDto {
 export interface ProfileConfigDto {
   provider: string;
   model: string;
+  /** `AppConfig::active_provider` (`"groq"`/`"openai"`/`"local"`); absent on legacy profiles. */
+  activeProvider?: string;
+  /** Selected local model id (`AppConfig::local_backend`); absent on legacy profiles. */
+  localBackend?: string;
   apiKeyRef?: string;
   apiUrlOverride?: string;
   /** Task 6b / `[HW-GATE finding]`: cpal input device name; `undefined` means "system default", ignored on iOS. */
@@ -324,6 +328,8 @@ function parseProfileConfig(value: unknown, path: string): ProfileConfigDto {
   return {
     provider: expectString(value.provider, `${path}.provider`),
     model: expectString(value.model, `${path}.model`),
+    activeProvider: expectOptionalString(value.activeProvider, `${path}.activeProvider`),
+    localBackend: expectOptionalString(value.localBackend, `${path}.localBackend`),
     apiKeyRef: expectOptionalString(value.apiKeyRef, `${path}.apiKeyRef`),
     apiUrlOverride: expectOptionalString(value.apiUrlOverride, `${path}.apiUrlOverride`),
     audioDevice: expectOptionalString(value.audioDevice, `${path}.audioDevice`),

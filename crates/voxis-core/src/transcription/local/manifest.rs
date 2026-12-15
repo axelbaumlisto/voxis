@@ -67,6 +67,11 @@ fn is_default_sample_rate(v: &u32) -> bool {
 
 pub const DEFAULT_NUM_THREADS: u32 = 4;
 pub const DEFAULT_PROVIDER: &str = "cpu";
+/// Opt-in Apple CoreML execution provider (macOS only at runtime; other
+/// platforms fall back to CPU with a warning — see `engines::sherpa`).
+pub const PROVIDER_COREML: &str = "coreml";
+/// Execution providers accepted in `runtime.provider`.
+pub const SUPPORTED_PROVIDERS: &[&str] = &[DEFAULT_PROVIDER, PROVIDER_COREML];
 /// Fallback feature dimension when `runtime.feature_dim` is omitted and the
 /// encoder ONNX graph cannot be inspected (Whisper's 80-bin mel frontend).
 pub const DEFAULT_FEATURE_DIM: u32 = 80;
@@ -129,7 +134,7 @@ pub enum ManifestError {
     EmptyLanguages,
     #[error("runtime.num_threads must be greater than 0")]
     InvalidNumThreads,
-    #[error("unsupported runtime.provider '{0}' (only 'cpu' is supported)")]
+    #[error("unsupported runtime.provider '{0}' (expected 'cpu' or 'coreml')")]
     UnsupportedProvider(String),
     #[error("bundled catalog is invalid: {0}")]
     Catalog(String),
@@ -220,7 +225,7 @@ impl LocalModelManifest {
         if self.runtime.num_threads == 0 {
             return Err(ManifestError::InvalidNumThreads);
         }
-        if self.runtime.provider != DEFAULT_PROVIDER {
+        if !SUPPORTED_PROVIDERS.contains(&self.runtime.provider.as_str()) {
             return Err(ManifestError::UnsupportedProvider(
                 self.runtime.provider.clone(),
             ));
@@ -776,15 +781,41 @@ mod tests {
     }
 
     #[test]
-    fn reject_non_cpu_provider() {
-        for bad in ["cuda", "coreml", "directml", ""] {
+    fn reject_unknown_providers() {
+        for bad in ["cuda", "directml", "openvino", ""] {
             let mut v = valid_manifest_json();
             v["runtime"]["provider"] = json!(bad);
-            assert!(matches!(
-                parse_value(&v),
-                Err(ManifestError::UnsupportedProvider(_))
-            ));
+            assert!(
+                matches!(
+                    parse_value(&v),
+                    Err(ManifestError::UnsupportedProvider(_))
+                ),
+                "provider {bad:?} must be rejected"
+            );
         }
+    }
+
+    #[test]
+    fn accept_coreml_provider_and_round_trip() {
+        let mut v = valid_manifest_json();
+        v["runtime"]["provider"] = json!("coreml");
+        let manifest = parse_value(&v).expect("coreml provider must be accepted");
+        assert_eq!(manifest.runtime.provider, "coreml");
+        let serialized = serde_json::to_string(&manifest).unwrap();
+        assert!(serialized.contains("\"provider\":\"coreml\""), "{serialized}");
+        assert_eq!(LocalModelManifest::parse(&serialized).unwrap(), manifest);
+    }
+
+    #[test]
+    fn cpu_provider_is_omitted_from_serialized_runtime() {
+        let v = valid_manifest_json();
+        let manifest = parse_value(&v).unwrap();
+        assert_eq!(manifest.runtime.provider, "cpu");
+        let serialized = serde_json::to_string(&manifest).unwrap();
+        assert!(
+            !serialized.contains("\"provider\""),
+            "default cpu provider must stay omitted: {serialized}"
+        );
     }
 
     #[test]

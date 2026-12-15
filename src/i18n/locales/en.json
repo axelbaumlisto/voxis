@@ -215,7 +215,7 @@
     "vadHangoverFrames": "Hangover (frames)",
     "vadHangoverFramesDesc": "Silence frames tolerated before ending speech (default: 5)",
     "vadPrefillFrames": "Prefill (frames)",
-    "vadPrefillFramesDesc": "Past frames included when speech starts (default: 2)",
+    "vadPrefillFramesDesc": "Past frames included when speech starts (default: 6)",
     "llmProviderDesc": "Select LLM provider and model",
     "llmApiKey": "LLM API Key",
     "llmPrompts": "Prompt templates",

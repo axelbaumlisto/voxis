@@ -17,7 +17,9 @@ use sherpa_onnx::{
 
 use super::{EngineError, LocalAsrEngine};
 use crate::transcription::local::audio::TARGET_RATE;
-use crate::transcription::local::manifest::{LocalModelManifest, DEFAULT_FEATURE_DIM};
+use crate::transcription::local::manifest::{
+    LocalModelManifest, DEFAULT_FEATURE_DIM, DEFAULT_PROVIDER, PROVIDER_COREML,
+};
 use crate::transcription::local::onnx_meta;
 use crate::transcription::{Capabilities, TranscribeOptions, TranscriptionResult};
 
@@ -62,12 +64,7 @@ pub(crate) fn build_config_for(
             "runtime.num_threads must be greater than 0".to_string(),
         ));
     }
-    if runtime.provider != "cpu" {
-        return Err(EngineError::InvalidManifest(format!(
-            "unsupported runtime.provider '{}' (only 'cpu' is supported)",
-            runtime.provider
-        )));
-    }
+    let provider = effective_provider(&runtime.provider, cfg!(target_os = "macos"))?;
 
     // Explicit `runtime.feature_dim` always wins. When omitted, a
     // `nemo_transducer` encoder's feature dimension is read from the ONNX
@@ -110,7 +107,7 @@ pub(crate) fn build_config_for(
     }
     config.model_config.tokens = Some(resolve_config_file(m, dir, "tokens")?);
     config.model_config.num_threads = to_i32("runtime.num_threads", runtime.num_threads)?;
-    config.model_config.provider = Some("cpu".to_string());
+    config.model_config.provider = Some(provider.to_string());
     config.model_config.debug = false;
     config.feat_config.sample_rate = to_i32("runtime.sample_rate", runtime.sample_rate)?;
     config.feat_config.feature_dim = to_i32("runtime.feature_dim", feature_dim)?;
@@ -118,6 +115,82 @@ pub(crate) fn build_config_for(
         config.decoding_method = Some(method.clone());
     }
     Ok(config)
+}
+
+/// Resolve the manifest's `runtime.provider` to the provider string actually
+/// passed to sherpa-onnx.
+///
+/// - `"cpu"` → `"cpu"`.
+/// - `"coreml"` on macOS → `"coreml"`. The prebuilt macOS `sherpa-onnx`
+///   static libraries already contain the ONNX Runtime CoreML execution
+///   provider; crate `sherpa-onnx` 2.0.4 exposes no `coreml` Cargo feature
+///   (only `static`/`shared`), so opting in is purely a runtime config choice.
+/// - `"coreml"` on non-macOS → logged warning + `"cpu"` (CoreML is Apple-only;
+///   manifests are portable, so a coreml manifest must not fail to load on
+///   Linux/Windows).
+/// - anything else → `InvalidManifest` (defensive: `validate()` already
+///   rejects unknown providers, but `build_config` can be called on a
+///   programmatically-built manifest).
+pub(crate) fn effective_provider(
+    requested: &str,
+    is_macos: bool,
+) -> Result<&'static str, EngineError> {
+    match requested {
+        DEFAULT_PROVIDER => Ok(DEFAULT_PROVIDER),
+        PROVIDER_COREML if is_macos => Ok(PROVIDER_COREML),
+        PROVIDER_COREML => {
+            tracing::warn!(
+                requested = %requested,
+                "runtime.provider 'coreml' is only available on macOS builds; using 'cpu'"
+            );
+            Ok(DEFAULT_PROVIDER)
+        }
+        other => Err(EngineError::InvalidManifest(format!(
+            "unsupported runtime.provider '{other}' (expected 'cpu' or 'coreml')"
+        ))),
+    }
+}
+
+/// Create a recognizer for `requested_provider`, falling back to CPU when
+/// CoreML creation fails (for example a model op the CoreML EP cannot
+/// execute, or a runtime image without the EP compiled in). Any other
+/// provider failure is returned unchanged — there is nothing to fall back to.
+pub(crate) fn create_with_provider_fallback<T, F>(
+    requested_provider: &str,
+    mut create: F,
+) -> Result<T, EngineError>
+where
+    F: FnMut(&str) -> Result<T, EngineError>,
+{
+    match create(requested_provider) {
+        Ok(created) => Ok(created),
+        Err(err) if requested_provider == PROVIDER_COREML => {
+            tracing::warn!(
+                error = %err,
+                "CoreML execution provider failed to create local recognizer; falling back to 'cpu'"
+            );
+            create(DEFAULT_PROVIDER)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Build the recognizer for `config`, applying the CoreML → CPU fallback on
+/// creation failure.
+fn create_recognizer_with_provider_fallback(
+    m: &LocalModelManifest,
+    config: &OfflineRecognizerConfig,
+) -> Result<OfflineRecognizer, EngineError> {
+    let requested = config
+        .model_config
+        .provider
+        .as_deref()
+        .unwrap_or(DEFAULT_PROVIDER);
+    create_with_provider_fallback(requested, |provider| {
+        let mut attempt = config.clone();
+        attempt.model_config.provider = Some(provider.to_string());
+        create_recognizer(m, &attempt)
+    })
 }
 
 fn normalize_language(language: Option<&str>) -> Option<&str> {
@@ -259,7 +332,7 @@ impl LocalAsrEngine for SherpaEngine {
         // translate task changes. Language is applied per stream below.
         if state.translate != translate {
             let config = build_config_for(&self.manifest, &self.dir, None, translate)?;
-            let recognizer = create_recognizer(&self.manifest, &config)?;
+            let recognizer = create_recognizer_with_provider_fallback(&self.manifest, &config)?;
             state.translate = translate;
             state.recognizer = recognizer;
         }
@@ -292,7 +365,7 @@ impl LocalAsrEngine for SherpaEngine {
 /// Load a sherpa-onnx engine for `m` from model directory `dir`.
 pub fn load(m: &LocalModelManifest, dir: &Path) -> Result<Box<dyn LocalAsrEngine>, EngineError> {
     let config = build_config(m, dir)?;
-    let recognizer = create_recognizer(m, &config)?;
+    let recognizer = create_recognizer_with_provider_fallback(m, &config)?;
     let capabilities = Capabilities {
         languages: m.languages.clone(),
         translate: m.capabilities.translate,
@@ -636,6 +709,102 @@ mod tests {
         assert_eq!(err.code(), "engine");
         let err = map_load_error("file is unreadable");
         assert_eq!(err.code(), "engine_load");
+    }
+
+    #[test]
+    fn provider_resolution_prefers_coreml_only_on_macos() {
+        assert_eq!(effective_provider("cpu", true).unwrap(), "cpu");
+        assert_eq!(effective_provider("cpu", false).unwrap(), "cpu");
+        assert_eq!(effective_provider("coreml", true).unwrap(), "coreml");
+        // Non-macOS manifests stay portable: warn + cpu rather than failing.
+        assert_eq!(effective_provider("coreml", false).unwrap(), "cpu");
+
+        for bad in ["cuda", "directml", ""] {
+            let err = effective_provider(bad, true).unwrap_err();
+            assert_eq!(err.code(), "invalid_manifest", "provider {bad:?}");
+        }
+    }
+
+    #[test]
+    fn build_config_maps_coreml_provider_per_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = nemo_manifest();
+        v["runtime"]["provider"] = json!("coreml");
+        materialize(dir.path(), &v);
+        let m = parse(&v);
+        assert_eq!(m.runtime.provider, "coreml");
+
+        let config = build_config(&m, dir.path()).expect("coreml manifest builds");
+        let expected = if cfg!(target_os = "macos") { "coreml" } else { "cpu" };
+        assert_eq!(config.model_config.provider.as_deref(), Some(expected));
+        // Default (cpu) manifest still maps to cpu.
+        let cpu_manifest = parse(&nemo_manifest());
+        let cpu_config = build_config(&cpu_manifest, dir.path()).expect("cpu manifest builds");
+        assert_eq!(cpu_config.model_config.provider.as_deref(), Some("cpu"));
+    }
+
+    #[test]
+    fn build_config_rejects_programmatic_unknown_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = nemo_manifest();
+        materialize(dir.path(), &v);
+        let mut m = parse(&v);
+        m.runtime.provider = "cuda".to_string();
+        let err = build_config(&m, dir.path()).unwrap_err();
+        assert_eq!(err.code(), "invalid_manifest");
+        assert!(err.to_string().contains("cpu") && err.to_string().contains("coreml"), "{err}");
+    }
+
+    #[test]
+    fn coreml_create_failure_falls_back_to_cpu() {
+        let mut calls = Vec::new();
+        let created = create_with_provider_fallback::<&str, _>("coreml", |provider| {
+            calls.push(provider.to_string());
+            if provider == "coreml" {
+                Err(EngineError::Load("coreml EP unavailable".to_string()))
+            } else {
+                Ok("cpu-recognizer")
+            }
+        })
+        .expect("fallback must succeed on cpu");
+        assert_eq!(created, "cpu-recognizer");
+        assert_eq!(calls, vec!["coreml", "cpu"]);
+    }
+
+    #[test]
+    fn coreml_success_does_not_retry_on_cpu() {
+        let mut calls = Vec::new();
+        let created = create_with_provider_fallback::<&str, _>("coreml", |provider| {
+            calls.push(provider.to_string());
+            Ok("coreml-recognizer")
+        })
+        .expect("coreml success");
+        assert_eq!(created, "coreml-recognizer");
+        assert_eq!(calls, vec!["coreml"]);
+    }
+
+    #[test]
+    fn cpu_create_failure_is_not_retried() {
+        let mut calls = 0;
+        let err = create_with_provider_fallback::<&str, _>("cpu", |_| {
+            calls += 1;
+            Err(EngineError::Load("cpu failed".to_string()))
+        })
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(err.code(), "engine_load");
+    }
+
+    #[test]
+    fn fallback_returns_original_error_when_cpu_also_fails() {
+        let mut calls = Vec::new();
+        let err = create_with_provider_fallback::<&str, _>("coreml", |provider| {
+            calls.push(provider.to_string());
+            Err(EngineError::Load(format!("{provider} failed")))
+        })
+        .unwrap_err();
+        assert_eq!(calls, vec!["coreml", "cpu"]);
+        assert!(err.to_string().contains("cpu failed"), "{err}");
     }
 
     #[test]

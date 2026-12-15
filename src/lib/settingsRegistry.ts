@@ -450,7 +450,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.vadPrefillFrames",
     widgetType: "input",
     section: "VAD",
-    description: "Past frames included when speech starts (default: 2)",
+    description: "Past frames included when speech starts (default: 6)",
     descriptionKey: "settings.vadPrefillFramesDesc",
     placeholder: "2",
   },

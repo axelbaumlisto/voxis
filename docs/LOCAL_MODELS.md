@@ -57,6 +57,17 @@ Notes:
   `active_provider == "local"` they resolve to
   `TranscriptionError::ModelNotInstalled(<id>)` until the user selects or
   installs a real model; the UI shows a "choose a model" banner.
+- **Profile transfer (R10).** `VoxisProfile`/`ProfileConfig` now also carries
+  `active_provider` and `local_backend` (optional, camelCase
+  `activeProvider` / `localBackend`) so exporting/importing a profile moves
+  the cloud-vs-local selection and the selected local model id. Only the
+  **id** travels — model files are never included in a profile. Importing a
+  profile on a machine that does not have that model installed leaves
+  `active_provider = "local"` + `local_backend` pointing at the missing id,
+  and the existing "choose/install a model" banner prompts the user to
+  install or pick one. Profiles exported before R10 omit both fields; they
+  still deserialize (`None`) and `apply_to` leaves the target machine's
+  current `active_provider`/`local_backend` untouched.
 - **Provider-aware gates.** When the local provider is active,
   `api_key` is not required and the 25 MB cloud upload limit does not
   apply (the 1800-second local cap replaces it). The cloud path keeps its
@@ -312,7 +323,8 @@ Validation rules (`LocalModelManifest::validate`):
   required — `files[]` may list extra files).
 - `languages` is a non-empty list.
 - `runtime`: `num_threads > 0` (default `4`); `provider` must be `"cpu"`
-  (the only supported provider in this iteration); `feature_dim` is
+  (default) or `"coreml"` (macOS-only opt-in; see
+  [Execution provider](#execution-provider-r9-coreml-opt-in)); `feature_dim` is
   optional — when omitted, a `nemo_transducer` model's encoder feature
   dimension is auto-detected from the encoder ONNX graph at load time
   (see the note below), with `80` as the fallback; `sample_rate` defaults
@@ -330,6 +342,37 @@ Validation rules (`LocalModelManifest::validate`):
 > unexpected shape, the engine falls back to `80`. The bundled GigaAM
 > catalog entry still sets `runtime.feature_dim = 64` explicitly; BYO
 > GigaAM-like folders do not need to set it.
+
+---
+
+## Execution provider (R9: CoreML opt-in)
+
+The default execution provider is **`cpu`** on every platform. On macOS a
+model can opt into Apple's CoreML execution provider by setting
+`"provider": "coreml"` in its `runtime` block of `manifest.json` (bundled
+catalog entries stay `cpu`; edit an imported model's manifest or bring a
+manifest with `coreml`).
+
+- **Manifest values.** `runtime.provider` accepts `"cpu"` (default) or
+  `"coreml"`; anything else is rejected with
+  `ManifestError::UnsupportedProvider` (`invalid_manifest`).
+- **macOS only.** On macOS builds `build_config` passes `"coreml"` to
+  sherpa-onnx. On Linux/Windows the manifest still validates, but the engine
+  logs a warning and uses `"cpu"` — manifests stay portable.
+- **Runtime fallback.** If sherpa-onnx fails to create a recognizer with
+  CoreML (e.g. unsupported ops or an EP that is not available at runtime),
+  `sherpa::load` logs a warning and retries recognizer creation with `"cpu"`.
+  Inference still succeeds; only performance changes.
+- **No Cargo feature.** Crate `sherpa-onnx` 2.0.4 exposes no `coreml` feature
+  (only `static`/`shared`); its prebuilt macOS static archives already
+  contain the ONNX Runtime CoreML execution provider, so opt-in is purely a
+  runtime config choice. Linux/Windows builds are untouched.
+- **Measured on this Mac (manual probe, not a shipped test).** Loading the
+  GigaAM-v4 RNN-T int8 model with `provider: "coreml"` succeeds and
+  transcribes the speech fixture correctly. sherpa-onnx's session code logs
+  `CoreML is for Apple only since onnxruntime>=1.15. Fallback to cpu!` on this
+  build, so CoreML may be internally falling back to CPU — hence default
+  stays `cpu` and CoreML remains opt-in.
 
 ---
 
@@ -495,7 +538,9 @@ sha256, then atomically renamed into `<models>/<id>/`.
   relative with no `..` or root prefixes; folder import skips symlinks;
   the id is re-validated defensively before being used as a directory name.
 - The model manifest parser rejects unsupported schemas/engines/
-  architectures and non-CPU runtime providers.
+  architectures and unknown runtime providers (`"cpu"` and, on manifests
+  portable across platforms, `"coreml"` are accepted; CoreML only takes
+  effect on macOS builds).
 
 ---
 
@@ -528,7 +573,9 @@ sha256, then atomically renamed into `<models>/<id>/`.
   `rubato = 5.1.1`, `tokio` grouped under
   `local-asr = ["dep:sherpa-onnx", "dep:rubato", "dep:tokio"]`. `src-tauri`
   enables `features = ["rdev", "local-asr"]`; `cargo check -p voxis-core`
-  without the feature stays clean (this is the iOS-purity path).
+  without the feature stays clean (this is the iOS-purity path). No separate
+  `coreml` feature is needed for R9: the prebuilt macOS sherpa-onnx static
+  libraries already include the CoreML execution provider.
 - **MSRV:** the declared `rust-version = "1.77.2"` applies to the
   no-feature build (including iOS). Enabling `local-asr` raises the
   **effective** MSRV of that build to **>= 1.88**: `sherpa-onnx-sys` pulls
@@ -563,8 +610,10 @@ sha256, then atomically renamed into `<models>/<id>/`.
 ## Limitations and out of scope
 
 - **No streaming** / partial results, no diarization.
-- **CPU only** — no non-CPU execution providers (CoreML, CUDA, DirectML);
-  `runtime.provider` rejects anything except `"cpu"`.
+- **CPU by default; CoreML opt-in on macOS** — `runtime.provider` accepts
+  `"cpu"` (default on all platforms) or `"coreml"` (honoured on macOS builds
+  only; non-macOS and CoreML creation failures fall back to `"cpu"` with a
+  warning). No CUDA/DirectML or other execution providers.
 - **No auto-update** of downloaded models — reinstall/import replaces an
   existing model manually.
 - **Verification is a persisted snapshot, not continuous integrity

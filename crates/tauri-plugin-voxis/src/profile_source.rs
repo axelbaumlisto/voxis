@@ -1143,6 +1143,8 @@ mod tests {
             config: voxis_core::profile::ProfileConfig {
                 provider: "groq".to_string(),
                 model: "whisper-large-v3".to_string(),
+                active_provider: None,
+                local_backend: None,
                 api_key_ref: Some(voxis_core::profile::API_KEY_SECRET_NAME.to_string()),
                 api_url_override: None,
                 language: "en".to_string(),

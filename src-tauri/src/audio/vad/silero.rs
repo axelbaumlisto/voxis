@@ -409,7 +409,7 @@ mod tests {
     fn test_silero_vad_onset_latency_through_pipeline() {
         // Deterministic input: 1 s silence + speech + 1 s silence + a second
         // speech period + trailing silence. Run through the real factory
-        // (`build_vad` with default VadConfig smoothing prefill=2/onset=3/
+        // (`build_vad` with default VadConfig smoothing prefill=6/onset=3/
         // hangover=5) and `filter_with_vad`.
         let samples = fixture_samples();
         let clip_a = loud_speech_clip(&samples, 250, 25);
@@ -457,9 +457,13 @@ mod tests {
         // (prefill / preceding retained frames).
         let output_start_frame = matched_input_idx - first_nonzero_out;
         let lost_leading_frames = output_start_frame.saturating_sub(leading_silence_frames);
+        // Silero's first-window detection lags onset by ~4 frames; default
+        // prefill=6 recovers them (measured 0 lost frames). Keep a tight
+        // budget of <= 2 frames (60 ms) so a regression in prefill or window
+        // handling fails this test.
         assert!(
-            lost_leading_frames <= 5,
-            "leading speech onset lost {} frames (~{} ms); expected <= 5 frames (~150 ms)",
+            lost_leading_frames <= 2,
+            "leading speech onset lost {} frames (~{} ms); expected <= 2 frames (~60 ms)",
             lost_leading_frames,
             lost_leading_frames * 30
         );

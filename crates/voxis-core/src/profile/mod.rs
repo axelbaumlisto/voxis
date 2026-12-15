@@ -105,9 +105,14 @@ pub const LLM_API_KEY_SECRET_NAME: &str = "llm_api_key";
 ///   below.
 /// - `backend` \u2014 desktop display-server selection (`x11`/`wayland`/
 ///   `darwin`/`windows`), meaningless to a plugin.
-/// - `active_provider`, `local_backend` \u2014 desktop's cloud-vs-local-whisper
-///   toggle; the plugin is server-only in v1 (Approach decision 7), so only
-///   `cloud_provider` (renamed `provider` here) is syncable.
+/// - (resolved) `active_provider`, `local_backend` were previously listed
+///   here as desktop-only. They are now transferred as optional fields
+///   (`active_provider`/`local_backend` below) so a profile can move a user
+///   from cloud to local across desktop/plugin instances. Only the selected
+///   model *id* travels \u2014 model files are never in the profile. On import
+///   to a machine that does not have that model installed, the app already
+///   shows its "choose/install a model" banner; `cloud_provider` remains
+///   mapped to `provider` above for backwards compatibility.
 /// - `auto_type`, `auto_enter`, `typing_delay`, `notifications`,
 ///   `audio_feedback`, `auto_submit_key`, `paste_shortcuts` \u2014 output/typing
 ///   mechanism; the plugin returns text to the host and never types/pastes
@@ -130,8 +135,27 @@ pub const LLM_API_KEY_SECRET_NAME: &str = "llm_api_key";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileConfig {
+    /// Cloud transcription provider (`AppConfig::cloud_provider`), e.g.
+    /// `"groq"` / `"openai"`. Kept separate from `active_provider` below so
+    /// old profiles (which only carried `provider`) keep their meaning.
     pub provider: String,
     pub model: String,
+    /// Active transcription provider (`AppConfig::active_provider`):
+    /// `"groq"` / `"openai"` (cloud) or `"local"`. Optional for
+    /// backwards compatibility with older profiles: `None` means "profile
+    /// predates local-provider sync" and `apply_to` leaves the target's
+    /// existing `active_provider` untouched instead of resetting it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_provider: Option<String>,
+    /// Selected local model id (`AppConfig::local_backend`), e.g.
+    /// `"gigaam-v4-rnnt-int8"`. Only the id is transferred — the model
+    /// files themselves are never part of the profile. If the target
+    /// machine does not have this model installed, the existing local
+    /// models UI already shows the "choose/install a model" banner.
+    /// `None` on older profiles = leave the target's current value
+    /// untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,6 +332,8 @@ impl VoxisProfile {
             config: ProfileConfig {
                 provider: app_config.cloud_provider.clone(),
                 model: app_config.model.clone(),
+                active_provider: Some(app_config.active_provider.clone()),
+                local_backend: Some(app_config.local_backend.clone()),
                 api_key_ref,
                 api_url_override: app_config.api_url_override.clone(),
                 language: app_config.language.clone(),
@@ -381,6 +407,15 @@ impl VoxisProfile {
         let mut new_config = config_storage.load().map_err(storage_err)?;
         new_config.model = self.config.model.clone();
         new_config.cloud_provider = self.config.provider.clone();
+        // Additive optional fields: only overwrite when the profile carries
+        // them, so importing an older profile cannot reset a machine's
+        // cloud/local selection back to defaults.
+        if let Some(active_provider) = &self.config.active_provider {
+            new_config.active_provider = active_provider.clone();
+        }
+        if let Some(local_backend) = &self.config.local_backend {
+            new_config.local_backend = local_backend.clone();
+        }
         new_config.api_url_override = self.config.api_url_override.clone();
         new_config.language = self.config.language.clone();
         new_config.translate_to_english = self.config.translate_to_english;
