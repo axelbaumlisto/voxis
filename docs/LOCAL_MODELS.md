@@ -75,6 +75,60 @@ Notes:
 
 ---
 
+## Settings UI (Settings → Provider → Local)
+
+The panel (`src/components/settings/LocalModelsPanel.tsx`) is the primary UI
+for local models:
+
+- **Cloud / Local toggle.** Switches `active_provider` between `"groq"`
+  (Cloud) and `"local"` (Local, on-device); it does not change
+  `local_backend`. If Local is active but the configured `local_backend` is
+  not an installed model (e.g. a legacy value like `"mlx"`,
+  `"faster-whisper"`, `"whisper_cpp"`, or nothing installed), a warning
+  banner asks the user to choose or download a model.
+- **Model list with statuses.** Each model card (catalog or imported) shows
+  `Not installed` / `Installed` / `Broken` (with the reason inline) /
+  `Downloading`. `Downloading` comes from the backend's in-progress download
+  registry (`list_models` reports `Downloading { bytes, total }` while a
+  download runs), so reopening the panel restores the progress bar from the
+  latest snapshot; live updates arrive via `local-model-progress` events.
+- **Download and cancel.** Builtin models that are not installed get a
+  **Download** button with a progress bar (percent + MB done/total).
+  **Cancel** calls `local_model_install_cancel(id)` and shows
+  `Cancelling…` on a disabled button until the install settles; the command
+  returns outcome `cancelled` (not an error), which the UI shows as a
+  neutral status notice ("Download cancelled.") and refreshes the list.
+  While any download is in flight, Select / Delete / Verify / Download for
+  other actions are disabled.
+- **Verify.** Installed cards have a **Verify** button (`local_model_verify`)
+  that re-checks the manifest's declared file sizes and sha256 on demand
+  (spawn-blocking backend). Success shows a `Verified ✓` badge (also set
+  automatically right after a successful install); failure reports the
+  reason in that card. The badge is cleared if the model is removed or is
+  no longer installed after a refresh.
+- **Per-card errors.** Install/verify/select/delete failures are shown in
+  red inside the affected card (a shared load error and a separate import
+  error line cover list loading and import).
+- **Inline delete confirmation.** **Delete** is destructive-styled and
+  expands an inline confirm ("Yes, delete" / "No") instead of a native
+  `window.confirm`; confirming removes the model and, if it was the active
+  local model, resets `active_provider` back to `"groq"` (cloud).
+- **Disk usage.** A line above the list shows total installed size
+  (`On disk: X MB`, decimal MB summed over installed models).
+- **Import.** The import field accepts a folder path or an `https://`
+  manifest URL. On desktop, **Choose folder…** opens the native directory
+  picker via `tauri-plugin-dialog` (`@tauri-apps/plugin-dialog` `open({ directory: true })`)
+  and only fills the field (it does not start the import); cancelling
+  leaves the field unchanged, and picker errors surface in the import
+  error line.
+- **Capability display and gating.** Each card lists the model's languages
+  and whether `translate_to_english` is supported; the Settings page uses
+  the refreshed model list to gate the language and translate controls to
+  the active installed model's capabilities (unsupported translate is
+  greyed out; `nemo_transducer` models do not support translate).
+
+---
+
 ## Bundled model catalog
 
 The catalog is embedded in `voxis-core` (`transcription/local/catalog.json`,
