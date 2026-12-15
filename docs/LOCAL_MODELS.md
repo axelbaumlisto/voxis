@@ -35,8 +35,11 @@ notes. The design plan and measurements live in `research/local-asr/`.
   in-flight transcription keeps its own engine handle so switching the
   active model mid-recording does not break it. Local audio is capped at
   1800 seconds (30 min) before decode/inference.
-- Desktop-only. Streaming/partial results are not supported (see
-  [Limitations](#limitations-and-out-of-scope)).
+- Desktop-only. True streaming ASR is not supported; incremental
+  "partial results" are available as a backend capability
+  (`PartialTranscriber`, see
+  [Streaming / partials (backend)](#streaming--partials-backend)) but are
+  not yet wired to the overlay/UI.
 
 ---
 
@@ -376,6 +379,74 @@ manifest with `coreml`).
 
 ---
 
+## Streaming / partials (backend)
+
+Stock `sherpa-onnx` 2.0.4 has **no streaming GigaAM recognizer** (streaming
+GigaAM lives in a preview fork), so partial results are built on top of the
+existing **offline** engine: `PartialTranscriber` buffers the recording and
+periodically re-decodes a growing PCM window through the same long-lived
+`LocalModelHost` that produces the final transcript. A warm GigaAM-v4 int8
+engine has RTF ≈ 0.03 on Apple Silicon, so ~2 re-decodes per second cost only
+tens of milliseconds each.
+
+- **Module:** `crates/voxis-core/src/transcription/local/partials.rs`
+  (re-exported from `transcription::local` behind `local-asr`).
+- **API:** `PartialTranscriber::new(host, model_id, options)` borrows the
+  shared `Arc<LocalModelHost>` (model loaded at most once, reused by final
+  transcription).
+  - `async fn push(&mut self, samples: &[f32]) -> Result<Option<String>, PartialError>` —
+    appends 16 kHz mono PCM and, when the throttle allows, re-decodes the
+    current window. Returns `Some(text)` only when the decoded text is
+    non-empty **and** differs from the last emitted partial; `None` means no
+    decode ran, the text was empty, or it is unchanged.
+  - `async fn finish(self) -> Result<String, PartialError>` — final decode of
+    the buffered window (empty string without touching the engine when the
+    buffer is empty).
+  - `reset()`, `buffered_secs()`, `decode_count()`.
+  - Deterministic clock injection for tests: `push_at(samples, now)` and the
+    builder-style `with_interval(Duration)` / `with_max_window_secs(u32)`.
+- **Throttle:** defaults are `PARTIAL_DEFAULT_INTERVAL = 500 ms` between
+  decodes, at least `PARTIAL_MIN_NEW_SECS = 0.3 s` of *new* audio since the
+  last decode, and a window capped to the most recent
+  `PARTIAL_MAX_WINDOW_SECS = 25 s` (older samples are dropped so decode cost
+  stays bounded and the 30-minute host audio limit is never reached).
+- **Errors:** typed `PartialError::{Cancelled, Host(String)}`
+  (`code()` → `"timeout"` / `"engine"`); a host timeout maps to `Cancelled`.
+  Errors never panic and leave the buffer + throttle state untouched, so the
+  next `push` retries (no lost audio).
+- **Not wired to the UI/overlay yet.** This is a backend capability with unit
+  tests and an opt-in bench only; the overlay streaming UI is a separate
+  product decision. Wiring is ready: create one `PartialTranscriber` per
+  recording with the active local model id, feed recorded PCM chunks to
+  `push`, emit `Some(text)` to the overlay via a Tauri event, and call
+  `finish()` on release to get the final text.
+- **Measured** (macOS arm64, CPU, GigaAM-v4 RNN-T int8, clean TTS fixture
+  3.101 s, 100 ms chunks / 500 ms interval, release test profile; debug is
+  within ~1–2 ms because inference runs in prebuilt sherpa-onnx C++):
+
+  | Warm buffer | Decode | RTF |
+  |---:|---:|---:|
+  | 1.0 s | 37.4 ms | 0.037 |
+  | 2.0 s | 66.2 ms | 0.033 |
+  | 3.0 s | 97.3 ms | 0.032 |
+
+  Cold first decode (lazy model load + full 3.1 s decode): ~0.50 s. During
+  the 3.1 s stream: 7 partial decodes, 6 text updates
+  (`«Привет, это» → «Привет, это тест.» → … → «Привет, это тест диктовки на русском языке.»`),
+  total decode time 0.63 s, average 90 ms (0.8 s–3.0 s windows), final
+  `finish()` 136 ms and exact normalized match
+  `привет это тест диктовки на русском языке`. Full methodology and the
+  timeline are in `research/local-asr/R8-partials-report.md`.
+- **Limitation vs a true streaming model:** each partial is a fresh offline
+  decode of the whole window, so (a) cost grows linearly with buffer length
+  (still RTF ≈ 0.03–0.04 at 3 s, capped at 25 s), (b) partial text can
+  revise/truncate the tail between updates (e.g. `«…русском язы.»` →
+  `«…русском языке.»`; a 1.0 s prefix alone decodes as `«Привет, этот»`),
+  and (c) very long dictations only keep/emit the last 25 s as partials (the
+  final transcript path is unchanged and handles the full recording).
+
+---
+
 ## Bring your own model (BYO)
 
 Settings → Provider → Local → **Import model** accepts either a local
@@ -602,6 +673,18 @@ sha256, then atomically renamed into `<models>/<id>/`.
   missing, they fail with the checked paths. `VOXIS_LOCAL_GOLDEN_WAV`
   overrides the default TTS fixture path. Each run prints the GigaAM and
   Whisper transcriptions plus cold/warm RTF.
+- **Partials bench (opt-in, ignored):**
+
+  ```bash
+  VOXIS_LOCAL_MODEL_DIR=/tmp/g0b-models \
+    cargo test -p voxis-core --features local-asr --test local_asr_partials \
+    -- --ignored --nocapture
+  ```
+
+  Same `VOXIS_LOCAL_MODEL_DIR` / `VOXIS_LOCAL_GOLDEN_WAV` contract as the
+  golden test. Streams the GigaAM fixture in 100 ms chunks with the default
+  500 ms interval and prints per-decode latency/RTF, the partial timeline and
+  the final `finish()` text; asserts the final normalized transcript.
 - Unit/store tests run with the feature:
   `cargo test -p voxis-core --features local-asr`.
 
@@ -609,7 +692,10 @@ sha256, then atomically renamed into `<models>/<id>/`.
 
 ## Limitations and out of scope
 
-- **No streaming** / partial results, no diarization.
+- **No true streaming recognizer** / no diarization: partial results are
+  produced by re-decoding a growing window with the offline engine
+  (`PartialTranscriber`, backend only — not yet wired to the overlay UI); see
+  [Streaming / partials (backend)](#streaming--partials-backend).
 - **CPU by default; CoreML opt-in on macOS** — `runtime.provider` accepts
   `"cpu"` (default on all platforms) or `"coreml"` (honoured on macOS builds
   only; non-macOS and CoreML creation failures fall back to `"cpu"` with a

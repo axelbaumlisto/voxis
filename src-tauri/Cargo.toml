@@ -107,6 +107,12 @@ rustfft = "6.2"
 # dropping `ort` removes the second ONNX Runtime that caused duplicate
 # symbols on Linux and /MD vs /MT link failures on Windows. Default
 # `static` feature links the prebuilt sherpa-onnx static libs.
+#
+# R9 (CoreML opt-in): crate `sherpa-onnx` 2.0.4 has no `coreml` Cargo feature
+# (its only features are `static`/`shared`); the prebuilt macOS static
+# libraries already compile the ONNX Runtime CoreML execution provider in.
+# Opt-in is therefore purely a runtime manifest choice (`runtime.provider:
+# "coreml"`, mapped in voxis-core's sherpa engine, macOS only, default cpu).
 sherpa-onnx = "2.0.4"
 
 # HTTP client for transcription API

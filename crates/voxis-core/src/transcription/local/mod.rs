@@ -11,11 +11,16 @@ pub mod engines;
 pub mod host;
 pub mod manifest;
 pub(crate) mod onnx_meta;
+pub mod partials;
 pub mod provider;
 pub mod store;
 
 pub use engines::{Builder, EngineError, EngineRegistry, LocalAsrEngine};
 pub use host::{HostError, LocalModelHost, LOCAL_INFER_TIMEOUT, LOCAL_MAX_AUDIO_SECS};
+pub use partials::{
+    PartialError, PartialTranscriber, PARTIAL_DEFAULT_INTERVAL, PARTIAL_MAX_WINDOW_SECS,
+    PARTIAL_MIN_NEW_SECS,
+};
 pub use provider::LocalProvider;
 
 pub use audio::{wav_to_pcm16k, AudioError, TARGET_RATE};
