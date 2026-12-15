@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 import LocalModelsPanel from "../LocalModelsPanel";
 import SettingsPage from "../../../pages/SettingsPage";
 import { mockInvoke, resetMocks, mockConfig } from "../../../test/mocks/tauri";
@@ -104,6 +105,8 @@ describe("LocalModelsPanel", () => {
     resetMocks();
     vi.clearAllMocks();
     setupListen();
+    vi.mocked(open).mockReset();
+    vi.mocked(open).mockResolvedValue(null);
   });
 
   it("renders catalog and imported models with statuses, size, license, languages and translate capability", async () => {
@@ -660,6 +663,65 @@ describe("LocalModelsPanel", () => {
         backendError
       );
     });
+  });
+
+  it("choose folder fills the import input with the picked directory without importing", async () => {
+    mockListOnly([]);
+    vi.mocked(open).mockResolvedValue("/models/my-model");
+
+    renderPanel();
+    await screen.findByTestId("local-models-import-input");
+
+    fireEvent.click(screen.getByTestId("local-models-choose-folder"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-import-input")).toHaveValue(
+        "/models/my-model"
+      );
+    });
+    expect(open).toHaveBeenCalledWith({ directory: true, multiple: false });
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "local_model_import",
+      expect.anything()
+    );
+  });
+
+  it("choose folder cancellation leaves the import input unchanged", async () => {
+    mockListOnly([]);
+    vi.mocked(open).mockResolvedValue(null);
+
+    renderPanel();
+    const input = await screen.findByTestId("local-models-import-input");
+    fireEvent.change(input, { target: { value: "/tmp/existing" } });
+
+    fireEvent.click(screen.getByTestId("local-models-choose-folder"));
+
+    await waitFor(() => {
+      expect(open).toHaveBeenCalledWith({ directory: true, multiple: false });
+    });
+    expect(input).toHaveValue("/tmp/existing");
+    expect(screen.queryByTestId("local-models-import-error")).toBeNull();
+  });
+
+  it("choose folder failure shows the per-import error", async () => {
+    mockListOnly([]);
+    vi.mocked(open).mockRejectedValue(new Error("dialog unavailable"));
+
+    renderPanel();
+    await screen.findByTestId("local-models-import-input");
+
+    fireEvent.click(screen.getByTestId("local-models-choose-folder"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("local-models-import-error")).toHaveTextContent(
+        "Could not open folder picker: dialog unavailable"
+      );
+    });
+    expect(screen.getByTestId("local-models-import-input")).toHaveValue("");
+    expect(mockInvoke).not.toHaveBeenCalledWith(
+      "local_model_import",
+      expect.anything()
+    );
   });
 
   it("import passes an https manifest URL through and refreshes on success", async () => {

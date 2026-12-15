@@ -16,6 +16,7 @@
     "notification:default",
     "notification:allow-is-permission-granted",
     "store:default",
-    "core:window:allow-set-size"
+    "core:window:allow-set-size",
+    "dialog:allow-open"
   ]
 }

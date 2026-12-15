@@ -38,6 +38,7 @@ tauri-plugin-store = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-os = "2.0.0-rc.1"
+tauri-plugin-dialog = "2"
 
 # Type-safe Tauri command bindings — autogenerates src/bindings.ts
 specta = { version = "=2.0.0-rc.22", features = ["chrono"] }

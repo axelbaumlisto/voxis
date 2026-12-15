@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   AppConfig,
   LocalModelInfo,
@@ -321,6 +322,24 @@ function LocalModelsPanel({
     } catch (err) {
       if (mounted.current) {
         setCardError(model.id, getErrorMessage(err));
+      }
+    }
+  };
+
+  const handleChooseFolder = async () => {
+    setImportError(null);
+    try {
+      const selected = await open({ directory: true, multiple: false });
+      if (typeof selected === "string" && mounted.current) {
+        setImportSource(selected);
+      }
+    } catch (err) {
+      if (mounted.current) {
+        setImportError(
+          t("settings.localModels.chooseFolderFailed", {
+            error: getErrorMessage(err),
+          })
+        );
       }
     }
   };
@@ -754,6 +773,14 @@ function LocalModelsPanel({
               data-testid="local-models-import-input"
               style={{ flex: 1 }}
             />
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => void handleChooseFolder()}
+              data-testid="local-models-choose-folder"
+            >
+              {t("settings.localModels.chooseFolder")}
+            </button>
             <button
               type="submit"
               className="secondary"

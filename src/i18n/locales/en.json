@@ -81,6 +81,8 @@
       "importPlaceholder": "Folder path or https:// manifest URL",
       "import": "Import",
       "importing": "Importing...",
+      "chooseFolder": "Choose folder…",
+      "chooseFolderFailed": "Could not open folder picker: {{error}}",
       "chooseModelBanner": "Local transcription is selected, but no installed local model is active. Choose a model below or download one.",
       "actionFailed": "{{error}}"
     },
