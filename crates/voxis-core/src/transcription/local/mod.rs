@@ -1,11 +1,15 @@
 //! Local in-process ASR support, gated behind the `local-asr` feature.
 //!
-//! PLAN §4.2 module tree. This step provides the manifest schema and the
-//! embedded model catalog; store/audio/engines/host are added by later tasks.
+//! PLAN §4.2 module tree: manifest schema + embedded catalog (`manifest`),
+//! model store (`store`); audio/engines/host are added by later tasks.
 
 pub mod manifest;
+pub mod store;
 
 pub use manifest::{
     catalog, find_in_catalog, LocalModelManifest, ManifestError, ModelCapabilities, ModelFile,
     RuntimeConfig,
+};
+pub use store::{
+    sha256_file, LocalModelInfo, ModelStatus, ModelStore, ModelUnloader, NoopUnloader, StoreError,
 };

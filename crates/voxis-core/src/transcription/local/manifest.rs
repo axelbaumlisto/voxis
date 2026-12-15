@@ -112,7 +112,7 @@ pub enum ManifestError {
     UnsupportedEngine(String),
     #[error("unsupported architecture '{0}' (expected one of: nemo_transducer, whisper)")]
     UnsupportedArchitecture(String),
-    #[error("invalid model id '{0}': must match ^[a-z0-9][a-z0-9._-]{{0,63}}$ and not be '.' or '..'")]
+    #[error("invalid model id '{0}': must match ^[a-z0-9][a-z0-9._-]{{0,63}}$, not be '.' or '..', and not end in '.tmp' or '.old'")]
     InvalidId(String),
     #[error("invalid path '{0}': must be relative and contain no '..' components")]
     InvalidPath(String),
@@ -207,9 +207,16 @@ impl LocalModelManifest {
     }
 }
 
-/// `^[a-z0-9][a-z0-9._-]{0,63}$`, excluding `.` / `..`.
+/// `^[a-z0-9][a-z0-9._-]{0,63}$`, excluding `.` / `..` and the reserved
+/// `.tmp` / `.old` scratch-directory suffixes used by the store.
 fn is_valid_id(id: &str) -> bool {
-    if id.is_empty() || id.len() > 64 || id == "." || id == ".." {
+    if id.is_empty()
+        || id.len() > 64
+        || id == "."
+        || id == ".."
+        || id.ends_with(".tmp")
+        || id.ends_with(".old")
+    {
         return false;
     }
     let bytes = id.as_bytes();
@@ -562,6 +569,9 @@ mod tests {
             "UPPER",
             "-leading-dash",
             "with space",
+            "x.tmp",
+            "model.tmp",
+            "x.old",
             long_id.as_str(),
         ];
         for id in cases {
@@ -577,7 +587,13 @@ mod tests {
 
     #[test]
     fn accept_valid_ids_at_boundaries() {
-        for id in ["a", "0", "a.b_c-d", &"a".repeat(64)] {
+        for id in ["a", "0", "a.b_c-d", "model.v2", &"a".repeat(64)] {
+            let mut v = valid_manifest_json();
+            v["id"] = json!(id);
+            assert!(parse_value(&v).is_ok(), "id {id:?} must be accepted");
+        }
+        // `.tmp` / `.old` only rejected as suffixes, not as interior segments.
+        for id in ["my.tmp.model", "tmp", "old"] {
             let mut v = valid_manifest_json();
             v["id"] = json!(id);
             assert!(parse_value(&v).is_ok(), "id {id:?} must be accepted");
