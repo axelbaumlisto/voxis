@@ -29,7 +29,7 @@ use thiserror::Error;
 
 use super::audio::TARGET_RATE;
 use super::engines::{EngineError, EngineRegistry, LocalAsrEngine};
-use super::manifest::LocalModelManifest;
+use super::manifest::{is_valid_id, LocalModelManifest};
 use super::store::{ModelUnloader, StoreError};
 use crate::transcription::{Capabilities, TranscribeOptions, TranscriptionResult};
 
@@ -228,7 +228,7 @@ impl LocalModelHost {
 
     /// Validate and parse `<models_dir>/<model_id>/manifest.json`.
     fn read_manifest(&self, model_id: &str) -> Result<LocalModelManifest, HostError> {
-        if !is_valid_model_id(model_id) {
+        if !is_valid_id(model_id) {
             return Err(HostError::InvalidModel(format!(
                 "invalid model id '{model_id}': must match ^[a-z0-9][a-z0-9._-]{{0,63}}$ and not end in '.tmp' or '.old'"
             )));
@@ -291,28 +291,6 @@ impl ModelUnloader for LocalModelHost {
             ))),
         })
     }
-}
-
-/// Same rules as `manifest.rs`'s model id validation (kept local because that
-/// helper is private and the model id is used as a directory name here).
-fn is_valid_model_id(id: &str) -> bool {
-    if id.is_empty()
-        || id.len() > 64
-        || id == "."
-        || id == ".."
-        || id.ends_with(".tmp")
-        || id.ends_with(".old")
-    {
-        return false;
-    }
-    let bytes = id.as_bytes();
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes[1..].iter().all(|b| {
-        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-    })
 }
 
 #[cfg(test)]

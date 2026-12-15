@@ -20,7 +20,7 @@ use thiserror::Error;
 
 use super::catalog::{self, CatalogEntry};
 use super::manifest::{
-    LocalModelManifest, ManifestError, ModelCapabilities, ModelFile, RuntimeConfig,
+    is_valid_id, LocalModelManifest, ManifestError, ModelCapabilities, ModelFile, RuntimeConfig,
 };
 
 // ---------------------------------------------------------------------------
@@ -1303,28 +1303,8 @@ fn is_https_url(url: &str) -> bool {
     url.starts_with("https://") && url.len() > "https://".len()
 }
 
-fn is_valid_model_id(id: &str) -> bool {
-    if id.is_empty()
-        || id.len() > 64
-        || id == "."
-        || id == ".."
-        || id.ends_with(".tmp")
-        || id.ends_with(".old")
-    {
-        return false;
-    }
-    let bytes = id.as_bytes();
-    let first = bytes[0];
-    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
-}
-
 fn validate_model_id(id: &str) -> Result<(), StoreError> {
-    if is_valid_model_id(id) {
+    if is_valid_id(id) {
         Ok(())
     } else {
         Err(StoreError::InvalidId(id.to_string()))

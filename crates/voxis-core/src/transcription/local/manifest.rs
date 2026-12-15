@@ -232,7 +232,7 @@ impl LocalModelManifest {
 
 /// `^[a-z0-9][a-z0-9._-]{0,63}$`, excluding `.` / `..` and the reserved
 /// `.tmp` / `.old` scratch-directory suffixes used by the store.
-fn is_valid_id(id: &str) -> bool {
+pub(crate) fn is_valid_id(id: &str) -> bool {
     if id.is_empty()
         || id.len() > 64
         || id == "."
@@ -720,6 +720,33 @@ mod tests {
                 matches!(res, Err(ManifestError::InvalidId(_))),
                 "id {id:?} must be rejected, got {res:?}"
             );
+        }
+    }
+
+    #[test]
+    fn is_valid_id_boundaries_direct() {
+        for id in ["a", "0", "a.b_c-d", "model.v2", &"a".repeat(64)] {
+            assert!(is_valid_id(id), "id {id:?} must be accepted");
+        }
+        for id in [
+            "",
+            ".",
+            "..",
+            "../evil",
+            "a/b",
+            "UPPER",
+            "-leading-dash",
+            "with space",
+            ".hidden",
+            "x.tmp",
+            "x.old",
+            &"a".repeat(65),
+        ] {
+            assert!(!is_valid_id(id), "id {id:?} must be rejected");
+        }
+        // `.tmp` / `.old` only rejected as suffixes, not as interior segments.
+        for id in ["my.tmp.model", "tmp", "old"] {
+            assert!(is_valid_id(id), "id {id:?} must be accepted");
         }
     }
 
