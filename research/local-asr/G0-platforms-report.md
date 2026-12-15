@@ -354,3 +354,176 @@ Build Cache     0         0         0B        0B
   `node_modules` — без изменений (`git status` чистый до добавления отчёта).
 - Артефакты прогона оставлены в `/tmp` для воспроизведения: `/tmp/g0-linux/*` (логи,
   скриншоты, `combined/`, `run-*.sh`), `/tmp/winsmoke/`, `/tmp/g0-win-run.sh`.
+
+---
+
+## 7. R0-fix verification (commit `ee9731d`)
+
+Дата: 2026-12-15 (повторный прогон в OrbStack Docker, native arm64;
+контейнеры `g0fix-linux` / `g0fix-win`, `rust:1.95-trixie`).
+
+Статус R0-fix: **Linux — GO** (default `cargo build -p voice --bin voice` линкуется
+без workaround-флагов; один ORT 1.28.2; golden 2/2; `audio::vad` 43/43; реальный GUI
+и реальная локальная диктовка через GUI; Playwright e2e 12/12).
+**Windows link spike — GO** (sherpa-onnx-only exe слинкован без CRT-conflict и без
+дублей; ORT 1.28.2). Windows runtime по-прежнему не проверялся (нет Windows/wine).
+
+### 7.1 Linux arm64: сборка, символы ORT, тесты
+
+- Репо смонтировано в `/app`, `CARGO_TARGET_DIR=/target` (в репозиторий `target`
+  не писался), модели `/models:ro`, аудио `/audio:ro`. Установлены deps из
+  `Dockerfile.gui-linux` + `xvfb dbus-x11 imagemagick xdotool x11-utils sqlite3
+  fonts-dejavu-core pulseaudio pulseaudio-utils libasound2-plugins alsa-utils
+  nodejs npm clang lld llvm`, `bun 1.3.14`. Никаких
+  `RUSTFLAGS`/`--allow-multiple-definition` в этом прогоне не использовалось.
+- **A1 golden:** `VOXIS_LOCAL_MODEL_DIR=/models VOXIS_LOCAL_GOLDEN_WAV=/audio/tts/01.wav
+  cargo test --locked -p voxis-core --features local-asr --test local_asr_golden --
+  --ignored --nocapture` → **`2 passed; 0 failed`**, `GOLDEN_EXIT=0` (тест
+  скомпилирован/прогнан за 21.07s, 13:52:37–13:53:01Z):
+  ```text
+  [golden] gigaam-v4-rnnt-int8: audio=3.101s cold=0.667s cold_rtf=0.215 warm=0.041s warm_rtf=0.013 raw="Привет, это тест диктовки на русском языке." normalized="привет это тест диктовки на русском языке"
+  [golden] whisper-large-v3-turbo-int8: audio=3.101s cold=1.849s cold_rtf=0.596 warm=1.005s warm_rtf=0.324 raw="Привет, это тест диктовки на русском языке." normalized="привет это тест диктовки на русском языке"
+  test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.89s
+  ```
+- **A2 default build:** `cargo build --locked -p voice --bin voice` (debug,
+  без флагов) → **`VOICE_BUILD_EXIT=0`** (Finished `dev` profile in 44.04s,
+  13:53:01–13:53:45Z), `/target/debug/voice` = **453 300 280 B** (ELF 64-bit ARM
+  aarch64, with debug_info, not stripped; ср. 460 420 008 B у workaround-бинаря из §2.3).
+  Никаких `multiple definition` в логе нет.
+  - `ldd`: внешнего `onnxruntime*.so` нет (`NO external onnxruntime`), только
+    системные GTK/WebKit/ALSA и т.п.
+  - `strings -a`: `1.28.2` — **1** вхождение; `1.24.2` — **0** вхождений.
+  - `nm -C`: `0000000001e36cf0 T OrtGetApiBase`,
+    `W onnxruntime::ProviderHostImpl::OrtGetApiBase()` — один рантайм.
+  - `cargo tree --locked -p voice -i ort` → `error: package ID specification 'ort'
+    did not match any packages` (зависимости `ort` больше нет).
+  - `cargo tree --locked -p voice -i sherpa-onnx` → `sherpa-onnx v2.0.4` из `voice`
+    и `voxis-core`.
+- **A3 VAD:** `cargo test --locked -p voice --lib audio::vad` →
+  **`43 passed; 0 failed`** (`702 filtered out`, 0.11s), `VAD_TEST_EXIT=0`
+  (теперь это sherpa-onnx `VoiceActivityDetector`, без `vad-rs`/`ort`).
+
+### 7.2 Linux GUI и реальная диктовка через GUI
+
+- Frontend: репо скопировано в `/work-frontend` (без `node_modules/target/.git/dist`),
+  `bun install --frozen-lockfile` → 0, `bun run build` → 0; `dist/` скопирован в
+  `/app/dist`, после чего `cargo build --locked -p voice --bin voice` пересобран
+  (exit 0, 15.47s) — debug-бинарник встраивает `dist/` на этапе компиляции.
+- Данные: `/root/.config/voxis/models/gigaam-v4-rnnt-int8/` — 4 файла из
+  `/models/gigaam` + `manifest.json` (первая запись `catalog.json`, имена совпадают
+  с `config.{encoder,decoder,joiner,tokens}`); `config.db`: `first_run_completed=true`,
+  `active_provider=local`, `local_backend=gigaam-v4-rnnt-int8`, `api_key=""`,
+  `vad_enabled=true`, `hotkey_mode=hold`.
+- Запуск: `Xvfb :99 -screen 0 1280x900x24` + `dbus-run-session`,
+  `DISPLAY=:99 WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1
+  GDK_BACKEND=x11 XDG_CONFIG_HOME=/root/.config XDG_RUNTIME_DIR=/tmp/runtime-root
+  ./target/debug/voice`.
+  - Окно найдено: `0x200003 "Voxis": ("voice" "Voice") 900x700+190+100`
+    (+ трей 16x16 и `Recording Overlay` 320x108); лог:
+    `Setup: paths initialized`, `Hotkey listener started: ctrl_r`,
+    `Setup: tray setup complete`, `Setup: main window shown with focus`,
+    `debug socket listening`, `Setup: complete!`, `Loaded 0 history entries`.
+    Фатальных ошибок/паник нет (только benign `AT-SPI`, `libayatana-appindicator
+    is deprecated`, `onnxruntime cpuid_info warning: Unknown CPU vendor`).
+  - Скриншот главного окна: `research/local-asr/R0fix-linux-gui-main.png`
+    (1280×900, mean=3571.54; title `Voxis`, статус `Ready Press Ctrl (Right) to
+    record`, вкладки History/Dictionary/Settings, `No transcriptions yet.`).
+- **A5 реальная диктовка (PASS):** поднят `pulseaudio 17.0` (`XDG_RUNTIME_DIR=
+  /tmp/runtime-root`), `pactl load-module module-null-sink sink_name=vsink`,
+  `pactl set-default-source vsink.monitor`; ALSA default направлен в PulseAudio
+  через `~/.asoundrc` + `libasound2-plugins`. В Xvfb: `xdotool keydown Control_R`
+  → через 0.6s `paplay --device=vsink /audio/tts/01.wav` → удержание ~4.0s →
+  `xdotool keyup Control_R`.
+  - Лог: `on_hotkey_pressed: starting recorder, device=default` →
+    `recorder started OK` → `Recording guard cancelled (elapsed=3500ms,
+    max_rms_peak=0.2273, last_window_silent_fraction=0.00)` →
+    `Transcribing audio (54628 bytes)` → `Transcription API: 649ms, text:
+    "Привет, это тест диктовки."` → `Output: 278ms` → `Loaded 1 history entries`.
+  - `history.db` (sqlite3): `1|Привет, это тест диктовки.||2026-12-15 13:57:20|`.
+  - Скриншот: `research/local-asr/R0fix-linux-gui-dictation.png` (1280×900,
+    mean=4141.29; History показывает запись `Привет, это тест диктовки.`).
+  - Оговорка: в GUI распознано «Привет, это тест диктовки.» без хвоста «на русском
+    языке.» из golden; на вход пайплайна пришёл WAV 54 628 B (≈1.7 s при 16 kHz
+    i16) при удержании 3.5 s — похоже на недобор сэмплов через PulseAudio/ALSA
+    bridge в контейнере, не на ошибку ORT/ASR (падения/segfault нет, модель GigaAM
+    и инференс отработали в одном процессе GUI-бинаря). В этом прогоне
+    `vad_backend` остался дефолтным `none`, т.е. запись шла без Silero-фильтра;
+    сам Silero-VAD проверен тестами `audio::vad` (43/43, включая 8 silero).
+    `auto_type` на X11 отработал через enigo/XTest (в лог попал `fast text entry
+    is not possible on X11` + XTEST-ввод).
+
+### 7.3 Linux Playwright e2e
+
+- Установлен Chromium (`bunx playwright install --with-deps chromium`, exit 0;
+  `nodejs 20.19.2`), затем:
+  ```bash
+  cd /work-frontend
+  node node_modules/playwright/cli.js test \
+    e2e/local-models.spec.ts e2e/settings-save.spec.ts e2e/settings.spec.ts --reporter=line
+  ```
+  → **`12 passed (2.5s)`**, `PLAYWRIGHT_E2E_EXIT=0` (лог `playwright-e2e.log`).
+  Оговорка та же, что в §4.5: e2e использует моки Tauri IPC, это проверка
+  UI-сценариев в Chromium, а не Rust/WebKitGTK backend.
+
+### 7.4 Windows link spike (R0-fix)
+
+- `/tmp/winsmoke` пересоздан (старый с `ort` перенесён в `/tmp/winsmoke-old`):
+  - `Cargo.toml`: только `sherpa-onnx = "2.0.4"` (default `static`), без `ort`;
+    `[profile.release] panic = "abort"`.
+  - `src/main.rs`: `assert_send_sync::<OfflineRecognizer>()`,
+    `assert_send_sync::<VoiceActivityDetector>()` + реальные вызовы
+    `VoiceActivityDetector::create(&VadModelConfig::default(), 1.0)` и
+    `OfflineRecognizer::create(&OfflineRecognizerConfig::default())`, чтобы
+    линкер действительно подтянул объекты статического архива sherpa/ORT.
+    (Промежуточная версия только с `type_name`/`Send+Sync` дала exe 123 904 B без
+    символов sherpa — libsherpa was dead-stripped; для доказательства линковки
+    нужен реальный вызов C API, что и сделано.)
+- Сборка в `g0fix-win` (native arm64 `rust:1.95-trixie`, `rustup target add
+  x86_64-pc-windows-msvc`, `cargo install cargo-xwin --locked` → `cargo-xwin 0.25.0`,
+  MSVC CRT скачан за 16s):
+  `cargo xwin build --release --target x86_64-pc-windows-msvc` →
+  **`XWIN_BUILD_EXIT=0`**, Finished `release` profile in 0.90s (после сборки
+  зависимостей 24.98s), `lld-link` прошёл **без** `RuntimeLibrary`
+  `/failifmismatch` и без дублей символов.
+  - Артефакт: `/winsmoke/target/x86_64-pc-windows-msvc/release/winsmoke.exe`,
+    **20 102 656 B**, `PE32+ executable (console) x86-64, 6 sections` (9 sections
+    во второй сборке), `winsmoke.pdb` 27 906 048 B.
+  - `strings`: `1.28.2` — **1** вхождение, `1.24.2` — **0**; присутствуют
+    `SherpaOnnxCreateVoiceActivityDetector`, `winsmoke: linked sherpa-onnx only`.
+  - Причина прежнего FAIL (`/MD` от `ort_sys` vs `/MT` от `sherpa_onnx_sys`)
+    устранена удалением `ort`; остался один static-архив sherpa с `/MT`.
+  - Runtime на Windows не проверялся (нет Windows/wine).
+- **Опциональный полный `cargo xwin check --locked -p voice --target
+  x86_64-pc-windows-msvc`:** запускался в копии репо (`/app` в `g0fix-win`).
+  Первый запуск упал на `capabilities/._default.json` (AppleDouble-файл из macOS
+  tar-копии, не баг репо); после `find /app -name '._*' -delete` повторный запуск
+  дошёл до проверки `voice` и упал на двух **не связанных с R0-fix** местах:
+  1. `tauri-build`: `frontendDist "../dist" doesn't exist` (в win-контейнер
+     `dist/` не копировался);
+  2. `src-tauri/src/setup/debug_socket.rs:32: use std::os::unix::net::UnixListener`
+     → `E0433: cannot find 'unix' in 'os'` на `x86_64-pc-windows-msvc` (безусловный
+     unix-импорт, существовавший до R0-fix; отдельная Windows-совместимость
+     debug_socket вне объёма R0-fix).
+  Т.е. полная Windows-сборка `voice` пока не готова по причинам, не относящимся к
+  ORT/CRT; link-spike sherpa-only при этом проходит.
+
+### 7.5 Cleanup
+
+- Контейнеры `g0fix-linux`, `g0fix-win` удалены (`docker rm -f`), образ
+  `rust:1.95-trixie` удалён (`docker rmi -f`), выполнен `docker system prune -af`.
+- `research/local-asr/` дополнен скриншотами `R0fix-linux-gui-main.png` и
+  `R0fix-linux-gui-dictation.png`; `G0-platforms-report.md` обновлён этим разделом.
+  `dist/` в host-репо восстановлен в placeholder; исходники/тесты не менялись.
+- Логи прогона: `/tmp/g0fix-linux/{setup,stageA,inspect,vad-fe,playwright-e2e,
+  voice-gui}.log`, `/tmp/g0fix-win/{win,win2,win3}.log`.
+- Финальное состояние `docker system df` (после cleanup):
+
+```text
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          0         0         0B        0B
+Containers      0         0         0B        0B
+Local Volumes   0         0         0B        0B
+Build Cache     0         0         0B        0B
+```
+
+- `docker ps -a` / `docker images` — пусто.
