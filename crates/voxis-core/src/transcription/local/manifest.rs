@@ -45,8 +45,10 @@ pub struct RuntimeConfig {
     pub num_threads: u32,
     #[serde(skip_serializing_if = "is_default_provider")]
     pub provider: String,
-    #[serde(skip_serializing_if = "is_default_feature_dim")]
-    pub feature_dim: u32,
+    /// Encoder input feature dimension. `None` means auto-detect from the
+    /// encoder ONNX graph at load time (falling back to [`DEFAULT_FEATURE_DIM`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature_dim: Option<u32>,
     #[serde(skip_serializing_if = "is_default_sample_rate")]
     pub sample_rate: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,15 +61,14 @@ fn is_default_num_threads(v: &u32) -> bool {
 fn is_default_provider(v: &String) -> bool {
     v == DEFAULT_PROVIDER
 }
-fn is_default_feature_dim(v: &u32) -> bool {
-    *v == DEFAULT_FEATURE_DIM
-}
 fn is_default_sample_rate(v: &u32) -> bool {
     *v == DEFAULT_SAMPLE_RATE
 }
 
 pub const DEFAULT_NUM_THREADS: u32 = 4;
 pub const DEFAULT_PROVIDER: &str = "cpu";
+/// Fallback feature dimension when `runtime.feature_dim` is omitted and the
+/// encoder ONNX graph cannot be inspected (Whisper's 80-bin mel frontend).
 pub const DEFAULT_FEATURE_DIM: u32 = 80;
 pub const DEFAULT_SAMPLE_RATE: u32 = 16000;
 
@@ -76,7 +77,7 @@ impl Default for RuntimeConfig {
         Self {
             num_threads: DEFAULT_NUM_THREADS,
             provider: DEFAULT_PROVIDER.to_string(),
-            feature_dim: DEFAULT_FEATURE_DIM,
+            feature_dim: None,
             sample_rate: DEFAULT_SAMPLE_RATE,
             decoding_method: None,
         }
@@ -450,7 +451,7 @@ mod tests {
         assert_eq!(manifest.id, "gigaam-v4-rnnt-int8");
         assert_eq!(manifest.files.len(), 3);
         assert_eq!(manifest.runtime.num_threads, 4);
-        assert_eq!(manifest.runtime.feature_dim, 64);
+        assert_eq!(manifest.runtime.feature_dim, Some(64));
         assert_eq!(manifest.runtime.provider, "cpu");
         assert_eq!(manifest.runtime.sample_rate, 16000);
         assert_eq!(manifest.runtime.decoding_method, None);
@@ -468,7 +469,7 @@ mod tests {
         assert_eq!(manifest.runtime, RuntimeConfig::default());
         assert_eq!(manifest.runtime.num_threads, 4);
         assert_eq!(manifest.runtime.provider, "cpu");
-        assert_eq!(manifest.runtime.feature_dim, 80);
+        assert_eq!(manifest.runtime.feature_dim, None);
         assert_eq!(manifest.runtime.sample_rate, 16000);
         assert_eq!(manifest.runtime.decoding_method, None);
     }
@@ -479,9 +480,35 @@ mod tests {
         v["runtime"] = json!({ "num_threads": 2 });
         let manifest = parse_value(&v).unwrap();
         assert_eq!(manifest.runtime.num_threads, 2);
-        assert_eq!(manifest.runtime.feature_dim, 80);
+        assert_eq!(manifest.runtime.feature_dim, None);
         assert_eq!(manifest.runtime.sample_rate, 16000);
         assert_eq!(manifest.runtime.provider, "cpu");
+    }
+
+    #[test]
+    fn feature_dim_none_is_omitted_and_explicit_value_round_trips() {
+        let mut v = valid_manifest_json();
+        v.as_object_mut()
+            .unwrap()
+            .get_mut("runtime")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("feature_dim");
+        let manifest = parse_value(&v).unwrap();
+        assert_eq!(manifest.runtime.feature_dim, None);
+        let serialized = serde_json::to_string(&manifest).unwrap();
+        assert!(
+            !serialized.contains("feature_dim"),
+            "None feature_dim must be omitted: {serialized}"
+        );
+        assert_eq!(LocalModelManifest::parse(&serialized).unwrap(), manifest);
+
+        // Old manifests with an explicit numeric feature_dim still parse.
+        let explicit = parse_value(&valid_manifest_json()).unwrap();
+        assert_eq!(explicit.runtime.feature_dim, Some(64));
+        let serialized = serde_json::to_string(&explicit).unwrap();
+        assert!(serialized.contains("\"feature_dim\":64"), "{serialized}");
     }
 
     #[test]
@@ -792,7 +819,7 @@ mod tests {
 
         let gigaam = find_in_catalog("gigaam-v4-rnnt-int8").expect("gigaam in catalog");
         assert_eq!(gigaam.architecture, "nemo_transducer");
-        assert_eq!(gigaam.runtime.feature_dim, 64);
+        assert_eq!(gigaam.runtime.feature_dim, Some(64));
         assert_eq!(gigaam.runtime.num_threads, 4);
         assert!(!gigaam.capabilities.translate);
         assert_eq!(gigaam.languages, vec!["ru", "en"]);

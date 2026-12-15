@@ -252,17 +252,24 @@ Validation rules (`LocalModelManifest::validate`):
   required — `files[]` may list extra files).
 - `languages` is a non-empty list.
 - `runtime`: `num_threads > 0` (default `4`); `provider` must be `"cpu"`
-  (the only supported provider in this iteration); `feature_dim` defaults
-  to `80`; `sample_rate` defaults to `16000`; `decoding_method` is
-  optional and passed through to sherpa.
+  (the only supported provider in this iteration); `feature_dim` is
+  optional — when omitted, a `nemo_transducer` model's encoder feature
+  dimension is auto-detected from the encoder ONNX graph at load time
+  (see the note below), with `80` as the fallback; `sample_rate` defaults
+  to `16000`; `decoding_method` is optional and passed through to sherpa.
 - `capabilities.translate` defaults to `false`; when true on a Whisper
   model, the engine switches sherpa's task to `translate`.
 
-> **Feature dimension note.** The default `feature_dim = 80` is right for
-> Whisper, but **GigaAM-v4 needs `runtime.feature_dim = 64`**. The bundled
-> catalog sets this correctly. For a self-imported model whose frontend is
-> not 80-bin, you must set `runtime.feature_dim` manually in its
-> `manifest.json` (see [Bring your own model](#bring-your-own-model-byo)).
+> **Feature dimension note.** `runtime.feature_dim` is an optional override.
+> If present, it always wins. If omitted, the engine reads the encoder ONNX
+> graph metadata (`ModelProto.graph → GraphProto.input → tensor shape`) for a
+> 3-D input `[batch, features, time]` and uses its second dimension when it
+> is a concrete value in `1..=1024` — e.g. **64 for GigaAM-v4**, 80 for
+> Parakeet-like/Whisper encoders. Whisper always uses the 80-bin default
+> (no auto-detection). If the graph cannot be parsed or has a symbolic /
+> unexpected shape, the engine falls back to `80`. The bundled GigaAM
+> catalog entry still sets `runtime.feature_dim = 64` explicitly; BYO
+> GigaAM-like folders do not need to set it.
 
 ---
 
@@ -289,7 +296,8 @@ rejected.
 - For auto-detected imports, `size`/`sha256` are computed from the files,
   a manifest is generated (`name` = folder name, `version` "1",
   `license` "Unknown", `languages` `["und"]`, `translate` enabled for
-  Whisper layouts, runtime defaults), and an `id` **slug** is derived from
+  Whisper layouts, runtime defaults with `feature_dim` left unset so it is
+  auto-detected at load), and an `id` **slug** is derived from
   the folder name: ASCII lowercase `[a-z0-9-]`, basic Cyrillic
   transliteration, collapsed separators, truncated to 64 chars (`model`
   as fallback).
@@ -312,11 +320,17 @@ sha256, then atomically renamed into `<models>/<id>/`.
 
 ### BYO limitations
 
-- **Non-80-bin frontends need a manual `runtime.feature_dim`.** The
-  auto-detected manifest uses the default `80`; a GigaAM-style transducer
-  with `feature_dim = 64` will fail at inference unless you edit its
-  installed `manifest.json` (or provide one with the correct value). The
-  ONNX Runtime shape error is surfaced to the user as-is.
+- **`feature_dim` auto-detection is best-effort.** It reads only the ONNX
+  protobuf metadata of the `nemo_transducer` encoder (no ONNX Runtime
+  needed): it looks for a 3-D input `[batch, features, time]` with a
+  concrete second dimension in `1..=1024`. Symbolic dimensions, unusual
+  input orders, or unparseable files fall back to `80`. If a model still
+  fails with a shape error, the engine reports the distinct
+  `feature_dim_mismatch` error (hint: set `runtime.feature_dim` in the
+  installed `manifest.json`, e.g. `64` for GigaAM or `80` for Whisper).
+  Explicit `runtime.feature_dim` always overrides auto-detection.
+- **Whisper does not auto-detect `feature_dim`** — it always uses the
+  standard 80-bin default unless `runtime.feature_dim` is set explicitly.
 - There is no catalog shadowing; give a custom model its own `id`.
 - Imported models are listed alongside catalog entries but have no
   "Download" button (they are already local); they can be selected, removed,
@@ -506,6 +520,7 @@ sha256, then atomically renamed into `<models>/<id>/`.
   post-processing pipeline is unchanged.
 - **Translate** only for Whisper (`capabilities.translate`); not for
   `nemo_transducer`.
-- Auto-detected BYO manifests default to `feature_dim = 80`; non-80-bin
-  frontends need a manual `runtime.feature_dim`.
+- Auto-detected BYO `nemo_transducer` manifests leave `feature_dim` unset;
+  the engine detects it from the encoder ONNX graph (falling back to `80`)
+  and explicit `runtime.feature_dim` overrides it.
 - Catalog shadowing is forbidden: a user model cannot reuse a catalog id.

@@ -17,7 +17,8 @@ use sherpa_onnx::{
 
 use super::{EngineError, LocalAsrEngine};
 use crate::transcription::local::audio::TARGET_RATE;
-use crate::transcription::local::manifest::LocalModelManifest;
+use crate::transcription::local::manifest::{LocalModelManifest, DEFAULT_FEATURE_DIM};
+use crate::transcription::local::onnx_meta;
 use crate::transcription::{Capabilities, TranscribeOptions, TranscriptionResult};
 
 const ARCH_NEMO_TRANSDUCER: &str = "nemo_transducer";
@@ -68,10 +69,22 @@ pub(crate) fn build_config_for(
         )));
     }
 
+    // Explicit `runtime.feature_dim` always wins. When omitted, a
+    // `nemo_transducer` encoder's feature dimension is read from the ONNX
+    // graph metadata (e.g. 64 for GigaAM, 80 for Parakeet-like models);
+    // anything unrecognised falls back to the 80-bin default.
+    let encoder = resolve_config_file(m, dir, "encoder")?;
+    let feature_dim = match runtime.feature_dim {
+        Some(dim) => dim,
+        None if m.architecture == ARCH_NEMO_TRANSDUCER => {
+            onnx_meta::detect_feature_dim(Path::new(&encoder)).unwrap_or(DEFAULT_FEATURE_DIM)
+        }
+        None => DEFAULT_FEATURE_DIM,
+    };
+
     let mut config = OfflineRecognizerConfig::default();
     match m.architecture.as_str() {
         ARCH_NEMO_TRANSDUCER => {
-            let encoder = resolve_config_file(m, dir, "encoder")?;
             let decoder = resolve_config_file(m, dir, "decoder")?;
             let joiner = resolve_config_file(m, dir, "joiner")?;
             config.model_config.transducer = OfflineTransducerModelConfig {
@@ -82,7 +95,6 @@ pub(crate) fn build_config_for(
             config.model_config.model_type = Some(ARCH_NEMO_TRANSDUCER.to_string());
         }
         ARCH_WHISPER => {
-            let encoder = resolve_config_file(m, dir, "encoder")?;
             let decoder = resolve_config_file(m, dir, "decoder")?;
             config.model_config.whisper = OfflineWhisperModelConfig {
                 encoder: Some(encoder),
@@ -101,7 +113,7 @@ pub(crate) fn build_config_for(
     config.model_config.provider = Some("cpu".to_string());
     config.model_config.debug = false;
     config.feat_config.sample_rate = to_i32("runtime.sample_rate", runtime.sample_rate)?;
-    config.feat_config.feature_dim = to_i32("runtime.feature_dim", runtime.feature_dim)?;
+    config.feat_config.feature_dim = to_i32("runtime.feature_dim", feature_dim)?;
     if let Some(method) = &runtime.decoding_method {
         config.decoding_method = Some(method.clone());
     }
@@ -115,6 +127,71 @@ fn normalize_language(language: Option<&str>) -> Option<&str> {
 fn to_i32(name: &str, value: u32) -> Result<i32, EngineError> {
     i32::try_from(value)
         .map_err(|_| EngineError::InvalidManifest(format!("{name} value {value} is out of range")))
+}
+
+/// Hint appended to feature-dimension mismatch errors.
+const FEATURE_DIM_HINT: &str = "Set runtime.feature_dim explicitly in manifest.json (for example 64 for GigaAM or 80 for Whisper) if auto-detection does not match the encoder.";
+
+/// True when a sherpa-onnx / ONNX Runtime error message reports an input
+/// shape or dimension mismatch (which usually means the wrong `feature_dim`).
+fn is_feature_dim_shape_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "shape",
+        "dimension",
+        "dims",
+        "input size",
+        "size mismatch",
+        "unexpected input",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Convert a shape/dimension failure message into a distinct
+/// `FeatureDimMismatch` error carrying a `runtime.feature_dim` hint.
+pub(crate) fn shape_mismatch_error(message: &str) -> Option<EngineError> {
+    if !is_feature_dim_shape_error(message) {
+        return None;
+    }
+    Some(EngineError::FeatureDimMismatch(format!(
+        "{message}. {FEATURE_DIM_HINT}"
+    )))
+}
+
+/// Map a recognizer-load failure, preserving shape mismatches as their own
+/// error code.
+pub(crate) fn map_load_error(message: impl Into<String>) -> EngineError {
+    let message = message.into();
+    shape_mismatch_error(&message).unwrap_or(EngineError::Load(message))
+}
+
+/// Map an inference failure, preserving shape mismatches as their own error
+/// code.
+pub(crate) fn map_infer_error(message: impl Into<String>) -> EngineError {
+    let message = message.into();
+    shape_mismatch_error(&message).unwrap_or(EngineError::Infer(message))
+}
+
+/// Build the recognizer for `m`/`config` and map creation failures to stable
+/// engine error codes. When `feature_dim` was auto-detected (omitted in the
+/// manifest) a creation failure on a transducer is almost always a shape
+/// mismatch, so it gets the actionable `feature_dim_mismatch` code.
+fn create_recognizer(
+    m: &LocalModelManifest,
+    config: &OfflineRecognizerConfig,
+) -> Result<OfflineRecognizer, EngineError> {
+    OfflineRecognizer::create(config).ok_or_else(|| {
+        let detail = format!(
+            "sherpa-onnx could not create recognizer for '{}' (architecture '{}', feature_dim={})",
+            m.id, m.architecture, config.feat_config.feature_dim
+        );
+        if m.architecture == ARCH_NEMO_TRANSDUCER && m.runtime.feature_dim.is_none() {
+            EngineError::FeatureDimMismatch(format!("{detail}. {FEATURE_DIM_HINT}"))
+        } else {
+            map_load_error(detail)
+        }
+    })
 }
 
 /// Resolve a `manifest.config[key]` entry to an absolute path and verify the
@@ -175,19 +252,14 @@ impl LocalAsrEngine for SherpaEngine {
         let mut state = self
             .state
             .lock()
-            .map_err(|_| EngineError::Infer("local recognizer state lock poisoned".to_string()))?;
+            .map_err(|_| map_infer_error("local recognizer state lock poisoned"))?;
 
         // `task` is a model-config setting in sherpa-onnx 2.0.4 (per-stream
         // `task` is ignored), so rebuild the recognizer only when the
         // translate task changes. Language is applied per stream below.
         if state.translate != translate {
             let config = build_config_for(&self.manifest, &self.dir, None, translate)?;
-            let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
-                EngineError::Load(format!(
-                    "sherpa-onnx could not create recognizer for '{}'",
-                    self.manifest.id
-                ))
-            })?;
+            let recognizer = create_recognizer(&self.manifest, &config)?;
             state.translate = translate;
             state.recognizer = recognizer;
         }
@@ -201,9 +273,9 @@ impl LocalAsrEngine for SherpaEngine {
         }
         stream.accept_waveform(TARGET_RATE as i32, pcm16k);
         state.recognizer.decode(&stream);
-        let result = stream.get_result().ok_or_else(|| {
-            EngineError::Infer("sherpa-onnx returned no recognition result".to_string())
-        })?;
+        let result = stream
+            .get_result()
+            .ok_or_else(|| map_infer_error("sherpa-onnx returned no recognition result"))?;
 
         Ok(TranscriptionResult {
             text: result.text,
@@ -220,12 +292,7 @@ impl LocalAsrEngine for SherpaEngine {
 /// Load a sherpa-onnx engine for `m` from model directory `dir`.
 pub fn load(m: &LocalModelManifest, dir: &Path) -> Result<Box<dyn LocalAsrEngine>, EngineError> {
     let config = build_config(m, dir)?;
-    let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
-        EngineError::Load(format!(
-            "sherpa-onnx could not create recognizer for '{}' (architecture '{}')",
-            m.id, m.architecture
-        ))
-    })?;
+    let recognizer = create_recognizer(m, &config)?;
     let capabilities = Capabilities {
         languages: m.languages.clone(),
         translate: m.capabilities.translate,
@@ -384,7 +451,8 @@ mod tests {
         assert_eq!(config.model_config.num_threads, 4);
         assert_eq!(config.model_config.provider.as_deref(), Some("cpu"));
         assert_eq!(config.feat_config.sample_rate, 16000);
-        // Catalog whisper runtime omits feature_dim → manifest default 80.
+        // Whisper runtime omits feature_dim → 80-bin fallback (Whisper's
+        // frontend is always 80 bins; no auto-detection is attempted).
         assert_eq!(config.feat_config.feature_dim, 80);
         // Transducer family must stay empty.
         assert!(config.model_config.transducer.encoder.is_none());
@@ -482,6 +550,92 @@ mod tests {
             config.model_config.transducer.encoder.as_deref(),
             Some(expected_encoder.to_string_lossy().as_ref())
         );
+    }
+
+    fn nemo_manifest_without_feature_dim() -> Value {
+        let mut v = nemo_manifest();
+        v["runtime"] = json!({ "num_threads": 3, "sample_rate": 16000 });
+        v
+    }
+
+    #[test]
+    fn nemo_transducer_autodetects_feature_dim_from_encoder_graph() {
+        use crate::transcription::local::onnx_meta::test_support::model_with_input_shape;
+
+        let dir = tempfile::tempdir().unwrap();
+        let v = nemo_manifest_without_feature_dim();
+        materialize(dir.path(), &v);
+        let m = parse(&v);
+        assert_eq!(m.runtime.feature_dim, None);
+        // GigaAM-like encoder input shape [1, 64, T].
+        std::fs::write(
+            dir.path().join("encoder.int8.onnx"),
+            model_with_input_shape(&[Some(1), Some(64), None]),
+        )
+        .unwrap();
+
+        let config = build_config(&m, dir.path()).expect("build auto config");
+        assert_eq!(config.feat_config.feature_dim, 64);
+    }
+
+    #[test]
+    fn explicit_feature_dim_overrides_encoder_graph() {
+        use crate::transcription::local::onnx_meta::test_support::model_with_input_shape;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = nemo_manifest_without_feature_dim();
+        v["runtime"]["feature_dim"] = json!(80);
+        materialize(dir.path(), &v);
+        let m = parse(&v);
+        assert_eq!(m.runtime.feature_dim, Some(80));
+        // The graph says 64, but the explicit manifest value wins.
+        std::fs::write(
+            dir.path().join("encoder.int8.onnx"),
+            model_with_input_shape(&[Some(1), Some(64), None]),
+        )
+        .unwrap();
+
+        let config = build_config(&m, dir.path()).expect("build explicit config");
+        assert_eq!(config.feat_config.feature_dim, 80);
+    }
+
+    #[test]
+    fn unreadable_encoder_graph_falls_back_to_default_80() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = nemo_manifest_without_feature_dim();
+        materialize(dir.path(), &v);
+        // `materialize` writes b"stub" — not a valid ONNX protobuf.
+        let m = parse(&v);
+
+        let config = build_config(&m, dir.path()).expect("build fallback config");
+        assert_eq!(config.feat_config.feature_dim, 80);
+    }
+
+    #[test]
+    fn shape_error_messages_map_to_feature_dim_mismatch_with_hint() {
+        for message in [
+            "Got invalid dimensions for input: audio_signal",
+            "Invalid input shape for encoder",
+            "input size mismatch: expected 64 got 80",
+        ] {
+            let err = map_load_error(message);
+            assert_eq!(err.code(), "feature_dim_mismatch", "message: {message}");
+            let text = err.to_string();
+            assert!(
+                text.contains("runtime.feature_dim"),
+                "mismatch error must mention runtime.feature_dim: {text}"
+            );
+
+            let err = map_infer_error(message);
+            assert_eq!(err.code(), "feature_dim_mismatch", "message: {message}");
+            assert!(err.to_string().contains("runtime.feature_dim"));
+        }
+
+        assert!(shape_mismatch_error("file is unreadable").is_none());
+        let err = map_infer_error("decoder failed");
+        assert_eq!(err.code(), "engine");
+        let err = map_load_error("file is unreadable");
+        assert_eq!(err.code(), "engine_load");
     }
 
     #[test]

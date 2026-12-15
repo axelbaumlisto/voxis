@@ -9,6 +9,7 @@ pub mod downloads;
 pub mod engines;
 pub mod host;
 pub mod manifest;
+pub(crate) mod onnx_meta;
 pub mod provider;
 pub mod store;
 

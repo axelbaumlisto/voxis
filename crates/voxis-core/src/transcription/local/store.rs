@@ -2834,6 +2834,9 @@ mod tests {
         assert_eq!(manifest.architecture, "nemo_transducer");
         assert_eq!(manifest.engine, "sherpa-onnx");
         assert_eq!(manifest.schema, 1);
+        // Feature dim stays automatic (None) so the engine can read it from
+        // the encoder ONNX graph at load time.
+        assert_eq!(manifest.runtime.feature_dim, None);
         assert!(!manifest.languages.is_empty());
         assert!(!manifest.capabilities.translate);
         assert_eq!(manifest.files.len(), 4);
@@ -2876,6 +2879,35 @@ mod tests {
             .expect("imported model listed");
         assert!(!entry.is_builtin);
         assert!(matches!(entry.status, ModelStatus::Installed { .. }));
+    }
+
+    #[test]
+    fn auto_manifest_detects_nemo_encoder_feature_dim_at_load() {
+        use crate::transcription::local::engines::sherpa;
+        use crate::transcription::local::onnx_meta::test_support::model_with_input_shape;
+
+        let src_root = tempfile::tempdir().unwrap();
+        let src = src_root.path().join("GigaAM style");
+        write_file(
+            &src.join("encoder.int8.onnx"),
+            &model_with_input_shape(&[Some(1), Some(64), None]),
+        );
+        for (name, bytes) in [
+            ("decoder.onnx", b"dec".as_slice()),
+            ("joiner.onnx", b"joi".as_slice()),
+            ("tokens.txt", b"tok".as_slice()),
+        ] {
+            write_file(&src.join(name), bytes);
+        }
+
+        let models = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(models.path());
+        let manifest = store.import_folder(&src).expect("nemo folder import");
+        assert_eq!(manifest.runtime.feature_dim, None);
+        let installed_dir = models.path().join(&manifest.id);
+        let config = sherpa::build_config(&manifest, &installed_dir)
+            .expect("auto manifest builds without manual feature_dim");
+        assert_eq!(config.feat_config.feature_dim, 64);
     }
 
     #[test]

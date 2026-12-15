@@ -102,6 +102,7 @@
         "invalid_manifest": "The model manifest is invalid.",
         "invalid_model_id": "The model id is invalid. Use lowercase letters, digits, dots, underscores, or hyphens.",
         "unsupported_architecture": "This model layout is not supported. Expected a Whisper or NeMo transducer model.",
+        "feature_dim_mismatch": "The model's encoder expects a different feature dimension. Set runtime.feature_dim in the model manifest (for example 64 for GigaAM or 80 for Whisper) and try again.",
         "not_found": "The local model was not found.",
         "not_installed": "The local model is not installed.",
         "busy": "The model is in use. Try again after the current recording finishes.",

@@ -29,6 +29,8 @@ pub enum EngineError {
     MissingFile(String),
     #[error("failed to load local model: {0}")]
     Load(String),
+    #[error("feature dimension mismatch: {0}")]
+    FeatureDimMismatch(String),
     #[error("local inference failed: {0}")]
     Infer(String),
 }
@@ -42,6 +44,7 @@ impl EngineError {
             EngineError::UnsupportedArchitecture(_) => "unsupported_architecture",
             EngineError::MissingFile(_) => "missing_file",
             EngineError::Load(_) => "engine_load",
+            EngineError::FeatureDimMismatch(_) => "feature_dim_mismatch",
             EngineError::Infer(_) => "engine",
         }
     }
@@ -169,6 +172,10 @@ mod tests {
         );
         assert_eq!(EngineError::MissingFile("x".into()).code(), "missing_file");
         assert_eq!(EngineError::Load("x".into()).code(), "engine_load");
+        assert_eq!(
+            EngineError::FeatureDimMismatch("x".into()).code(),
+            "feature_dim_mismatch"
+        );
         assert_eq!(EngineError::Infer("x".into()).code(), "engine");
     }
 

@@ -22,6 +22,7 @@ export const LOCAL_MODEL_ERROR_CODES = [
   "invalid_manifest",
   "invalid_model_id",
   "unsupported_architecture",
+  "feature_dim_mismatch",
   "not_found",
   "not_installed",
   "busy",
