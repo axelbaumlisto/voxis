@@ -181,6 +181,58 @@ describe("useSettings", () => {
     expect(result.current.saving).toBe(false);
   });
 
+  it("markConfigSaved clears changes persisted by a command", async () => {
+    const { result } = renderHook(() => useSettings());
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    act(() => {
+      result.current.updateConfig({
+        active_provider: "local",
+        local_backend: "whisper-large-v3-turbo-int8",
+      });
+    });
+    expect(result.current.hasChanges).toBe(true);
+
+    act(() => {
+      result.current.markConfigSaved({
+        active_provider: "local",
+        local_backend: "whisper-large-v3-turbo-int8",
+      });
+    });
+
+    // originalConfig now matches the command-persisted fields.
+    expect(result.current.hasChanges).toBe(false);
+  });
+
+  it("markConfigSaved keeps hasChanges true for other unsaved edits", async () => {
+    const { result } = renderHook(() => useSettings());
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    act(() => {
+      result.current.updateConfig({
+        active_provider: "local",
+        local_backend: "whisper-large-v3-turbo-int8",
+        language: "ru",
+      });
+    });
+
+    act(() => {
+      result.current.markConfigSaved({
+        active_provider: "local",
+        local_backend: "whisper-large-v3-turbo-int8",
+      });
+    });
+
+    expect(result.current.hasChanges).toBe(true);
+    expect(result.current.config?.language).toBe("ru");
+  });
+
   it("handles nested config with multiple levels", async () => {
     const { result } = renderHook(() => useSettings());
 

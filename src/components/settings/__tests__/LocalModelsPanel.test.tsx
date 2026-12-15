@@ -87,9 +87,16 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 
 function renderPanel(overrides: Partial<AppConfig> = {}) {
   const onChange = vi.fn();
+  const onPersistedConfigChange = vi.fn();
   const config = makeConfig(overrides);
-  const utils = render(<LocalModelsPanel config={config} onChange={onChange} />);
-  return { ...utils, onChange, config };
+  const utils = render(
+    <LocalModelsPanel
+      config={config}
+      onChange={onChange}
+      onPersistedConfigChange={onPersistedConfigChange}
+    />
+  );
+  return { ...utils, onChange, onPersistedConfigChange, config };
 }
 
 function mockListOnly(models: LocalModelInfo[]) {
@@ -530,7 +537,7 @@ describe("LocalModelsPanel", () => {
       return undefined;
     });
 
-    const { onChange } = renderPanel();
+    const { onChange, onPersistedConfigChange } = renderPanel();
     fireEvent.click(
       await screen.findByTestId("local-model-select-whisper-large-v3-turbo-int8")
     );
@@ -542,6 +549,11 @@ describe("LocalModelsPanel", () => {
     });
     expect(onChange).toHaveBeenCalledWith("local_backend", "whisper-large-v3-turbo-int8");
     expect(onChange).toHaveBeenCalledWith("active_provider", "local");
+    // Persisted-by-command fields are reported for originalConfig sync.
+    expect(onPersistedConfigChange).toHaveBeenCalledWith({
+      active_provider: "local",
+      local_backend: "whisper-large-v3-turbo-int8",
+    });
     await waitFor(() => {
       expect(
         screen.getByTestId("local-model-active-whisper-large-v3-turbo-int8")
@@ -566,7 +578,7 @@ describe("LocalModelsPanel", () => {
     });
 
     const confirmSpy = vi.spyOn(window, "confirm");
-    const { onChange } = renderPanel({
+    const { onChange, onPersistedConfigChange } = renderPanel({
       active_provider: "local",
       local_backend: "whisper-large-v3-turbo-int8",
     });
@@ -589,6 +601,9 @@ describe("LocalModelsPanel", () => {
       });
     });
     expect(onChange).toHaveBeenCalledWith("active_provider", "groq");
+    expect(onPersistedConfigChange).toHaveBeenCalledWith({
+      active_provider: "groq",
+    });
 
     await waitFor(() => {
       expect(
@@ -602,6 +617,52 @@ describe("LocalModelsPanel", () => {
       ([cmd]) => cmd === "local_models_list"
     );
     expect(listCalls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("delete of an inactive model does not report a persisted config change", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [gigaamInstalled];
+      if (cmd === "local_model_remove") return undefined;
+      return undefined;
+    });
+
+    const { onChange, onPersistedConfigChange } = renderPanel({
+      active_provider: "groq",
+      local_backend: "gigaam-v4-rnnt-int8",
+    });
+    fireEvent.click(
+      await screen.findByTestId("local-model-delete-gigaam-v4-rnnt-int8")
+    );
+    fireEvent.click(
+      screen.getByTestId("local-model-delete-confirm-gigaam-v4-rnnt-int8")
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_remove", {
+        id: "gigaam-v4-rnnt-int8",
+      });
+    });
+    expect(onChange).not.toHaveBeenCalledWith("active_provider", "groq");
+    expect(onPersistedConfigChange).not.toHaveBeenCalled();
+  });
+
+  it("failed select does not report a persisted config change", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [whisperInstalled];
+      if (cmd === "local_model_set_active") throw "not installed";
+      return undefined;
+    });
+
+    const { onChange, onPersistedConfigChange } = renderPanel();
+    fireEvent.click(
+      await screen.findByTestId("local-model-select-whisper-large-v3-turbo-int8")
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-error-whisper-large-v3-turbo-int8")
+      ).toHaveTextContent("not installed");
+    });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onPersistedConfigChange).not.toHaveBeenCalled();
   });
 
   it("inline delete Cancel/No resets confirmation without calling remove", async () => {
@@ -935,6 +996,55 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     ).toHaveTextContent(
       "Select an installed local model to use this setting."
     );
+  });
+
+  it("clears unsaved-changes state after selecting a local model", async () => {
+    let active = false;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "get_config":
+          return makeConfig({ active_provider: "groq" });
+        case "save_config":
+          return undefined;
+        case "list_audio_devices":
+          return [];
+        case "get_llm_providers":
+          return [];
+        case "get_visualization_themes":
+          return [];
+        case "local_models_list":
+          return [
+            active
+              ? { ...whisperInstalled, is_active: true }
+              : whisperInstalled,
+          ];
+        case "local_model_set_active":
+          active = true;
+          return undefined;
+        default:
+          return undefined;
+      }
+    });
+
+    await renderLoadedSettings();
+    const saveButton = screen.getByRole("button", { name: "Save" });
+    expect(saveButton).toBeDisabled();
+
+    fireEvent.click(
+      await screen.findByTestId(
+        "local-model-select-whisper-large-v3-turbo-int8"
+      )
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_set_active", {
+        id: "whisper-large-v3-turbo-int8",
+      });
+    });
+    // The command already persisted active_provider/local_backend: the page
+    // must not stay stuck in an "unsaved changes" state.
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    });
   });
 
   it("keeps cloud fields, translate and full language options unchanged in cloud mode", async () => {

@@ -285,7 +285,9 @@ rejected.
   transliteration, collapsed separators, truncated to 64 chars (`model`
   as fallback).
 - **The source folder is not modified.** Files are copied (symlinks are
-  skipped); `manifest.json` is written only into the installed model
+  skipped, and directory nesting is capped at 8 levels — deeper trees are
+  rejected with an import error, guarding against reparse-point/junction
+  recursion); `manifest.json` is written only into the installed model
   directory.
 - **No shadowing.** If the chosen id (slug or manifest `id`) collides with
   a catalog id or an already installed model, the import is refused with
@@ -325,8 +327,11 @@ sha256, then atomically renamed into `<models>/<id>/`.
     by the model list scan.
 - **Install / reinstall:** precheck free disk space (`>= sum of files[].size`;
   uses `statvfs` on Unix and is skipped on platforms without it), then
-  download each file into `.tmp/`. On success, files are verified (size +
-  sha256), `manifest.json` is written into the staging folder, and the
+  download each file into `.tmp/`. The declared `files[].size` is enforced
+  while streaming: if the server sends more bytes than declared for a file,
+  the download aborts immediately with a size-mismatch error and `.tmp/` is
+  removed (nothing past the cap is written). On success, files are verified
+  (size + sha256), `manifest.json` is written into the staging folder, and the
   folder is atomically renamed into place. Reinstalling an existing model
   first moves it to `.old/` and restores it if the swap fails. On any
   error or cancellation the `.tmp/` folder is removed.
@@ -366,8 +371,10 @@ sha256, then atomically renamed into `<models>/<id>/`.
   (it points at native ONNX model files) and only import from sources you
   trust.
 - **HTTPS only.** Manifest file URLs and manifest URLs must start with
-  `https://`; `http://` is rejected. HTTP redirects are followed up to 10
-  hops. The bundled catalog additionally pins every URL to a 40-hex commit.
+  `https://`; `http://` is rejected. Redirects are followed up to 10 hops,
+  and only same-scheme redirects are allowed (an `https://` → `http://`
+  downgrade, or any other scheme change, is rejected). The bundled catalog
+  additionally pins every URL to a 40-hex commit.
 - **No path traversal.** Model ids are validated with the strict regex and
   cannot be `.`/`..` or end in `.tmp`/`.old`; all manifest paths must be
   relative with no `..` or root prefixes; folder import skips symlinks;

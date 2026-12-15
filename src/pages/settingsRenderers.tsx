@@ -51,6 +51,8 @@ export interface CustomWidgetProps {
   onModelChange?: (modelId: string) => void;
   /** Called by LocalModelsPanel after it refreshes the model list. */
   onLocalModelsChange?: (models: LocalModelInfo[]) => void;
+  /** Called after a backend command persisted config fields (syncs originalConfig). */
+  onPersistedConfigChange?: (updates: Partial<AppConfig>) => void;
 }
 
 /**
@@ -147,6 +149,7 @@ export function renderCustomWidget(
     onProviderChange,
     onModelChange,
     onLocalModelsChange,
+    onPersistedConfigChange,
   } = props;
 
   switch (name) {
@@ -165,6 +168,7 @@ export function renderCustomWidget(
         <LocalModelsPanel
           config={config}
           onChange={(key, value) => onChange(key, value)}
+          onPersistedConfigChange={onPersistedConfigChange}
           onModelsChange={onLocalModelsChange}
         />
       );

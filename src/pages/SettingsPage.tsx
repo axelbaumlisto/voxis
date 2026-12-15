@@ -5,6 +5,7 @@ import { useSettings } from "../hooks/useSettings";
 import { useAudioDevices } from "../hooks/useAudioDevices";
 import { getConfigValue } from "../lib/config";
 import { LocalModelInfo, listLocalModels } from "../lib/commands";
+import type { AppConfig } from "../lib/commands";
 import {
   getSections,
   getSettingsBySection,
@@ -46,6 +47,7 @@ function SettingsPage() {
     error,
     saving,
     updateNestedConfig,
+    markConfigSaved,
     save,
     hasChanges,
   } = useSettings();
@@ -63,6 +65,16 @@ function SettingsPage() {
   const handleLocalModelsChange = useCallback((models: LocalModelInfo[]) => {
     setLocalModels(models);
   }, []);
+
+  // Backend commands (set_active / active-model remove) persist provider config
+  // directly to config.db; mirror that into originalConfig so hasChanges does
+  // not stay stuck true.
+  const handlePersistedConfigChange = useCallback(
+    (updates: Partial<AppConfig>) => {
+      markConfigSaved(updates);
+    },
+    [markConfigSaved]
+  );
 
   useEffect(() => {
     if (activeProvider !== "local") {
@@ -187,6 +199,7 @@ function SettingsPage() {
         onProviderChange: handleProviderChange,
         onModelChange: handleModelChange,
         onLocalModelsChange: handleLocalModelsChange,
+        onPersistedConfigChange: handlePersistedConfigChange,
       });
       if (rendered !== null) return <div key={setting.key}>{rendered}</div>;
       return null;

@@ -17,6 +17,12 @@ interface UseSettingsResult {
   saving: boolean;
   updateConfig: (updates: Partial<AppConfig>) => void;
   updateNestedConfig: (path: string, value: unknown) => void;
+  /**
+   * Record that backend commands have already persisted `updates` to
+   * config.db, so `originalConfig` stays in sync and `hasChanges` does not
+   * get stuck true after a command-driven provider/model change.
+   */
+  markConfigSaved: (updates: Partial<AppConfig>) => void;
   save: () => Promise<void>;
   reload: () => Promise<void>;
   hasChanges: boolean;
@@ -103,6 +109,10 @@ export function useSettings(): UseSettingsResult {
     });
   }, []);
 
+  const markConfigSaved = useCallback((updates: Partial<AppConfig>) => {
+    setOriginalConfig((prev) => (prev ? { ...prev, ...updates } : prev));
+  }, []);
+
   const save = useCallback(async () => {
     if (!config) return;
     setUi((prev) => ({ ...prev, saving: true, error: null }));
@@ -131,6 +141,7 @@ export function useSettings(): UseSettingsResult {
     saving: ui.saving,
     updateConfig,
     updateNestedConfig,
+    markConfigSaved,
     save,
     reload: load,
     hasChanges,

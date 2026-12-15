@@ -193,9 +193,6 @@ impl LocalModelDownloads {
     }
 }
 
-/// Backwards-compatible alias (still re-exported by `commands/mod.rs`).
-pub type LocalModelCancels = LocalModelDownloads;
-
 // =============================================================================
 // Helpers
 // =============================================================================
@@ -480,6 +477,32 @@ pub async fn local_model_import(
     Ok(info_to_dto(info, &config))
 }
 
+/// Core remove routine, decoupled from Tauri state so it can be unit-tested.
+///
+/// Loads config first and propagates any load error instead of falling back to
+/// defaults (F5): a transient db failure must never wipe `api_key`/settings by
+/// saving a default config over the user's stored one. Loading before removal
+/// also means a config load failure aborts before deleting the model.
+pub(crate) fn run_remove(
+    paths: &AppPaths,
+    id: &str,
+    unloader: Arc<dyn ModelUnloader>,
+) -> Result<(), String> {
+    let config_storage = ConfigSqliteStorage::new(paths.config_db());
+    let mut config = config_storage
+        .load()
+        .map_err(|e| format!("failed to load config: {e}"))?;
+
+    let store = ModelStore::with_unloader(models_dir(paths), unloader);
+    store.remove(id).map_err(store_error)?;
+
+    if config.active_provider == "local" && config.local_backend == id {
+        config.active_provider = "groq".to_string();
+        config_storage.save(&config).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Remove a model directory. If the removed model was the active local
 /// backend, config is reset to the cloud (`groq`) provider.
 #[tauri::command]
@@ -490,26 +513,13 @@ pub fn local_model_remove(
     host: State<'_, Arc<LocalModelHost>>,
 ) -> Result<(), String> {
     let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
-    let store = ModelStore::with_unloader(models_dir(paths.inner()), unloader);
-    store.remove(&id).map_err(store_error)?;
-
-    let config_storage = ConfigSqliteStorage::new(paths.config_db());
-    let mut config = config_storage.load().unwrap_or_default();
-    if config.active_provider == "local" && config.local_backend == id {
-        config.active_provider = "groq".to_string();
-        config_storage.save(&config).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    run_remove(paths.inner(), &id, unloader)
 }
 
-/// Make an installed model the active local backend.
-#[tauri::command]
-#[specta::specta]
-pub fn local_model_set_active(
-    id: String,
-    paths: State<'_, AppPaths>,
-) -> Result<(), String> {
-    let store = ModelStore::new(models_dir(paths.inner()));
+/// Core set-active routine, decoupled from Tauri state so it can be
+/// unit-tested. Propagates config load errors instead of defaulting (F5).
+pub(crate) fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), String> {
+    let store = ModelStore::new(models_dir(paths));
     let models = store.list().map_err(store_error)?;
     let model = models
         .iter()
@@ -520,11 +530,23 @@ pub fn local_model_set_active(
     }
 
     let config_storage = ConfigSqliteStorage::new(paths.config_db());
-    let mut config = config_storage.load().unwrap_or_default();
-    config.local_backend = id;
+    let mut config = config_storage
+        .load()
+        .map_err(|e| format!("failed to load config: {e}"))?;
+    config.local_backend = id.to_string();
     config.active_provider = "local".to_string();
     config_storage.save(&config).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Make an installed model the active local backend.
+#[tauri::command]
+#[specta::specta]
+pub fn local_model_set_active(
+    id: String,
+    paths: State<'_, AppPaths>,
+) -> Result<(), String> {
+    run_set_active(paths.inner(), &id)
 }
 
 #[cfg(test)]
@@ -783,5 +805,100 @@ mod tests {
             .await
             .unwrap_err();
         assert!(missing.contains("not found"), "unexpected: {missing}");
+    }
+
+    fn install_importable_model(paths: &AppPaths, name: &str) {
+        let src_root = tempfile::TempDir::new().unwrap();
+        let src = src_root.path().join(name);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("tiny-encoder.onnx"), b"encoder-bytes").unwrap();
+        std::fs::write(src.join("tiny-decoder.onnx"), b"decoder-bytes").unwrap();
+        std::fs::write(src.join("tiny-tokens.txt"), b"a\nb\n").unwrap();
+        ModelStore::new(models_dir(paths))
+            .import_folder(&src)
+            .unwrap();
+    }
+
+    fn cloud_config_with_secret_fields() -> AppConfig {
+        AppConfig {
+            api_key: "secret-groq-key".to_string(),
+            cloud_provider: "openai".to_string(),
+            model: "whisper-large-v3".to_string(),
+            api_url_override: Some(
+                "https://self-hosted.example/v1/audio/transcriptions".to_string(),
+            ),
+            active_provider: "groq".to_string(),
+            ..AppConfig::default()
+        }
+    }
+
+    fn assert_cloud_fields_preserved(loaded: &AppConfig, expected: &AppConfig) {
+        assert_eq!(loaded.api_key, expected.api_key);
+        assert_eq!(loaded.cloud_provider, expected.cloud_provider);
+        assert_eq!(loaded.model, expected.model);
+        assert_eq!(loaded.api_url_override, expected.api_url_override);
+    }
+
+    #[test]
+    fn set_active_preserves_cloud_config_fields() {
+        let (_dir, paths) = temp_paths();
+        install_importable_model(&paths, "preserve-model");
+        let storage = ConfigSqliteStorage::new(paths.config_db());
+        let original = cloud_config_with_secret_fields();
+        storage.save(&original).unwrap();
+
+        run_set_active(&paths, "preserve-model").unwrap();
+
+        let loaded = storage.load().unwrap();
+        assert_eq!(loaded.active_provider, "local");
+        assert_eq!(loaded.local_backend, "preserve-model");
+        assert_cloud_fields_preserved(&loaded, &original);
+    }
+
+    #[test]
+    fn remove_active_model_preserves_cloud_config_fields() {
+        let (_dir, paths) = temp_paths();
+        install_importable_model(&paths, "remove-model");
+        let storage = ConfigSqliteStorage::new(paths.config_db());
+        let original = cloud_config_with_secret_fields();
+        storage.save(&original).unwrap();
+        run_set_active(&paths, "remove-model").unwrap();
+        assert_eq!(storage.load().unwrap().active_provider, "local");
+
+        run_remove(&paths, "remove-model", Arc::new(NoopUnloader)).unwrap();
+
+        assert!(!models_dir(&paths).join("remove-model").exists());
+        let loaded = storage.load().unwrap();
+        assert_eq!(loaded.active_provider, "groq");
+        assert_cloud_fields_preserved(&loaded, &original);
+    }
+
+    #[test]
+    fn set_active_propagates_config_load_error() {
+        let (_dir, paths) = temp_paths();
+        install_importable_model(&paths, "load-error-model");
+        // Corrupt config.db so load() errors instead of defaulting + saving.
+        std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
+
+        let err = run_set_active(&paths, "load-error-model").unwrap_err();
+        assert!(
+            err.contains("failed to load config"),
+            "unexpected: {err}"
+        );
+        assert!(models_dir(&paths).join("load-error-model").exists());
+    }
+
+    #[test]
+    fn remove_propagates_config_load_error_without_deleting_model() {
+        let (_dir, paths) = temp_paths();
+        install_importable_model(&paths, "load-error-remove");
+        std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
+
+        let err = run_remove(&paths, "load-error-remove", Arc::new(NoopUnloader)).unwrap_err();
+        assert!(
+            err.contains("failed to load config"),
+            "unexpected: {err}"
+        );
+        assert!(models_dir(&paths).join("load-error-remove").exists());
     }
 }

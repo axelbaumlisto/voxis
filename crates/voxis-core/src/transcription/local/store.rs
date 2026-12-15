@@ -112,6 +112,8 @@ pub enum StoreError {
     MissingFile(String),
     #[error("model verification failed: {0}")]
     VerifyFailed(String),
+    #[error("import folder is nested too deeply (max depth {max}): {path}")]
+    ImportTooDeep { path: String, max: usize },
 }
 
 /// Persistent model store rooted at `<models_dir>`.
@@ -304,7 +306,7 @@ impl ModelStore {
         let manifest_json =
             serde_json::to_string_pretty(&manifest).map_err(|e| StoreError::Json(e.to_string()))?;
         let copy_result = (|| -> Result<(), StoreError> {
-            copy_dir_all(src, &target)?;
+            copy_dir_all(src, &target, 0)?;
             fs::write(target.join("manifest.json"), &manifest_json)?;
             Ok(())
         })();
@@ -512,6 +514,7 @@ impl ModelStore {
                 )));
             }
             let mut out = File::create(&dest)?;
+            let mut file_bytes = 0u64;
             loop {
                 if is_cancelled() {
                     return Err(StoreError::Cancelled(id.clone()));
@@ -524,7 +527,20 @@ impl ModelStore {
                 if is_cancelled() {
                     return Err(StoreError::Cancelled(id.clone()));
                 }
+                // Enforce the declared per-file byte cap while streaming: a
+                // malicious/compromised server must not be able to fill the
+                // disk beyond what the manifest (and free-space precheck)
+                // promised. Abort before writing any byte past the cap.
+                let next_file_bytes = file_bytes.saturating_add(chunk.len() as u64);
+                if next_file_bytes > file.size {
+                    return Err(StoreError::SizeMismatch {
+                        path: file.path.clone(),
+                        expected: file.size,
+                        actual: next_file_bytes,
+                    });
+                }
                 out.write_all(&chunk)?;
+                file_bytes = next_file_bytes;
                 downloaded = downloaded.saturating_add(chunk.len() as u64);
                 progress(downloaded, total);
             }
@@ -683,9 +699,25 @@ fn verify_manifest_files_on_disk(
     Ok(())
 }
 
+const MAX_REDIRECTS: usize = 10;
+
 fn http_client() -> Result<reqwest::Client, StoreError> {
+    // Follow up to MAX_REDIRECTS redirects, but never allow a scheme change
+    // (e.g. https -> http downgrade). Same-scheme redirects (http -> http,
+    // https -> https) are followed normally.
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        if let Some(previous) = attempt.previous().last() {
+            if previous.scheme() != attempt.url().scheme() {
+                return attempt.error("redirect changes URL scheme");
+            }
+        }
+        attempt.follow()
+    });
     reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .redirect(policy)
         .build()
         .map_err(|e| StoreError::Http(e.to_string()))
 }
@@ -890,14 +922,23 @@ fn build_auto_manifest(src: &Path) -> Result<LocalModelManifest, StoreError> {
     Ok(manifest)
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), StoreError> {
+/// Maximum directory nesting allowed when importing a folder (F1).
+const MAX_IMPORT_DEPTH: usize = 8;
+
+fn copy_dir_all(src: &Path, dst: &Path, depth: usize) -> Result<(), StoreError> {
+    if depth > MAX_IMPORT_DEPTH {
+        return Err(StoreError::ImportTooDeep {
+            path: src.display().to_string(),
+            max: MAX_IMPORT_DEPTH,
+        });
+    }
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
         let dest = dst.join(entry.file_name());
         if file_type.is_dir() {
-            copy_dir_all(&entry.path(), &dest)?;
+            copy_dir_all(&entry.path(), &dest, depth + 1)?;
         } else if file_type.is_file() {
             fs::copy(entry.path(), &dest)?;
         }
@@ -1354,6 +1395,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn install_streaming_overrun_aborts_and_removes_tmp() {
+        // Server streams 16 bytes while the manifest declares 4: the download
+        // loop must abort as soon as the declared per-file size is exceeded,
+        // without persisting the extra bytes or publishing the model.
+        let body = b"0123456789abcdef".to_vec();
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/encoder.onnx")
+            .with_status(200)
+            .with_body(body.clone())
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "overrun-model",
+            vec![file_entry(
+                "encoder.onnx",
+                &body[..4],
+                Some(format!("{}/encoder.onnx", server.url())),
+            )],
+        );
+
+        let cancel = AtomicBool::new(false);
+        let err = store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StoreError::SizeMismatch {
+                    expected: 4,
+                    actual,
+                    ..
+                } if actual > 4
+            ),
+            "expected streaming SizeMismatch, got {err:?}"
+        );
+        mock.assert_async().await;
+        assert!(!dir.path().join("overrun-model.tmp").exists());
+        assert!(!dir.path().join("overrun-model").exists());
+    }
+
+    #[tokio::test]
+    async fn install_rejects_redirect_scheme_change() {
+        // http -> https is a scheme change and must be rejected by the client
+        // redirect policy (defense-in-depth against downgrade/escape).
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/encoder.onnx")
+            .with_status(302)
+            .with_header("location", "https://example.com/encoder.onnx")
+            .create_async()
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let manifest = test_manifest(
+            "scheme-change",
+            vec![file_entry(
+                "encoder.onnx",
+                b"x",
+                Some(format!("{}/encoder.onnx", server.url())),
+            )],
+        );
+
+        let cancel = AtomicBool::new(false);
+        let err = store
+            .install_manifest(&manifest, &|_, _| {}, &cancel)
+            .await
+            .unwrap_err();
+        mock.assert_async().await;
+        match &err {
+            StoreError::Http(msg) => {
+                let lower = msg.to_ascii_lowercase();
+                assert!(
+                    lower.contains("scheme") || lower.contains("redirect"),
+                    "expected redirect scheme error, got {msg}"
+                );
+            }
+            other => panic!("expected Http error, got {other:?}"),
+        }
+        assert!(!dir.path().join("scheme-change.tmp").exists());
+        assert!(!dir.path().join("scheme-change").exists());
+    }
+
+    #[tokio::test]
     async fn install_http_404_fails_and_removes_tmp() {
         let mut server = mockito::Server::new_async().await;
         let mock = server
@@ -1393,9 +1523,12 @@ mod tests {
         let (url, handle) = spawn_dropping_server();
         let dir = tempfile::tempdir().unwrap();
         let store = ModelStore::new(dir.path());
+        // Declared size must exceed what the server sends before dropping
+        // (100-byte Content-Length, "short" body) so this exercises the
+        // connection error rather than the streaming per-file cap.
         let manifest = test_manifest(
             "drop-model",
-            vec![file_entry("encoder.onnx", b"x", Some(url))],
+            vec![file_entry("encoder.onnx", &[b'x'; 100], Some(url))],
         );
 
         let cancel = AtomicBool::new(false);
@@ -1922,6 +2055,65 @@ mod tests {
                 "id {bad_id:?} must be rejected by store validation, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn import_folder_rejects_excessive_nesting() {
+        let src_root = tempfile::tempdir().unwrap();
+        let src = src_root.path().join("deep-model");
+        for (name, bytes) in [
+            ("encoder.onnx", b"e".as_slice()),
+            ("decoder.onnx", b"d".as_slice()),
+            ("joiner.onnx", b"j".as_slice()),
+            ("tokens.txt", b"t".as_slice()),
+        ] {
+            write_file(&src.join(name), bytes);
+        }
+        // Build a directory tree nested 10 levels deep (exceeds cap of 8).
+        let mut nested = src.clone();
+        for level in 1..=10 {
+            nested = nested.join(format!("level-{level}"));
+        }
+        write_file(&nested.join("deep.bin"), b"deep");
+
+        let models = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(models.path());
+        let err = store.import_folder(&src).unwrap_err();
+        match &err {
+            StoreError::ImportTooDeep { max, .. } => assert_eq!(*max, 8),
+            other => panic!("expected ImportTooDeep, got {other:?}"),
+        }
+        let msg = err.to_string();
+        assert!(
+            msg.contains("too deep") || msg.contains("depth"),
+            "error must mention depth: {msg}"
+        );
+        // Failed import must not leave a partial published model.
+        assert!(!models.path().join("deep-model").exists());
+    }
+
+    #[test]
+    fn import_folder_allows_nested_dirs_within_depth_limit() {
+        let src_root = tempfile::tempdir().unwrap();
+        let src = src_root.path().join("shallow-model");
+        for (name, bytes) in [
+            ("encoder.onnx", b"e".as_slice()),
+            ("decoder.onnx", b"d".as_slice()),
+            ("joiner.onnx", b"j".as_slice()),
+            ("tokens.txt", b"t".as_slice()),
+        ] {
+            write_file(&src.join(name), bytes);
+        }
+        write_file(&src.join("a/b/c/nested.bin"), b"nested");
+
+        let models = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(models.path());
+        let manifest = store.import_folder(&src).expect("shallow nested import");
+        assert_eq!(manifest.id, "shallow-model");
+        assert!(models
+            .path()
+            .join("shallow-model/a/b/c/nested.bin")
+            .is_file());
     }
 
     #[test]

@@ -20,6 +20,12 @@ import FieldWrapper from "./FieldWrapper";
 export interface LocalModelsPanelProps {
   config: AppConfig;
   onChange: (key: string, value: unknown) => void;
+  /**
+   * Called after a backend command has already persisted config fields
+   * (e.g. `local_model_set_active` / active-model removal), so the Settings
+   * page can sync its originalConfig and clear stale unsaved-changes state.
+   */
+  onPersistedConfigChange?: (updates: Partial<AppConfig>) => void;
   /** Optional lift of the refreshed model list (used by SettingsPage gating). */
   onModelsChange?: (models: LocalModelInfo[]) => void;
 }
@@ -54,6 +60,7 @@ function withoutKey<T>(record: Record<string, T>, id: string): Record<string, T>
 function LocalModelsPanel({
   config,
   onChange,
+  onPersistedConfigChange,
   onModelsChange,
 }: LocalModelsPanelProps) {
   const { t } = useTranslation();
@@ -266,6 +273,10 @@ function LocalModelsPanel({
       await setActiveLocalModel(id);
       onChange("active_provider", "local");
       onChange("local_backend", id);
+      onPersistedConfigChange?.({
+        active_provider: "local",
+        local_backend: id,
+      });
       await refresh();
     } catch (err) {
       if (mounted.current) {
@@ -310,6 +321,7 @@ function LocalModelsPanel({
         (config.active_provider === "local" && config.local_backend === model.id);
       if (wasActive) {
         onChange("active_provider", "groq");
+        onPersistedConfigChange?.({ active_provider: "groq" });
       }
       if (mounted.current) {
         setVerified((prev) => {
