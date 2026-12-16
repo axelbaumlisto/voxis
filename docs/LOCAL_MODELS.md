@@ -642,16 +642,30 @@ sha256, then atomically renamed into `<models>/<id>/`.
 - **`sherpa-onnx` / `sherpa-onnx-sys` 2.0.4** — Apache License 2.0.
   Linking it into the app triggers the Apache-2.0 attribution/NOTICE
   obligation: keep the upstream license/NOTICE text in the distribution
-  (and any `NOTICE` section for bundled binaries). **Status check:** the
-  shipped bundle currently does not include a `NOTICE` /
-  `THIRD_PARTY_NOTICES` file or an in-app licenses screen
-  (`src-tauri/tauri.conf.json` bundles only `resources/silero_vad_v4.onnx`,
-  and the repo has no NOTICE file). Shipping that attribution is therefore an
-  **open compliance item** before distribution, not an already-satisfied
-  requirement.
+  (and any `NOTICE` section for bundled binaries). **Status (v0.2.2):**
+  satisfied — `src-tauri/resources/THIRD_PARTY_NOTICES.md` ships in the app
+  bundle alongside `resources/silero_vad_v4.onnx`. It embeds the full
+  upstream Apache-2.0 license text (from
+  `k2-fsa/sherpa-onnx`'s `LICENSE`; upstream has no `NOTICE` file),
+  the MIT license of ONNX Runtime (statically linked inside the sherpa-onnx
+  static archives), the MIT license of the Silero VAD model, a summary of
+  the other components bundled via sherpa-onnx (kaldi-native-fbank, Kaldi,
+  OpenFST, kissfft, sentencepiece, utf8proc), the Windows VC++ runtime
+  redistributable notice, and notes that the GigaAM-v4 / Whisper models are
+  MIT and downloaded separately (not in the binary). Bundling: the file is
+  listed in `bundle.resources` in `src-tauri/tauri.conf.json` (Linux
+  `.deb`/`.rpm` and macOS `.app`/`.dmg`), in the object-form resources map
+  in `src-tauri/tauri.windows.conf.json` (NSIS installer, so the Windows
+  merge-patch does not drop it), and copied into the portable zip by
+  `scripts/build-all-platforms.sh`. It lands at
+  `<resource dir>/resources/THIRD_PARTY_NOTICES.md` next to the VAD model
+  (macOS `Voxis.app/Contents/Resources/resources/…`, Linux app resource
+  dir, Windows `<install dir>\resources\…`). There is still no in-app
+  licenses screen; the notice is a bundled file only.
 - **Catalog models** — MIT (GigaAM-v4 export; Whisper large-v3-turbo from
-  upstream `openai/whisper`). See the catalog table for the HF re-host
-  provenance caveat on Whisper.
+  upstream `openai/whisper`). They are **not** bundled in the app binary;
+  the user downloads them separately. See the catalog table for the HF
+  re-host provenance caveat on Whisper.
 - **Single ONNX Runtime (sherpa-onnx 1.28.2).** Silero VAD now runs through
   `sherpa-onnx`'s `VoiceActivityDetector`, sharing the same ONNX Runtime
   1.28.2 static archive as local ASR (VAD onset prefill defaults to 6 frames,

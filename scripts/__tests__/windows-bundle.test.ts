@@ -48,6 +48,13 @@ describe("tauri.windows.conf.json bundle resources", () => {
     expect(baseConf.bundle.resources).toContain("resources/silero_vad_v4.onnx");
   });
 
+  it("ships the third-party notices next to the VAD model", () => {
+    // Apache-2.0 (sherpa-onnx) / MIT (ONNX Runtime) compliance: the Windows
+    // resources map replaces the base array, so it must list the notices too.
+    expect(resources["resources/THIRD_PARTY_NOTICES.md"]).toBe("resources/THIRD_PARTY_NOTICES.md");
+    expect(baseConf.bundle.resources).toContain("resources/THIRD_PARTY_NOTICES.md");
+  });
+
   it.each(Object.keys(VC_RUNTIME))("ships %s next to voice.exe", (dll) => {
     expect(resources[`windows/vc-runtime/${dll}`]).toBe(dll);
   });

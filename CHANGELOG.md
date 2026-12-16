@@ -1,3 +1,23 @@
+## v0.2.2 (Voxis desktop)
+
+### Added
+- **Third-party notices now ship in the app bundle**
+  (`src-tauri/resources/THIRD_PARTY_NOTICES.md`): full Apache-2.0 license
+  text for embedded `sherpa-onnx`, MIT license for statically linked ONNX
+  Runtime, MIT license for the bundled Silero VAD model, a summary of the
+  other components linked via sherpa-onnx (kaldi-native-fbank, Kaldi,
+  OpenFST, kissfft, sentencepiece, utf8proc), and the Windows VC++ runtime
+  redistributable notice. Bundled on macOS/Linux (`.app`/`.dmg`/`.deb`/
+  `.rpm`), in the Windows NSIS installer
+  (`src-tauri/tauri.windows.conf.json`), and in the Windows portable zip
+  (`scripts/build-all-platforms.sh`).
+
+### Fixed
+- **Apache-2.0 attribution gap from local ASR (v0.2.0/v0.2.1).** The
+  license/notice text for `sherpa-onnx` and ONNX Runtime is now part of the
+  distribution, closing the open compliance item tracked in
+  `docs/LOCAL_MODELS.md`.
+
 ## v0.2.1 (Voxis desktop)
 
 ### Fixed

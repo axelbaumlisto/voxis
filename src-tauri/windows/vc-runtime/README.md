@@ -69,13 +69,14 @@ Check with `sha256sum src-tauri/windows/vc-runtime/*.dll`.
   `bundle.resources` mapped to their bare file names, so tauri-bundler writes
   them to `$INSTDIR` (the bundled resource directory *is* the install dir on
   Windows), right next to `voice.exe`. The same file must keep
-  `resources/silero_vad_v4.onnx`: the platform config is merged with
+  `resources/silero_vad_v4.onnx` and `resources/THIRD_PARTY_NOTICES.md`: the platform config is merged with
   [JSON Merge Patch (RFC 7396)](https://datatracker.ietf.org/doc/html/rfc7396),
   so the object form of `resources` **replaces** the array in
   `tauri.conf.json` — anything omitted there is dropped from the Windows bundle.
 - **Portable zip** — `scripts/build-all-platforms.sh`
   (`build_windows_portable_zip`) puts `voice.exe` (as `voxis.exe`) and these
-  four DLLs (plus `resources/silero_vad_v4.onnx`, the installer's layout) into
+  four DLLs (plus `resources/silero_vad_v4.onnx` and
+  `resources/THIRD_PARTY_NOTICES.md`, the installer's layout) into
   `voxis-windows-x64-portable.zip`.
 - The bare `voxis-windows-x64-gui.exe` asset does **not** carry them; it still
   requires the Microsoft Visual C++ Redistributable 2015–2022 on the PC (or
@@ -125,7 +126,7 @@ Then copy the four `.dll` files here, update the version and hashes above, and
 check the new DLLs against `objdump -p` imports of a fresh
 `voxis-windows-x64-gui.exe` before shipping. Re-run the Windows lane and confirm
 the NSIS file list still carries `voice.exe` + these four DLLs +
-`resources/silero_vad_v4.onnx` (see `.pi/skills/voxis-deploy/SKILL.md`,
+`resources/silero_vad_v4.onnx` + `resources/THIRD_PARTY_NOTICES.md` (see `.pi/skills/voxis-deploy/SKILL.md`,
 "Windows runtime check").
 
 ## License

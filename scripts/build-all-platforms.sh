@@ -144,7 +144,8 @@ build_windows_gui() {
 # (ort/onnxruntime links the C++ runtime dynamically) and therefore needs the
 # VC++ Redistributable on the PC; the NSIS installer now carries it as bundle
 # resources (src-tauri/tauri.windows.conf.json), a portable download cannot.
-# So ship voxis.exe + the four DLLs (+ resources/silero_vad_v4.onnx) in a zip: unpack and run.
+# So ship voxis.exe + the four DLLs (+ resources/silero_vad_v4.onnx and
+# resources/THIRD_PARTY_NOTICES.md) in a zip: unpack and run.
 build_windows_portable_zip() {
   local zip="$OUTPUT_DIR/voxis-windows-x64-portable.zip"
   local staging
@@ -153,8 +154,11 @@ build_windows_portable_zip() {
   cp "$OUTPUT_DIR/voxis-windows-x64-gui.exe" "$staging/voxis.exe" || { rm -rf "$staging"; return 1; }
   cp "$PROJECT_DIR"/src-tauri/windows/vc-runtime/*.dll "$staging/" || { rm -rf "$staging"; return 1; }
   # Same layout as the installer: voice resolves the Silero VAD model at
-  # <exe dir>/resources/silero_vad_v4.onnx.
-  mkdir -p "$staging/resources" && cp "$PROJECT_DIR/src-tauri/resources/silero_vad_v4.onnx" "$staging/resources/" \
+  # <exe dir>/resources/silero_vad_v4.onnx; third-party notices ship alongside.
+  mkdir -p "$staging/resources" \
+    && cp "$PROJECT_DIR/src-tauri/resources/silero_vad_v4.onnx" \
+          "$PROJECT_DIR/src-tauri/resources/THIRD_PARTY_NOTICES.md" \
+          "$staging/resources/" \
     || { rm -rf "$staging"; return 1; }
   # `python3 -m zipfile` rather than `zip`: python3 is present on every host
   # that runs this script (and in the release lane). `-c` stores the paths as
