@@ -124,6 +124,8 @@ export function useSettings(): UseSettingsResult {
     (updates: Partial<AppConfig>) => {
       clearSavedTimer();
       setSaved(false);
+      // Editing clears a stale save/load error from a previous attempt.
+      setUi((prev) => (prev.error ? { ...prev, error: null } : prev));
       setConfig((prev) => (prev ? { ...prev, ...updates } : null));
     },
     [clearSavedTimer]
@@ -138,6 +140,8 @@ export function useSettings(): UseSettingsResult {
     (path: string, value: unknown) => {
       clearSavedTimer();
       setSaved(false);
+      // Editing clears a stale save/load error from a previous attempt.
+      setUi((prev) => (prev.error ? { ...prev, error: null } : prev));
       setConfig((prev) => {
         if (!prev) return null;
         return setNestedValue(prev, path, value);

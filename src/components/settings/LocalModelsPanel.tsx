@@ -15,8 +15,8 @@ export interface LocalModelsPanelProps {
   onChange: (key: string, value: unknown) => void;
   /**
    * Called after a backend command has already persisted config fields
-   * (e.g. `local_model_set_active` / active-model removal), so the Settings
-   * page can sync its originalConfig and clear stale unsaved-changes state.
+   * (e.g. active-model removal), so the Settings page can sync its
+   * originalConfig and clear stale unsaved-changes state.
    */
   onPersistedConfigChange?: (updates: Partial<AppConfig>) => void;
   /** Optional lift of the refreshed model list (used by SettingsPage gating). */
@@ -102,6 +102,26 @@ function LocalModelsPanelWithService({
     (m) => m.id === activeBackend && m.status.status === "installed"
   );
 
+  // Revalidate the on-disk model list whenever Settings mounts/remounts or the
+  // window regains focus, so external deletions/repairs are reflected without
+  // restarting the app. Only needed while the local panel is visible.
+  const { refresh } = service;
+  useEffect(() => {
+    if (!isLocalActive) return;
+    void refresh();
+    const onFocus = () => {
+      void refresh();
+    };
+    window.addEventListener("focus", onFocus);
+    // A successful Save can change the persisted active provider/backend;
+    // refresh so backend-derived flags (e.g. `is_active` for deletion) match.
+    window.addEventListener("config-saved", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("config-saved", onFocus);
+    };
+  }, [refresh, isLocalActive]);
+
   const anyInstalling =
     anyDownloading || models.some((m) => m.status.status === "downloading");
 
@@ -111,6 +131,13 @@ function LocalModelsPanelWithService({
   );
 
   const handleModeChange = (mode: "cloud" | "local") => {
+    // Switching provider clears stale panel errors/notices from the old mode.
+    setErrors({});
+    setNotice(null);
+    setImportError(null);
+    setCatalogError(null);
+    setCatalogNotice(null);
+    setConfirmDeleteId(null);
     onChange("active_provider", mode === "local" ? "local" : "groq");
   };
 
@@ -182,23 +209,14 @@ function LocalModelsPanelWithService({
     }
   };
 
-  const handleSelect = async (id: string) => {
+  const handleSelect = (id: string) => {
     clearCardError(id);
     setNotice(null);
     setConfirmDeleteId(null);
-    try {
-      await service.setActive(id);
-      onChange("active_provider", "local");
-      onChange("local_backend", id);
-      onPersistedConfigChange?.({
-        active_provider: "local",
-        local_backend: id,
-      });
-    } catch (err) {
-      if (mounted.current) {
-        setCardError(id, localModelErrorText(t, err));
-      }
-    }
+    // Select is a pending Settings edit: it marks the form dirty and only
+    // takes effect after Save (no instant backend persist).
+    onChange("active_provider", "local");
+    onChange("local_backend", id);
   };
 
   const handleVerify = async (id: string) => {
@@ -231,11 +249,14 @@ function LocalModelsPanelWithService({
     setNotice(null);
     try {
       await service.remove(model.id);
-      const wasActive =
-        model.is_active ||
-        (config.active_provider === "local" && config.local_backend === model.id);
-      if (wasActive) {
+      const draftActive =
+        config.active_provider === "local" && config.local_backend === model.id;
+      if (draftActive) {
         onChange("active_provider", "groq");
+      }
+      // Backend resets the persisted provider to cloud only when the removed
+      // model was the persisted active one (`is_active` comes from config.db).
+      if (model.is_active) {
         onPersistedConfigChange?.({ active_provider: "groq" });
       }
     } catch (err) {
@@ -333,6 +354,7 @@ function LocalModelsPanelWithService({
         </p>
       )}
 
+      {isLocalActive && (
       <div className="settings-field">
         <label className="settings-field-label">
           {t("settings.localModels.title")}
@@ -441,6 +463,10 @@ function LocalModelsPanelWithService({
               const percent = currentProgress
                 ? progressPercent(currentProgress)
                 : 0;
+              // Derive selection from the Settings draft (`active_provider` +
+              // `local_backend`), never from the stale backend `is_active`
+              // flag (the list is built from persisted config).
+              const isSelected = isLocalActive && activeBackend === model.id;
               const languagesLabel =
                 model.languages.length > 0
                   ? model.languages.join(", ")
@@ -678,7 +704,7 @@ function LocalModelsPanelWithService({
                           </button>
                         )}
                       {status.status === "installed" &&
-                        (model.is_active ? (
+                        (isSelected ? (
                           <span
                             data-testid={`local-model-active-${model.id}`}
                             style={{ fontSize: "var(--font-sm)" }}
@@ -788,6 +814,7 @@ function LocalModelsPanelWithService({
           )}
         </form>
       </div>
+      )}
     </div>
   );
 }

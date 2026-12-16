@@ -62,6 +62,14 @@ pub struct LocalModelInfo {
 /// can unload an active engine session (Windows keeps model files open).
 pub trait ModelUnloader: Send + Sync {
     fn unload_if(&self, id: &str) -> Result<(), StoreError>;
+
+    /// Id of the engine currently held warm by the unloader, when known.
+    ///
+    /// Listing models uses this to invalidate a cached engine whose model has
+    /// disappeared from disk entirely (so it no longer appears in the list).
+    fn active_id(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Default no-op unloader, used by [`ModelStore::new`] and tests.
@@ -523,33 +531,41 @@ impl ModelStore {
     /// manifest is missing, and a file-specific error when a file is missing,
     /// mis-sized, or has a sha256 mismatch.
     pub fn verify(&self, id: &str) -> Result<(), StoreError> {
-        validate_model_id(id)?;
-        let dir = self.dir.join(id);
-        let manifest_path = dir.join("manifest.json");
-        if !manifest_path.is_file() {
-            return Err(StoreError::NotFound(id.to_string()));
-        }
-        let text = fs::read_to_string(&manifest_path)?;
-        let manifest = LocalModelManifest::parse(&text)?;
-        if manifest.id != id {
-            return Err(StoreError::VerifyFailed(format!(
-                "manifest id '{}' does not match folder '{id}'",
-                manifest.id
-            )));
-        }
-        match verify_manifest_files_on_disk(&dir, &manifest) {
-            Ok(()) => {
-                let manifest_sha = sha256_hex_bytes(text.as_bytes());
-                write_verify_marker(&dir, &manifest_sha)?;
-                Ok(())
+        let result = (|| {
+            validate_model_id(id)?;
+            let dir = self.dir.join(id);
+            let manifest_path = dir.join("manifest.json");
+            if !manifest_path.is_file() {
+                return Err(StoreError::NotFound(id.to_string()));
             }
-            Err(err) => {
-                // A failed verification invalidates any previous marker so the
-                // list stops reporting the model as verified.
-                let _ = fs::remove_file(dir.join(VERIFY_MARKER_FILE));
-                Err(err)
+            let text = fs::read_to_string(&manifest_path)?;
+            let manifest = LocalModelManifest::parse(&text)?;
+            if manifest.id != id {
+                return Err(StoreError::VerifyFailed(format!(
+                    "manifest id '{}' does not match folder '{id}'",
+                    manifest.id
+                )));
             }
+            match verify_manifest_files_on_disk(&dir, &manifest) {
+                Ok(()) => {
+                    let manifest_sha = sha256_hex_bytes(text.as_bytes());
+                    write_verify_marker(&dir, &manifest_sha)?;
+                    Ok(())
+                }
+                Err(err) => {
+                    // A failed verification invalidates any previous marker so the
+                    // list stops reporting the model as verified.
+                    let _ = fs::remove_file(dir.join(VERIFY_MARKER_FILE));
+                    Err(err)
+                }
+            }
+        })();
+        if result.is_err() {
+            // Broken or deleted model: drop any warm engine so the next
+            // transcription cannot keep using stale in-memory weights.
+            let _ = self.unloader.unload_if(id);
         }
+        result
     }
 
     /// Remove an installed model directory.

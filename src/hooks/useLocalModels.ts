@@ -19,7 +19,6 @@ import {
   notifyDesktop,
   refreshRemoteCatalog,
   removeLocalModel,
-  setActiveLocalModel,
   verifyLocalModel,
   type CatalogRefreshResult,
   type LocalModelInfo,
@@ -49,7 +48,6 @@ export interface LocalModelsService {
   cancel: (id: string) => Promise<void>;
   importModel: (source: string) => Promise<LocalModelInfo | null>;
   remove: (id: string) => Promise<void>;
-  setActive: (id: string) => Promise<void>;
   verify: (id: string) => Promise<void>;
 }
 
@@ -307,14 +305,6 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
     [refresh]
   );
 
-  const setActive = useCallback(
-    async (id: string): Promise<void> => {
-      await setActiveLocalModel(id);
-      await refresh();
-    },
-    [refresh]
-  );
-
   const verify = useCallback(
     async (id: string): Promise<void> => {
       try {
@@ -341,7 +331,6 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
       cancel,
       importModel,
       remove,
-      setActive,
       verify,
     }),
     [
@@ -356,7 +345,6 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
       cancel,
       importModel,
       remove,
-      setActive,
       verify,
     ]
   );

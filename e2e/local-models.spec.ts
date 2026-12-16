@@ -51,7 +51,7 @@ function makeConfig(overrides: Record<string, unknown> = {}) {
     audio_device: "default",
     history_enabled: true,
     history_days: 30,
-    active_provider: "cloud",
+    active_provider: "groq",
     cloud_provider: "groq",
     local_backend: "faster-whisper",
     text_processing: true,
@@ -167,6 +167,12 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
             case "save_config":
               if (args?.config) {
                 currentConfig = { ...currentConfig, ...clone(args.config) };
+                currentModels = currentModels.map((model) => ({
+                  ...model,
+                  is_active:
+                    currentConfig.active_provider === "local" &&
+                    currentConfig.local_backend === model.id,
+                }));
               }
               return undefined;
 
@@ -411,15 +417,51 @@ test.describe("Local models settings", () => {
     const modeGroup = page.getByRole("group", {
       name: "Transcription source",
     });
+    const cloudBtn = modeGroup.getByRole("button", {
+      name: "Cloud",
+      exact: true,
+    });
+    const localBtn = modeGroup.getByRole("button", {
+      name: "Local (on-device)",
+      exact: true,
+    });
+    await expect(cloudBtn).toBeVisible();
+    await expect(localBtn).toBeVisible();
+
+    // Fresh config (active_provider = groq) opens on Cloud, shows Cloud fields
+    // immediately and keeps the local management panel hidden.
     await expect(
-      modeGroup.getByRole("button", { name: "Cloud", exact: true })
-    ).toBeVisible();
+      page.getByTestId("local-models-mode-cloud")
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByLabel("API Key", { exact: true })).toBeVisible();
     await expect(
-      modeGroup.getByRole("button", { name: "Local (on-device)", exact: true })
+      page.locator("label.settings-field-label", {
+        hasText: /^Custom Endpoint URL/,
+      })
     ).toBeVisible();
+    await expect(page.getByTestId("local-models-list")).toHaveCount(0);
+
+    // Switching to Local is pending until Save: it reveals the local panel and
+    // hides cloud-only fields without writing config.db yet.
+    await page.getByTestId("local-models-mode-local").click();
+    await expect(page.getByTestId("local-models-mode-local")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await expect(page.getByLabel("API Key", { exact: true })).toHaveCount(0);
+    await expect(
+      page.locator("label.settings-field-label", {
+        hasText: /^Custom Endpoint URL/,
+      })
+    ).toHaveCount(0);
+    await expect(page.getByTestId("local-models-list")).toBeVisible();
+    expect(
+      (await page.evaluate(() =>
+        (window as any).__testHelpers.getConfig()
+      )).active_provider
+    ).toBe("groq");
 
     // Local model catalog list is rendered with capabilities/state.
-    await expect(page.getByTestId("local-models-list")).toBeVisible();
     await expect(
       page.getByTestId("local-model-gigaam-v4-rnnt-int8")
     ).toBeVisible();
@@ -440,35 +482,19 @@ test.describe("Local models settings", () => {
     await expect(
       page.getByTestId("local-model-status-whisper-large-v3-turbo")
     ).toHaveText("Installed");
+    // The draft selects local_backend=faster-whisper, so the stale backend
+    // is_active flag on whisper must not render an "Active" badge.
     await expect(
       page.getByTestId("local-model-active-whisper-large-v3-turbo")
-    ).toHaveText("Active");
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("local-model-select-whisper-large-v3-turbo")
+    ).toBeVisible();
     await expect(page.getByTestId("local-models-disk-usage")).toContainText(
       "1040.0 MB"
     );
 
-    // Cloud mode: cloud-only fields are present.
-    await expect(page.getByLabel("API Key", { exact: true })).toBeVisible();
-    await expect(
-      page.locator("label.settings-field-label", {
-        hasText: /^Custom Endpoint URL/,
-      })
-    ).toBeVisible();
-
-    // Switching to Local hides cloud-only fields and surfaces the legacy
-    // "choose a model" banner (local_backend not installed / not in catalog).
-    await page.getByTestId("local-models-mode-local").click();
-    await expect(page.getByTestId("local-models-mode-local")).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
-    await expect(page.getByLabel("API Key", { exact: true })).toHaveCount(0);
-    await expect(
-      page.locator("label.settings-field-label", {
-        hasText: /^Custom Endpoint URL/,
-      })
-    ).toHaveCount(0);
-
+    // Legacy backend id that is not installed surfaces the choose-model banner.
     const banner = page.getByTestId("local-models-choose-banner");
     await expect(banner).toBeVisible();
     await expect(banner).toContainText(
@@ -476,7 +502,8 @@ test.describe("Local models settings", () => {
     );
     await expect(banner).toHaveAttribute("role", "status");
 
-    // Save persists active_provider = "local".
+    // Save persists active_provider = "local" (and no instant set_active call).
+    expect((await getCalls(page, "local_model_set_active")).length).toBe(0);
     const saveButton = page.locator('button:has-text("Save")');
     await expect(saveButton).toBeEnabled();
     await saveButton.click();
@@ -493,7 +520,7 @@ test.describe("Local models settings", () => {
     page,
   }) => {
     await setupLocalModelsMock(page, {
-      config: makeConfig(),
+      config: makeConfig({ active_provider: "local" }),
       models: [gigaamNotInstalled, whisperInstalledActive],
       installBehavior: "installed",
       installDelayMs: 200,
@@ -561,7 +588,7 @@ test.describe("Local models settings", () => {
       update_available: true,
     };
     await setupLocalModelsMock(page, {
-      config: makeConfig(),
+      config: makeConfig({ active_provider: "local" }),
       models: [gigaamUpdateAvailable, whisperInstalledActive],
       installBehavior: "installed",
       installDelayMs: 100,
@@ -599,7 +626,7 @@ test.describe("Local models settings", () => {
     page,
   }) => {
     await setupLocalModelsMock(page, {
-      config: makeConfig(),
+      config: makeConfig({ active_provider: "local" }),
       models: [gigaamNotInstalled],
       installBehavior: "cancelled",
     });
@@ -642,16 +669,19 @@ test.describe("Local models settings", () => {
     ).toBeVisible();
   });
 
-  test("Select activates an installed model; deleting the active model confirms inline, removes it, and resets config to cloud", async ({
+  test("Select is pending until Save; deleting the active model confirms inline, removes it, and resets config to cloud", async ({
     page,
   }) => {
     await setupLocalModelsMock(page, {
-      config: makeConfig(),
+      config: makeConfig({
+        active_provider: "local",
+        local_backend: "whisper-large-v3-turbo",
+      }),
       models: [gigaamInstalled, whisperInstalledActive],
     });
     await gotoSettings(page);
 
-    // Both installed; whisper active, gigaam offers Select.
+    // Both installed; whisper is the draft-active model, gigaam offers Select.
     await expect(
       page.getByTestId("local-model-active-whisper-large-v3-turbo")
     ).toBeVisible();
@@ -661,13 +691,8 @@ test.describe("Local models settings", () => {
     await expect(selectBtn).toBeVisible();
     await selectBtn.click();
 
-    await expect
-      .poll(async () => (await getCalls(page, "local_model_set_active")).length)
-      .toBeGreaterThan(0);
-    const setActiveCalls = await getCalls(page, "local_model_set_active");
-    expect(setActiveCalls[0].args.id).toBe("gigaam-v4-rnnt-int8");
-
-    // Panel switches the config to local + the selected model.
+    // Select does not persist immediately (no local_model_set_active call).
+    expect((await getCalls(page, "local_model_set_active")).length).toBe(0);
     await expect(
       page.getByTestId("local-model-active-gigaam-v4-rnnt-int8")
     ).toBeVisible();
@@ -679,6 +704,23 @@ test.describe("Local models settings", () => {
       "true"
     );
     await expect(page.getByLabel("API Key", { exact: true })).toHaveCount(0);
+    expect(
+      (await page.evaluate(() =>
+        (window as any).__testHelpers.getConfig()
+      )).local_backend
+    ).toBe("whisper-large-v3-turbo");
+
+    // Save persists the selected local model.
+    const saveButton = page.locator('button:has-text("Save")');
+    await expect(saveButton).toBeEnabled();
+    await saveButton.click();
+    await expect
+      .poll(async () => (await getCalls(page, "save_config")).length)
+      .toBeGreaterThan(0);
+    const saveCalls = await getCalls(page, "save_config");
+    const savedConfig = saveCalls[saveCalls.length - 1].args.config;
+    expect(savedConfig.active_provider).toBe("local");
+    expect(savedConfig.local_backend).toBe("gigaam-v4-rnnt-int8");
 
     // Delete active model → inline confirmation first (no removal yet).
     await page
@@ -705,19 +747,24 @@ test.describe("Local models settings", () => {
     expect(removeCalls[0].args.id).toBe("gigaam-v4-rnnt-int8");
 
     // List refreshed: gigaam gone, whisper remains.
-    await expect(
-      page.getByTestId("local-model-gigaam-v4-rnnt-int8")
-    ).toHaveCount(0);
-    await expect(
-      page.getByTestId("local-model-whisper-large-v3-turbo")
-    ).toBeVisible();
+    await expect
+      .poll(async () =>
+        page.evaluate(() =>
+          (window as any).__testHelpers
+            .getModels()
+            .map((model: any) => model.id)
+        )
+      )
+      .toEqual(["whisper-large-v3-turbo"]);
 
-    // Active model removal resets provider config to cloud (groq).
+    // Active model removal resets provider config to cloud (groq); the
+    // inactive local panel is hidden and Cloud fields are visible again.
     await expect(page.getByTestId("local-models-mode-cloud")).toHaveAttribute(
       "aria-pressed",
       "true"
     );
     await expect(page.getByLabel("API Key", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("local-models-list")).toHaveCount(0);
     const config = await page.evaluate(() =>
       (window as any).__testHelpers.getConfig()
     );
@@ -736,7 +783,7 @@ test.describe("Local models settings", () => {
       },
     };
     await setupLocalModelsMock(page, {
-      config: makeConfig(),
+      config: makeConfig({ active_provider: "local" }),
       models: [downloading, whisperInstalledActive],
     });
     await gotoSettings(page);

@@ -114,9 +114,9 @@ function SettingsPage() {
     setLocalModels(models);
   }, []);
 
-  // Backend commands (set_active / active-model remove) persist provider config
-  // directly to config.db; mirror that into originalConfig so hasChanges does
-  // not stay stuck true.
+  // Backend commands (active-model removal) persist provider config directly
+  // to config.db; mirror that into originalConfig so hasChanges does not stay
+  // stuck true.
   const handlePersistedConfigChange = useCallback(
     (updates: Partial<AppConfig>) => {
       markConfigSaved(updates);

@@ -234,6 +234,7 @@ pub(crate) fn list_models(
     paths: &AppPaths,
     config: &AppConfig,
     downloads: &LocalModelDownloads,
+    unloader: &dyn ModelUnloader,
 ) -> Result<Vec<LocalModelInfo>, LocalModelError> {
     let store = ModelStore::new(models_dir(paths));
     let models = store.list().map_err(LocalModelError::from)?;
@@ -242,7 +243,7 @@ pub(crate) fn list_models(
         .into_iter()
         .map(|p| (p.id, (p.bytes, p.total)))
         .collect();
-    Ok(models
+    let models: Vec<LocalModelInfo> = models
         .into_iter()
         .map(|info| {
             let mut dto = info_to_dto(info, config);
@@ -254,7 +255,27 @@ pub(crate) fn list_models(
             }
             dto
         })
-        .collect())
+        .collect();
+
+    // A warm engine must not survive its model becoming broken or being
+    // removed: unload any cached engine whose model is not installed.
+    for model in &models {
+        if !matches!(model.status, LocalModelStatus::Installed { .. }) {
+            let _ = unloader.unload_if(&model.id);
+        }
+    }
+    // A deleted user model no longer appears in the list at all, so the
+    // per-row check above cannot see it; ask the host which engine is warm.
+    if let Some(loaded) = unloader.active_id() {
+        let still_installed = models.iter().any(|model| {
+            model.id == loaded
+                && matches!(model.status, LocalModelStatus::Installed { .. })
+        });
+        if !still_installed {
+            let _ = unloader.unload_if(&loaded);
+        }
+    }
+    Ok(models)
 }
 
 /// Where an import source string points.
@@ -453,15 +474,17 @@ async fn run_import_url_impl(
 }
 
 /// Verify an installed model off the async runtime: validates the id,
-/// manifest, and every file's size + sha256 on disk.
-pub(crate) async fn run_verify(models_dir: PathBuf, id: String) -> Result<(), LocalModelError> {
-    tokio::task::spawn_blocking(move || {
-        ModelStore::new(models_dir)
-            .verify(&id)
-            .map_err(LocalModelError::from)
-    })
-    .await
-    .map_err(|e| LocalModelError::new("internal", format!("verify task failed: {e}")))?
+/// manifest, and every file's size + sha256 on disk. A failed verification
+/// unloads any warm engine through `unloader` (broken/deleted model).
+pub(crate) async fn run_verify(
+    models_dir: PathBuf,
+    id: String,
+    unloader: Arc<dyn ModelUnloader>,
+) -> Result<(), LocalModelError> {
+    let store = ModelStore::with_unloader(models_dir, unloader);
+    tokio::task::spawn_blocking(move || store.verify(&id).map_err(LocalModelError::from))
+        .await
+        .map_err(|e| LocalModelError::new("internal", format!("verify task failed: {e}")))?
 }
 
 // =============================================================================
@@ -475,9 +498,11 @@ pub(crate) async fn run_verify(models_dir: PathBuf, id: String) -> Result<(), Lo
 pub fn local_models_list(
     paths: State<'_, AppPaths>,
     downloads: State<'_, LocalModelDownloads>,
+    host: State<'_, Arc<LocalModelHost>>,
 ) -> Result<Vec<LocalModelInfo>, LocalModelError> {
     let config = load_config(paths.inner());
-    list_models(paths.inner(), &config, downloads.inner())
+    let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
+    list_models(paths.inner(), &config, downloads.inner(), unloader.as_ref())
 }
 
 /// Download and install a catalog model. Emits `local-model-progress`.
@@ -519,6 +544,7 @@ pub fn local_model_install_cancel(
 pub(crate) async fn run_catalog_refresh(
     paths: &AppPaths,
     downloads: &LocalModelDownloads,
+    unloader: &dyn ModelUnloader,
     url: &str,
     sha256_pin: &str,
     enforce_https: bool,
@@ -527,7 +553,7 @@ pub(crate) async fn run_catalog_refresh(
         .await
         .map_err(LocalModelError::from)?;
     let config = load_config(paths);
-    let models = list_models(paths, &config, downloads)?;
+    let models = list_models(paths, &config, downloads, unloader)?;
     let updates_available = models.iter().filter(|m| m.update_available).count() as u32;
     Ok(CatalogRefreshResult {
         models,
@@ -542,10 +568,13 @@ pub(crate) async fn run_catalog_refresh(
 pub async fn local_catalog_refresh(
     paths: State<'_, AppPaths>,
     downloads: State<'_, LocalModelDownloads>,
+    host: State<'_, Arc<LocalModelHost>>,
 ) -> Result<CatalogRefreshResult, LocalModelError> {
+    let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
     run_catalog_refresh(
         paths.inner(),
         downloads.inner(),
+        unloader.as_ref(),
         REMOTE_CATALOG_URL,
         REMOTE_CATALOG_SHA256,
         true,
@@ -559,8 +588,10 @@ pub async fn local_catalog_refresh(
 pub async fn local_model_verify(
     id: String,
     paths: State<'_, AppPaths>,
+    host: State<'_, Arc<LocalModelHost>>,
 ) -> Result<(), LocalModelError> {
-    run_verify(models_dir(paths.inner()), id).await
+    let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
+    run_verify(models_dir(paths.inner()), id, unloader).await
 }
 
 /// Import a model from a local folder or an https manifest URL.
@@ -668,7 +699,11 @@ pub fn local_model_remove(
 /// Integrity is re-verified (manifest + every file's size/sha256 on a blocking
 /// thread) *before* touching config: activating a tampered/broken model is
 /// refused with a readable error and the stored config stays unchanged (F8).
-pub(crate) async fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), LocalModelError> {
+pub(crate) async fn run_set_active(
+    paths: &AppPaths,
+    id: &str,
+    unloader: Arc<dyn ModelUnloader>,
+) -> Result<(), LocalModelError> {
     let store = ModelStore::new(models_dir(paths));
     let models = store.list().map_err(LocalModelError::from)?;
     let model = models
@@ -685,7 +720,7 @@ pub(crate) async fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), Loc
     // A 1 GB model takes a couple of seconds to hash: keep it off the async
     // runtime with spawn_blocking. A failed verify aborts before any config
     // read/save, so the previously active backend is left untouched.
-    run_verify(models_dir(paths), id.to_string())
+    run_verify(models_dir(paths), id.to_string(), unloader.clone())
         .await
         .map_err(|err| {
             LocalModelError::new(
@@ -701,6 +736,16 @@ pub(crate) async fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), Loc
     let mut config = config_storage.load().map_err(|e| {
         LocalModelError::new("config_error", format!("failed to load config: {e}"))
     })?;
+
+    // Drop the previously warmed engine before switching so its memory and
+    // files are released; best-effort (an in-flight transcription keeps its
+    // own clone and the host slot is replaced by the new model).
+    if let Some(loaded) = unloader.active_id() {
+        if loaded != id {
+            let _ = unloader.unload_if(&loaded);
+        }
+    }
+
     config.local_backend = id.to_string();
     config.active_provider = "local".to_string();
     config_storage.save(&config).map_err(|e| {
@@ -716,8 +761,10 @@ pub async fn local_model_set_active(
     id: String,
     app: AppHandle,
     paths: State<'_, AppPaths>,
+    host: State<'_, Arc<LocalModelHost>>,
 ) -> Result<(), LocalModelError> {
-    let result = run_set_active(paths.inner(), &id).await;
+    let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
+    let result = run_set_active(paths.inner(), &id, unloader).await;
     if result.is_ok() {
         let _ = app.emit("config-changed", ());
     }
@@ -744,7 +791,7 @@ mod tests {
             ..Default::default()
         };
 
-        let models = list_models(&paths, &config, &LocalModelDownloads::default()).unwrap();
+        let models = list_models(&paths, &config, &LocalModelDownloads::default(), &NoopUnloader).unwrap();
         let gigaam = models
             .iter()
             .find(|m| m.id == "gigaam-v4-rnnt-int8")
@@ -768,7 +815,7 @@ mod tests {
         let (_dir, paths) = temp_paths();
         let config = AppConfig::default();
         assert_ne!(config.active_provider, "local");
-        let models = list_models(&paths, &config, &LocalModelDownloads::default()).unwrap();
+        let models = list_models(&paths, &config, &LocalModelDownloads::default(), &NoopUnloader).unwrap();
         assert!(models.iter().all(|m| !m.is_active));
     }
 
@@ -788,6 +835,7 @@ mod tests {
             &paths,
             &AppConfig::default(),
             &LocalModelDownloads::default(),
+            &NoopUnloader,
         )
         .unwrap();
         let imported = models
@@ -922,7 +970,7 @@ mod tests {
                 if bytes == 0 {
                     assert!(total > 0, "catalog total should be reported");
                     *observed.lock().unwrap() =
-                        Some(list_models(&paths, &config, &downloads).unwrap());
+                        Some(list_models(&paths, &config, &downloads, &NoopUnloader).unwrap());
                     // Stop before any HTTP request is issued.
                     downloads.cancel("gigaam-v4-rnnt-int8");
                 }
@@ -952,7 +1000,7 @@ mod tests {
         );
 
         // After cancellation the overlay is gone.
-        let after = list_models(&paths, &config, &downloads).unwrap();
+        let after = list_models(&paths, &config, &downloads, &NoopUnloader).unwrap();
         let gigaam_after = after
             .iter()
             .find(|m| m.id == "gigaam-v4-rnnt-int8")
@@ -991,7 +1039,7 @@ mod tests {
             .import_folder(&src)
             .unwrap();
 
-        run_verify(models_dir.clone(), "my-verify".to_string())
+        run_verify(models_dir.clone(), "my-verify".to_string(), Arc::new(NoopUnloader))
             .await
             .unwrap();
 
@@ -1001,7 +1049,7 @@ mod tests {
             b"tampered-byte",
         )
         .unwrap();
-        let err = run_verify(models_dir.clone(), "my-verify".to_string())
+        let err = run_verify(models_dir.clone(), "my-verify".to_string(), Arc::new(NoopUnloader))
             .await
             .unwrap_err();
         assert_eq!(err.code, "sha_mismatch");
@@ -1011,7 +1059,7 @@ mod tests {
             err.message
         );
 
-        let missing = run_verify(models_dir, "no-such-model".to_string())
+        let missing = run_verify(models_dir, "no-such-model".to_string(), Arc::new(NoopUnloader))
             .await
             .unwrap_err();
         assert_eq!(missing.code, "not_found");
@@ -1062,7 +1110,7 @@ mod tests {
         let original = cloud_config_with_secret_fields();
         storage.save(&original).unwrap();
 
-        run_set_active(&paths, "preserve-model").await.unwrap();
+        run_set_active(&paths, "preserve-model", Arc::new(NoopUnloader)).await.unwrap();
 
         let loaded = storage.load().unwrap();
         assert_eq!(loaded.active_provider, "local");
@@ -1077,7 +1125,7 @@ mod tests {
         let storage = ConfigSqliteStorage::new(paths.config_db());
         let original = cloud_config_with_secret_fields();
         storage.save(&original).unwrap();
-        run_set_active(&paths, "remove-model").await.unwrap();
+        run_set_active(&paths, "remove-model", Arc::new(NoopUnloader)).await.unwrap();
         assert_eq!(storage.load().unwrap().active_provider, "local");
 
         run_remove(&paths, "remove-model", Arc::new(NoopUnloader)).unwrap();
@@ -1095,7 +1143,7 @@ mod tests {
         // Corrupt config.db so load() errors instead of defaulting + saving.
         std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
 
-        let err = run_set_active(&paths, "load-error-model").await.unwrap_err();
+        let err = run_set_active(&paths, "load-error-model", Arc::new(NoopUnloader)).await.unwrap_err();
         assert_eq!(err.code, "config_error");
         assert!(
             err.message.contains("failed to load config"),
@@ -1119,7 +1167,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&encoder).unwrap().len(), b"encoder-bytes".len() as u64);
         std::fs::write(&encoder, b"tampered-byte").unwrap();
 
-        let err = run_set_active(&paths, "tampered-model").await.unwrap_err();
+        let err = run_set_active(&paths, "tampered-model", Arc::new(NoopUnloader)).await.unwrap_err();
         assert_eq!(err.code, "sha_mismatch");
         assert!(
             err.message.contains("verification failed"),
@@ -1146,7 +1194,7 @@ mod tests {
         storage.save(&original).unwrap();
 
         // Catalog model that is not installed.
-        let err = run_set_active(&paths, "gigaam-v4-rnnt-int8")
+        let err = run_set_active(&paths, "gigaam-v4-rnnt-int8", Arc::new(NoopUnloader))
             .await
             .unwrap_err();
         assert_eq!(err.code, "not_installed");
@@ -1157,7 +1205,7 @@ mod tests {
         );
 
         // Unknown id.
-        let err = run_set_active(&paths, "no-such-model").await.unwrap_err();
+        let err = run_set_active(&paths, "no-such-model", Arc::new(NoopUnloader)).await.unwrap_err();
         assert_eq!(err.code, "not_found");
         assert!(
             err.message.contains("unknown model"),
@@ -1467,6 +1515,154 @@ mod tests {
         assert!(models_dir(&paths).join("load-error-remove").exists());
     }
 
+    #[derive(Default)]
+    struct RecordingUnloader {
+        unloaded: Mutex<Vec<String>>,
+        active: Mutex<Option<String>>,
+    }
+
+    impl RecordingUnloader {
+        fn with_active(id: &str) -> Arc<Self> {
+            Arc::new(Self {
+                unloaded: Mutex::new(Vec::new()),
+                active: Mutex::new(Some(id.to_string())),
+            })
+        }
+
+        fn take_unloaded(&self) -> Vec<String> {
+            std::mem::take(&mut *self.unloaded.lock().unwrap())
+        }
+    }
+
+    impl ModelUnloader for RecordingUnloader {
+        fn unload_if(&self, id: &str) -> Result<(), StoreError> {
+            let mut active = self.active.lock().unwrap();
+            if active.as_deref() == Some(id) {
+                *active = None;
+            }
+            drop(active);
+            self.unloaded.lock().unwrap().push(id.to_string());
+            Ok(())
+        }
+
+        fn active_id(&self) -> Option<String> {
+            self.active.lock().unwrap().clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_local_models_verify_unloads_warm_engine_on_broken_or_deleted() {
+        let (_dir, paths) = temp_paths();
+        install_importable_model(&paths, "warm-verify");
+        let unloader = RecordingUnloader::with_active("warm-verify");
+
+        // Healthy verify keeps the warm engine loaded.
+        run_verify(
+            models_dir(&paths),
+            "warm-verify".to_string(),
+            unloader.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(unloader.take_unloaded().is_empty());
+
+        // Broken model: a file disappears, verify fails, warm engine is dropped.
+        std::fs::remove_file(models_dir(&paths).join("warm-verify/tiny-decoder.onnx")).unwrap();
+        let err = run_verify(
+            models_dir(&paths),
+            "warm-verify".to_string(),
+            unloader.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "missing_file");
+        assert!(unloader.take_unloaded().contains(&"warm-verify".to_string()));
+
+        // Deleted model folder: verify reports not_found and drops the engine.
+        std::fs::remove_dir_all(models_dir(&paths).join("warm-verify")).unwrap();
+        let unloader = RecordingUnloader::with_active("warm-verify");
+        let err = run_verify(
+            models_dir(&paths),
+            "warm-verify".to_string(),
+            unloader.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "not_found");
+        assert!(unloader.take_unloaded().contains(&"warm-verify".to_string()));
+    }
+
+    #[test]
+    fn test_local_models_list_unloads_warm_engine_when_model_broken_or_deleted() {
+        let (_dir, paths) = temp_paths();
+        install_importable_model(&paths, "healthy-list");
+        install_importable_model(&paths, "broken-list");
+
+        // A warm engine for an installed model survives listing.
+        let unloader = RecordingUnloader::with_active("healthy-list");
+        let models = list_models(
+            &paths,
+            &AppConfig::default(),
+            &LocalModelDownloads::default(),
+            unloader.as_ref(),
+        )
+        .unwrap();
+        assert!(models.iter().any(|m| {
+            m.id == "healthy-list" && matches!(m.status, LocalModelStatus::Installed { .. })
+        }));
+        assert!(!unloader.take_unloaded().contains(&"healthy-list".to_string()));
+
+        // Broken on disk: list reports Broken and unloads the warm engine.
+        std::fs::remove_file(models_dir(&paths).join("broken-list/tiny-decoder.onnx")).unwrap();
+        let unloader = RecordingUnloader::with_active("broken-list");
+        let models = list_models(
+            &paths,
+            &AppConfig::default(),
+            &LocalModelDownloads::default(),
+            unloader.as_ref(),
+        )
+        .unwrap();
+        assert!(models
+            .iter()
+            .any(|m| m.id == "broken-list" && matches!(m.status, LocalModelStatus::Broken { .. })));
+        assert!(unloader.take_unloaded().contains(&"broken-list".to_string()));
+
+        // Deleted user model folder (no longer in the list at all): the
+        // loaded engine is still invalidated through active_id().
+        std::fs::remove_dir_all(models_dir(&paths).join("healthy-list")).unwrap();
+        let unloader = RecordingUnloader::with_active("healthy-list");
+        let _ = list_models(
+            &paths,
+            &AppConfig::default(),
+            &LocalModelDownloads::default(),
+            unloader.as_ref(),
+        )
+        .unwrap();
+        assert!(unloader.take_unloaded().contains(&"healthy-list".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_local_models_set_active_unloads_previously_warm_engine() {
+        let (_dir, paths) = temp_paths();
+        install_importable_model(&paths, "switch-target");
+
+        let unloader = RecordingUnloader::with_active("previous-warm");
+        run_set_active(&paths, "switch-target", unloader.clone())
+            .await
+            .unwrap();
+        assert_eq!(unloader.take_unloaded(), vec!["previous-warm".to_string()]);
+        let loaded = ConfigSqliteStorage::new(paths.config_db()).load().unwrap();
+        assert_eq!(loaded.active_provider, "local");
+        assert_eq!(loaded.local_backend, "switch-target");
+
+        // Re-selecting the same warm model keeps it loaded.
+        let unloader = RecordingUnloader::with_active("switch-target");
+        run_set_active(&paths, "switch-target", unloader.clone())
+            .await
+            .unwrap();
+        assert!(unloader.take_unloaded().is_empty());
+    }
+
     fn catalog_manifest_json(id: &str, version: &str, name: &str) -> String {
         use serde_json::json;
         json!({
@@ -1525,6 +1721,7 @@ mod tests {
             &paths,
             &AppConfig::default(),
             &LocalModelDownloads::default(),
+            &NoopUnloader,
         )
         .unwrap();
         let gigaam = models
@@ -1573,7 +1770,7 @@ mod tests {
             .await;
         let url = format!("{}/catalog.json", server.url());
 
-        let result = run_catalog_refresh(&paths, &downloads, &url, &pin, false)
+        let result = run_catalog_refresh(&paths, &downloads, &NoopUnloader, &url, &pin, false)
             .await
             .unwrap();
         mock.assert_async().await;
@@ -1605,7 +1802,7 @@ mod tests {
             .await;
         let url = format!("{}/catalog.json", server.url());
 
-        let err = run_catalog_refresh(&paths, &downloads, &url, &wrong_pin, false)
+        let err = run_catalog_refresh(&paths, &downloads, &NoopUnloader, &url, &wrong_pin, false)
             .await
             .unwrap_err();
         mock.assert_async().await;
@@ -1618,7 +1815,7 @@ mod tests {
     async fn run_catalog_refresh_reports_unavailable_when_unconfigured_or_offline() {
         let (_dir, paths) = temp_paths();
         let downloads = LocalModelDownloads::default();
-        let err = run_catalog_refresh(&paths, &downloads, "", "", true)
+        let err = run_catalog_refresh(&paths, &downloads, &NoopUnloader, "", "", true)
             .await
             .unwrap_err();
         assert_eq!(err.code, "catalog_unavailable");
@@ -1632,6 +1829,7 @@ mod tests {
         let err = run_catalog_refresh(
             &paths,
             &downloads,
+            &NoopUnloader,
             &format!("{}/offline.json", server.url()),
             &"a".repeat(64),
             false,

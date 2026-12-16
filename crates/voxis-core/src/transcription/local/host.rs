@@ -291,6 +291,10 @@ impl ModelUnloader for LocalModelHost {
             ))),
         })
     }
+
+    fn active_id(&self) -> Option<String> {
+        LocalModelHost::active_id(self)
+    }
 }
 
 #[cfg(test)]
