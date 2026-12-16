@@ -6,3 +6,8 @@ export function isMac(): boolean {
   if (typeof navigator === "undefined" || !navigator.platform) return false;
   return navigator.platform.toLowerCase().includes("mac");
 }
+
+export function isWindows(): boolean {
+  if (typeof navigator === "undefined" || !navigator.platform) return false;
+  return navigator.platform.toLowerCase().includes("win");
+}

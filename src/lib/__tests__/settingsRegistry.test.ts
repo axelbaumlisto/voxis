@@ -5,6 +5,9 @@ import {
   isTranscriptionConfigured,
   resolveOverlayEnabled,
   syncOverlayEnabled,
+  resolveVadEnabled,
+  applyVadToggle,
+  isSileroVadInstalled,
   getSections,
   getSettingsBySection,
   SettingDefinition,
@@ -82,19 +85,19 @@ describe("settingsRegistry.ts", () => {
       expect(SETTINGS_REGISTRY.length).toBeGreaterThan(0);
     });
 
-    it("contains all required sections", () => {
-      const sections = getSections();
-      expect(sections).toContain("Provider");
-      expect(sections).toContain("Recording");
-      expect(sections).toContain("Output");
-      expect(sections).toContain("Overlay");
-      expect(sections).toContain("VAD");
-      expect(sections).toContain("LLM");
-      expect(sections).toContain("Advanced");
+    it("contains exactly the six redesigned sections in order", () => {
+      expect(getSections()).toEqual([
+        "Transcription",
+        "Recording",
+        "Output",
+        "Overlay",
+        "History",
+        "Advanced",
+      ]);
     });
 
-    it("VAD section has backend selector and tuning controls", () => {
-      const vad = getSettingsBySection("VAD");
+    it("Advanced section has VAD backend selector and tuning controls", () => {
+      const vad = getSettingsBySection("Advanced");
       const keys = vad.map((s) => s.key);
       expect(keys).toContain("vad.backend");
       expect(keys).toContain("vad.onset_frames");
@@ -291,8 +294,7 @@ describe("settingsRegistry.ts", () => {
     });
 
     it("contains expected number of sections", () => {
-      const sections = getSections();
-      expect(sections.length).toBeGreaterThanOrEqual(6); // Provider, Recording, Output, Overlay, LLM, Advanced
+      expect(getSections().length).toBe(6);
     });
   });
 
@@ -301,7 +303,7 @@ describe("settingsRegistry.ts", () => {
   // ===========================================================================
   describe("getSettingsBySection", () => {
     it("returns array of settings", () => {
-      const settings = getSettingsBySection("Provider");
+      const settings = getSettingsBySection("Transcription");
       expect(Array.isArray(settings)).toBe(true);
     });
 
@@ -328,18 +330,27 @@ describe("settingsRegistry.ts", () => {
       expect(settings).toEqual([]);
     });
 
-    it("Provider section has api_key and model", () => {
-      const settings = getSettingsBySection("Provider");
+    it("Transcription section has Cloud/Local, api_key, model, language, translate and custom endpoint", () => {
+      const settings = getSettingsBySection("Transcription");
       const keys = settings.map((s) => s.key);
+      expect(keys).toContain("active_provider");
       expect(keys).toContain("api_key");
       expect(keys).toContain("model");
       expect(keys).toContain("language");
+      expect(keys).toContain("translate_to_english");
+      expect(keys).toContain("api_url_override");
     });
 
-    it("Recording section has hotkey", () => {
+    it("Recording section has hotkey, activation mode, mic, hold threshold and VAD toggle", () => {
       const settings = getSettingsBySection("Recording");
       const keys = settings.map((s) => s.key);
       expect(keys).toContain("hotkey");
+      expect(keys).toContain("hotkey_mode");
+      expect(keys).toContain("audio_device");
+      expect(keys).toContain("hotkey_hold_ms");
+      expect(keys).toContain("vad.enabled");
+      expect(keys).not.toContain("silence_timeout_ms");
+      expect(keys).not.toContain("max_recording_ms");
     });
 
     it("Output section has auto_type and hides dead controls", () => {
@@ -378,21 +389,56 @@ describe("settingsRegistry.ts", () => {
       expect(SETTINGS_REGISTRY.find((s) => s.key === "overlay.backend")).toBeUndefined();
     });
 
-    it("LLM section has llm.enabled", () => {
-      const settings = getSettingsBySection("LLM");
-      const keys = settings.map((s) => s.key);
+    it("LLM post-processing lives under Output, collapsed while disabled", () => {
+      const keys = getSettingsBySection("Output").map((s) => s.key);
       expect(keys).toContain("llm.enabled");
+      expect(keys).toContain("llm.provider");
+      expect(keys).toContain("llm.api_key");
+      expect(keys).toContain("llm.prompts");
+      expect(getSettingsBySection("LLM")).toEqual([]);
+      const offCtx = {
+        config: { llm: { enabled: false } } as AppConfig,
+        activeLocalModel: null,
+      } as SettingsGatingContext;
+      const onCtx = {
+        config: { llm: { enabled: true } } as AppConfig,
+        activeLocalModel: null,
+      } as SettingsGatingContext;
+      for (const key of ["llm.provider", "llm.api_key", "llm.prompts"]) {
+        const setting = SETTINGS_REGISTRY.find((s) => s.key === key)!;
+        expect(setting.visibleWhen?.(offCtx), `${key} hidden while disabled`).toBe(false);
+        expect(setting.visibleWhen?.(onCtx), `${key} shown while enabled`).toBe(true);
+      }
     });
 
-    it("Advanced section has debug and diagnostics surfaces", () => {
+    it("History section has history_enabled, retention period and limit", () => {
+      const keys = getSettingsBySection("History").map((s) => s.key);
+      expect(keys).toContain("history_enabled");
+      expect(keys).toContain("retention_period");
+      expect(keys).toContain("retention_limit");
+      expect(keys).not.toContain("check_for_update");
+    });
+
+    it("Advanced section has timings, diagnostics, update/about and VAD frames", () => {
       const settings = getSettingsBySection("Advanced");
       const keys = settings.map((s) => s.key);
       expect(keys).toContain("debug");
       expect(keys).toContain("backend");
-      expect(keys).toContain("crash_diagnostics_status");
+      expect(keys).toContain("silence_timeout_ms");
+      expect(keys).toContain("max_recording_ms");
+      expect(keys).toContain("min_recording_ms");
+      expect(keys).toContain("paste_shortcuts");
+      expect(keys).toContain("always_on_microphone");
+      expect(keys).toContain("profile_share");
+      expect(keys).toContain("check_for_update");
+      expect(keys).toContain("run_onboarding_again");
+      expect(keys).toContain("quit_app");
+      expect(keys).not.toContain("shortcut_bindings");
       const crashStatus = settings.find((s) => s.key === "crash_diagnostics_status");
       expect(crashStatus?.widgetType).toBe("custom");
       expect(crashStatus?.customComponent).toBe("crash-diagnostics-status");
+      const prefill = settings.find((s) => s.key === "vad.prefill_frames");
+      expect(prefill?.placeholder).toBe("6");
     });
   });
 
@@ -447,24 +493,42 @@ describe("settingsRegistry.ts", () => {
       expect(values).toContain("wayland");
     });
 
-    it("silence_timeout_ms is an input in the Recording section (guard: 0 = off, 5000-300000)", () => {
+    it("silence_timeout_ms is an input in Advanced timings (guard: 0 = off, 5000-300000)", () => {
       const setting = SETTINGS_REGISTRY.find((s) => s.key === "silence_timeout_ms");
       expect(setting).toBeDefined();
       expect(setting?.widgetType).toBe("input");
-      expect(setting?.section).toBe("Recording");
+      expect(setting?.section).toBe("Advanced");
       expect(setting?.placeholder).toBe("60000");
       expect(setting?.labelKey).toBe("settings.silenceTimeoutMs");
       expect(setting?.descriptionKey).toBe("settings.silenceTimeoutMsDesc");
     });
 
-    it("max_recording_ms is an input in the Recording section (guard: 0 = off, 10000-780000)", () => {
+    it("max_recording_ms is an input in Advanced timings (guard: 0 = off, 10000-780000)", () => {
       const setting = SETTINGS_REGISTRY.find((s) => s.key === "max_recording_ms");
       expect(setting).toBeDefined();
       expect(setting?.widgetType).toBe("input");
-      expect(setting?.section).toBe("Recording");
+      expect(setting?.section).toBe("Advanced");
       expect(setting?.placeholder).toBe("600000");
       expect(setting?.labelKey).toBe("settings.maxRecordingMs");
       expect(setting?.descriptionKey).toBe("settings.maxRecordingMsDesc");
+    });
+
+    it("min_recording_ms is an input in Advanced timings", () => {
+      const setting = SETTINGS_REGISTRY.find((s) => s.key === "min_recording_ms");
+      expect(setting).toBeDefined();
+      expect(setting?.widgetType).toBe("input");
+      expect(setting?.section).toBe("Advanced");
+      expect(setting?.placeholder).toBe("300");
+      expect(setting?.labelKey).toBe("settings.minRecordingMs");
+    });
+
+    it("hotkey_hold_ms stays in Recording next to Hold to talk", () => {
+      const setting = SETTINGS_REGISTRY.find((s) => s.key === "hotkey_hold_ms");
+      expect(setting?.section).toBe("Recording");
+      const mode = SETTINGS_REGISTRY.find((s) => s.key === "hotkey_mode");
+      expect(mode?.options?.find((o) => o.value === "hold")?.labelKey).toBe(
+        "settings.options.hotkeyModeHold"
+      );
     });
   });
 
@@ -799,5 +863,74 @@ describe("settingsRegistry.ts", () => {
       expect(language.getOptions?.()).toEqual(options);
     });
   });
-});
 
+  // ===========================================================================
+  // Task 10: VAD single toggle writes both fields + legacy migration
+  // ===========================================================================
+  describe("Task 10: VAD single toggle", () => {
+    const models = (sileroInstalled: boolean): LocalModelInfo[] =>
+      sileroInstalled
+        ? ([
+            {
+              id: "silero-vad",
+              name: "Silero VAD",
+              status: { status: "installed", path: "/tmp/silero", size: 1 },
+            },
+          ] as unknown as LocalModelInfo[])
+        : ([] as LocalModelInfo[]);
+
+    it("reads OFF for legacy enabled=true/backend=none", () => {
+      expect(resolveVadEnabled({ enabled: true, backend: "none" })).toBe(false);
+      expect(resolveVadEnabled({ enabled: false, backend: "silero" })).toBe(false);
+      expect(resolveVadEnabled({ enabled: false, backend: "none" })).toBe(false);
+      expect(resolveVadEnabled(undefined)).toBe(false);
+    });
+
+    it("reads ON only when enabled and a non-none backend are stored", () => {
+      expect(resolveVadEnabled({ enabled: true, backend: "threshold" })).toBe(true);
+      expect(resolveVadEnabled({ enabled: true, backend: "silero" })).toBe(true);
+    });
+
+    it("detects installed Silero model only when its status is installed", () => {
+      expect(isSileroVadInstalled(models(true))).toBe(true);
+      expect(isSileroVadInstalled(models(false))).toBe(false);
+      expect(
+        isSileroVadInstalled([
+          {
+            id: "silero-vad",
+            status: { status: "not_installed" },
+          } as unknown as LocalModelInfo,
+        ])
+      ).toBe(false);
+    });
+
+    it("ON writes enabled=true and backend silero/threshold; OFF writes enabled=false + none", () => {
+      const base = { threshold: 0.5, onset_frames: 3, hangover_frames: 5, prefill_frames: 6 };
+      expect(
+        applyVadToggle({ ...base, enabled: true, backend: "none" }, true, true)
+      ).toMatchObject({ enabled: true, backend: "silero" });
+      expect(
+        applyVadToggle({ ...base, enabled: false, backend: "silero" }, true, false)
+      ).toMatchObject({ enabled: true, backend: "threshold" });
+      expect(
+        applyVadToggle({ ...base, enabled: true, backend: "silero" }, false, true)
+      ).toMatchObject({ enabled: false, backend: "none" });
+    });
+  });
+
+  describe("Task 10: history_enabled and llm decisions", () => {
+    it("history_enabled is a switch in History & Privacy", () => {
+      const setting = SETTINGS_REGISTRY.find((s) => s.key === "history_enabled");
+      expect(setting).toBeDefined();
+      expect(setting?.widgetType).toBe("switch");
+      expect(setting?.section).toBe("History");
+      expect(setting?.labelKey).toBe("settings.historyEnabled");
+    });
+
+    it("llm.provider remains a custom provider row inside Output", () => {
+      const setting = SETTINGS_REGISTRY.find((s) => s.key === "llm.provider");
+      expect(setting?.section).toBe("Output");
+      expect(setting?.customComponent).toBe("provider-select");
+    });
+  });
+});

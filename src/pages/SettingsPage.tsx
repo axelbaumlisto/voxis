@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { emit } from "@tauri-apps/api/event";
 import { commands } from "../bindings";
@@ -11,12 +12,17 @@ import { getConfigValue } from "../lib/config";
 import { LocalModelInfo, listLocalModels, saveConfig } from "../lib/commands";
 import type { AppConfig } from "../lib/commands";
 import { describeError } from "../lib/errors";
+import { unwrapResult } from "../lib/commandResult";
 import { formatHotkey } from "../lib/status";
+import { DEFAULT_HOTKEY } from "../lib/constants";
 import {
+  applyVadToggle,
   getSections,
   getSettingsBySection,
+  isSileroVadInstalled,
   isTranscriptionConfigured,
   resolveOverlayEnabled,
+  resolveVadEnabled,
   syncOverlayEnabled,
   SettingDefinition,
   SettingOption,
@@ -87,6 +93,72 @@ export async function runOnboardingAgain(
   navigate("/onboarding");
 }
 
+/** History-fallback navigation for environments without a Router (unit tests). */
+function windowNavigate(path: string): void {
+  window.history.pushState({}, "", path);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+function RouterOnboardingAgainButton({
+  config,
+  navigate,
+  label,
+}: {
+  config: AppConfig;
+  navigate: (path: string) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      className="secondary"
+      data-testid="settings-run-onboarding-again"
+      onClick={() => void runOnboardingAgain(config, navigate)}
+    >
+      {label}
+    </button>
+  );
+}
+
+function RunOnboardingAgainButton({
+  config,
+  label,
+}: {
+  config: AppConfig;
+  label: string;
+}) {
+  const inRouter = useInRouterContext();
+  return inRouter ? (
+    <RouterOnboardingAgainInner config={config} label={label} />
+  ) : (
+    <button
+      type="button"
+      className="secondary"
+      data-testid="settings-run-onboarding-again"
+      onClick={() => void runOnboardingAgain(config, windowNavigate)}
+    >
+      {label}
+    </button>
+  );
+}
+
+function RouterOnboardingAgainInner({
+  config,
+  label,
+}: {
+  config: AppConfig;
+  label: string;
+}) {
+  const navigate = useNavigate();
+  return (
+    <RouterOnboardingAgainButton
+      config={config}
+      navigate={navigate}
+      label={label}
+    />
+  );
+}
+
 function SettingsPage() {
   const { t } = useTranslation();
   const {
@@ -112,6 +184,10 @@ function SettingsPage() {
   // numbers; blank / lone "-" stay transient drafts only (never in AppConfig).
   const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>(
     {}
+  );
+  const [micTesting, setMicTesting] = useState(false);
+  const [micResult, setMicResult] = useState<{ ok: boolean; text: string } | null>(
+    null
   );
   // Numeric drafts are transient only ("" / "-"); dirty state is value-based
   // (`hasChanges`), so editing a value back to its saved number is clean.
@@ -286,11 +362,9 @@ function SettingsPage() {
     markConfigSaved({ overlay });
   }, [config, updateConfig, markConfigSaved]);
 
+  // Installed models are used for local-provider gating AND for the VAD
+  // toggle's Silero-available check, so fetch them regardless of provider.
   useEffect(() => {
-    if (activeProvider !== "local") {
-      setLocalModels([]);
-      return;
-    }
     let cancelled = false;
     listLocalModels()
       .then((models) => {
@@ -307,6 +381,22 @@ function SettingsPage() {
       cancelled = true;
     };
   }, [activeProvider, localBackend]);
+
+  const onTestMicrophone = useCallback(async () => {
+    setMicTesting(true);
+    setMicResult(null);
+    try {
+      unwrapResult(await commands.onboardingProbeCapture());
+      setMicResult({ ok: true, text: t("onboarding.micGranted") });
+    } catch (e) {
+      setMicResult({
+        ok: false,
+        text: t("onboarding.micFailed", { error: describeError(t, e).text }),
+      });
+    } finally {
+      setMicTesting(false);
+    }
+  }, [t]);
 
   // Handlers for ProviderSelect
   const handleProviderChange = useCallback(
@@ -647,6 +737,24 @@ function SettingsPage() {
       );
     }
 
+    if (setting.customComponent === "run-onboarding-again") {
+      return (
+        <div key={setting.key} data-setting-key={setting.key}>
+          <div className="settings-field">
+            <div className="settings-field-header">
+              <span className="settings-field-label">{label}</span>
+              {description && (
+                <span className="settings-field-description">
+                  {description}
+                </span>
+              )}
+            </div>
+            <RunOnboardingAgainButton config={config} label={label} />
+          </div>
+        </div>
+      );
+    }
+
     // Handle custom widgets via registry (OCP)
     if (setting.widgetType === "custom" && setting.customComponent) {
       const rendered = renderCustomWidget(setting.customComponent, {
@@ -673,7 +781,9 @@ function SettingsPage() {
     const rawValue =
       setting.key === "overlay.enabled"
         ? resolveOverlayEnabled(config)
-        : getConfigValue(config, setting.key);
+        : setting.key === "vad.enabled"
+          ? resolveVadEnabled(config.vad)
+          : getConfigValue(config, setting.key);
     const value =
       setting.numeric && numericDrafts[setting.key] !== undefined
         ? numericDrafts[setting.key]
@@ -706,6 +816,14 @@ function SettingsPage() {
           updateConfig({
             overlay: syncOverlayEnabled(config.overlay, Boolean(v)),
           });
+        } else if (setting.key === "vad.enabled") {
+          updateConfig({
+            vad: applyVadToggle(
+              config.vad,
+              Boolean(v),
+              isSileroVadInstalled(localModels)
+            ),
+          });
         } else {
           updateNestedConfig(setting.key, v);
         }
@@ -717,6 +835,19 @@ function SettingsPage() {
     return (
       <div key={setting.key} data-setting-key={setting.key}>
         {renderDisabledGate(setting, control)}
+        {setting.key === "hotkey" && (
+          <div style={{ marginTop: "0.4rem" }}>
+            <button
+              type="button"
+              className="secondary"
+              data-testid="settings-reset-hotkey"
+              disabled={config.hotkey === DEFAULT_HOTKEY}
+              onClick={() => updateNestedConfig("hotkey", DEFAULT_HOTKEY)}
+            >
+              {t("settings.resetToDefault")}
+            </button>
+          </div>
+        )}
         {numericError && (
           <p
             id={`${setting.key}-error`}
@@ -736,6 +867,35 @@ function SettingsPage() {
           >
             {audioDeviceErrorText}
           </p>
+        )}
+        {setting.key === "audio_device" && (
+          <div style={{ marginTop: "0.4rem", display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+            <div>
+              <button
+                type="button"
+                className="secondary"
+                data-testid="settings-test-microphone"
+                disabled={micTesting}
+                onClick={() => void onTestMicrophone()}
+              >
+                {micTesting
+                  ? t("settings.testingMicrophone")
+                  : t("onboarding.testMicrophone")}
+              </button>
+            </div>
+            {micResult && (
+              <p
+                data-testid="settings-mic-status"
+                role={micResult.ok ? "status" : "alert"}
+                style={{
+                  color: micResult.ok ? "var(--success)" : "var(--error)",
+                  fontSize: "var(--font-sm)",
+                }}
+              >
+                {micResult.text}
+              </p>
+            )}
+          </div>
         )}
         {setting.key === "api_url_override" && (
           <>
@@ -770,7 +930,15 @@ function SettingsPage() {
                   color: "var(--fg-muted)",
                 }}
               >
-                {t("settings.useLocalServerPresetHint")}
+                {t("settings.useLocalServerPresetHint")}{" "}
+                <a
+                  href="https://github.com/axelbaumlisto/voxis/blob/main/docs/SELF_HOSTED_TRANSCRIPTION.md"
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  data-testid="self-hosted-docs-link"
+                >
+                  {t("settings.selfHostedDocs")}
+                </a>
               </p>
             </div>
           </>
@@ -789,6 +957,35 @@ function SettingsPage() {
         ? t("settings.saveReasonClean")
         : null;
 
+  const renderSectionSettings = (section: string): ReactNode[] => {
+    const nodes: ReactNode[] = [];
+    let llmGroup: ReactNode[] = [];
+    const flushLlmGroup = () => {
+      if (llmGroup.length === 0) return;
+      nodes.push(
+        <div
+          key={`llm-card-${nodes.length}`}
+          className="settings-llm-card"
+          data-testid="llm-post-processing-card"
+        >
+          {llmGroup}
+        </div>
+      );
+      llmGroup = [];
+    };
+    for (const setting of getSettingsBySection(section)) {
+      const node = renderSettingField(setting);
+      if (setting.key.startsWith("llm.")) {
+        llmGroup.push(node);
+      } else {
+        flushLlmGroup();
+        nodes.push(node);
+      }
+    }
+    flushLlmGroup();
+    return nodes;
+  };
+
   return (
     <div className="settings-page">
       <header className="page-header settings-page-header">
@@ -798,7 +995,14 @@ function SettingsPage() {
             <p className="page-description">{t("settings.description")}</p>
           </div>
           <div className="page-header-actions">
+            <label
+              htmlFor="settings-interface-language"
+              className="settings-field-description"
+            >
+              {t("settings.interfaceLanguage")}
+            </label>
             <select
+              id="settings-interface-language"
               className="language-select"
               value={i18n.language.startsWith("ru") ? "ru" : "en"}
               onChange={(e) => {
@@ -806,7 +1010,7 @@ function SettingsPage() {
                 void i18n.changeLanguage(locale);
                 emitBackend("ui-language-changed", locale);
               }}
-              aria-label={t("common.language")}
+              aria-label={t("settings.interfaceLanguage")}
             >
               <option value="en">English</option>
               <option value="ru">Русский</option>
@@ -818,8 +1022,14 @@ function SettingsPage() {
       <div className="settings-page-body">
         <div className="settings-grid">
           {getSections().map((section) => (
-            <Section key={section} sectionKey={section} title={section}>
-              {section === "Provider" &&
+            <Section
+              key={section}
+              sectionKey={section}
+              title={section}
+              collapsible={section === "Advanced"}
+              defaultOpen={false}
+            >
+              {section === "Transcription" &&
                 !isTranscriptionConfigured(gatingCtx) && (
                   <div
                     className="settings-setup-card"
@@ -832,7 +1042,7 @@ function SettingsPage() {
                     </p>
                   </div>
                 )}
-              {getSettingsBySection(section).map(renderSettingField)}
+              {renderSectionSettings(section)}
             </Section>
           ))}
         </div>

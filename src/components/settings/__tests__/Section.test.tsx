@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import Section from "../Section";
 
 describe("Section", () => {
@@ -70,5 +70,19 @@ describe("Section", () => {
     const child = screen.getByTestId("child-element");
 
     expect(contentWrapper).toContainElement(child);
+  });
+
+  it("collapses content by default and toggles with aria-expanded", () => {
+    render(
+      <Section title="Advanced" sectionKey="Advanced" collapsible defaultOpen={false}>
+        <div data-testid="advanced-child">Hidden</div>
+      </Section>
+    );
+    expect(screen.queryByTestId("advanced-child")).toBeNull();
+    const toggle = screen.getByTestId("settings-section-toggle-Advanced");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("advanced-child")).toBeInTheDocument();
   });
 });

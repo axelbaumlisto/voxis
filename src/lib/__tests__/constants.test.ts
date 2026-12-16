@@ -3,10 +3,7 @@ import {
   LANGUAGE_OPTIONS,
   BACKEND_OPTIONS,
   OVERLAY_POSITION_OPTIONS,
-  OVERLAY_SIZE_OPTIONS,
-  AUDIO_BOOST_OPTIONS,
   HOTKEY_OPTIONS,
-  CLOUD_PROVIDER_OPTIONS,
   WHISPER_MODEL_OPTIONS,
   LEARNING_MODE_OPTIONS,
   getHotkeyOptions,
@@ -95,40 +92,6 @@ describe("Constants Validation", () => {
     });
   });
 
-  describe("OVERLAY_SIZE_OPTIONS", () => {
-    validateOptions(OVERLAY_SIZE_OPTIONS, "OVERLAY_SIZE_OPTIONS");
-
-    it("has 3 size options", () => {
-      expect(OVERLAY_SIZE_OPTIONS.length).toBe(3);
-    });
-
-    it("includes small, medium, large", () => {
-      const values = OVERLAY_SIZE_OPTIONS.map((o) => o.value);
-      expect(values).toContain("small");
-      expect(values).toContain("medium");
-      expect(values).toContain("large");
-    });
-  });
-
-  describe("AUDIO_BOOST_OPTIONS", () => {
-    validateOptions(AUDIO_BOOST_OPTIONS, "AUDIO_BOOST_OPTIONS");
-
-    it("values are numeric strings", () => {
-      for (const option of AUDIO_BOOST_OPTIONS) {
-        const numValue = Number(option.value);
-        expect(Number.isNaN(numValue)).toBe(false);
-        expect(numValue).toBeGreaterThan(0);
-      }
-    });
-
-    it("values are in ascending order", () => {
-      const numericValues = AUDIO_BOOST_OPTIONS.map((o) => Number(o.value));
-      for (let i = 1; i < numericValues.length; i++) {
-        expect(numericValues[i]).toBeGreaterThan(numericValues[i - 1]);
-      }
-    });
-  });
-
   describe("HOTKEY_OPTIONS", () => {
     validateOptions(HOTKEY_OPTIONS, "HOTKEY_OPTIONS");
 
@@ -140,16 +103,6 @@ describe("Constants Validation", () => {
     it("includes ctrl modifiers", () => {
       const values = HOTKEY_OPTIONS.map((o) => o.value);
       expect(values.some((v) => v.includes("ctrl"))).toBe(true);
-    });
-  });
-
-  describe("CLOUD_PROVIDER_OPTIONS", () => {
-    validateOptions(CLOUD_PROVIDER_OPTIONS, "CLOUD_PROVIDER_OPTIONS");
-
-    it("includes groq and openai", () => {
-      const values = CLOUD_PROVIDER_OPTIONS.map((o) => o.value);
-      expect(values).toContain("groq");
-      expect(values).toContain("openai");
     });
   });
 

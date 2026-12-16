@@ -198,10 +198,20 @@ describe("renderCustomWidget", () => {
   });
 
   it("renders a known widget (returns an element)", () => {
-    const result = renderCustomWidget("shortcut-binding-list", {
+    const result = renderCustomWidget("local-models-panel", {
       label: "Test",
+      config: { overlay: { theme: "default" }, paste_shortcuts: "", auto_submit_key: "off", always_on_microphone: false, audio_feedback: { enabled: false, volume: 0.6 } },
     } as CustomProps);
     expect(result).not.toBeNull();
+  });
+
+  it("returns null for removed dead widgets (overlay-backend-select, shortcut-binding-list)", () => {
+    expect(
+      renderCustomWidget("overlay-backend-select", { label: "Overlay" } as CustomProps)
+    ).toBeNull();
+    expect(
+      renderCustomWidget("shortcut-binding-list", { label: "Bindings" } as CustomProps)
+    ).toBeNull();
   });
 });
 

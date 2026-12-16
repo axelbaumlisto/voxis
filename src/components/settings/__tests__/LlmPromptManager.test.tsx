@@ -58,12 +58,27 @@ beforeEach(() => {
   deleteMock.mockReturnValue(ok(undefined));
 });
 
+async function openManager() {
+  await waitFor(() =>
+    expect(screen.getByTestId("llm-prompt-manage")).toBeTruthy(),
+  );
+  fireEvent.click(screen.getByTestId("llm-prompt-manage"));
+  await waitFor(() =>
+    expect(screen.getByTestId("llm-prompt-manager-modal")).toBeTruthy(),
+  );
+}
+
 describe("LlmPromptManager", () => {
-  it("fetches and renders the prompt list", async () => {
+  it("renders a compact row and opens the prompt list from Manage prompts", async () => {
     render(<LlmPromptManager />);
     await waitFor(() => {
-      expect(screen.getByTestId("llm-prompt-row-fix_grammar")).toBeTruthy();
+      expect(screen.getByTestId("llm-prompt-active-select")).toBeTruthy();
     });
+    expect(screen.getByTestId("llm-prompt-manage")).toBeTruthy();
+    expect(screen.queryByTestId("llm-prompt-row-fix_grammar")).toBeNull();
+
+    await openManager();
+    expect(screen.getByTestId("llm-prompt-row-fix_grammar")).toBeTruthy();
     expect(screen.getByTestId("llm-prompt-row-email_tone")).toBeTruthy();
   });
 
@@ -91,8 +106,9 @@ describe("LlmPromptManager", () => {
     );
   });
 
-  it("clicking '+ Add' calls createLlmPrompt", async () => {
+  it("clicking 'New prompt' calls createLlmPrompt", async () => {
     render(<LlmPromptManager />);
+    await openManager();
     await waitFor(() =>
       expect(screen.getByTestId("llm-prompt-create")).toBeTruthy(),
     );
@@ -102,6 +118,7 @@ describe("LlmPromptManager", () => {
 
   it("clicking the delete button calls deleteLlmPrompt", async () => {
     render(<LlmPromptManager />);
+    await openManager();
     await waitFor(() =>
       expect(screen.getByTestId("llm-prompt-delete-fix_grammar")).toBeTruthy(),
     );
@@ -113,6 +130,7 @@ describe("LlmPromptManager", () => {
 
   it("editing the name input calls updateLlmPrompt", async () => {
     render(<LlmPromptManager />);
+    await openManager();
     await waitFor(() =>
       expect(screen.getByTestId("llm-prompt-name-fix_grammar")).toBeTruthy(),
     );

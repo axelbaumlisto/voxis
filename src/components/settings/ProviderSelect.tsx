@@ -59,7 +59,9 @@ function ProviderSelect({
   if (loading) {
     return (
       <div className="settings-field">
-        <label className="settings-field-label">Loading providers...</label>
+        <label className="settings-field-label">
+          {t("settings.loadingProviders")}
+        </label>
       </div>
     );
   }
@@ -67,7 +69,7 @@ function ProviderSelect({
   return (
     <>
       {/* Provider Select */}
-      <FieldWrapper label="LLM Provider">
+      <FieldWrapper label={t("settings.llmProvider")}>
         <div className="provider-select-wrapper">
           <OptionDropdown
             options={providers.map((p) => ({
@@ -78,7 +80,7 @@ function ProviderSelect({
             selectedId={providerId}
             onChange={handleProviderChange}
             showMissingSelection={false}
-            ariaLabel="LLM Provider"
+            ariaLabel={t("settings.llmProvider")}
           />
           <ProviderActions
             currentProvider={currentProvider}
@@ -100,19 +102,19 @@ function ProviderSelect({
       </FieldWrapper>
 
       {/* Model Select */}
-      <FieldWrapper label="LLM Model">
+      <FieldWrapper label={t("settings.llmModel")}>
         <OptionDropdown
           options={models.map((m) => ({ id: m.id, label: m.name }))}
           selectedId={modelId}
           onChange={onModelChange}
-          ariaLabel="LLM Model"
+          ariaLabel={t("settings.llmModel")}
         />
       </FieldWrapper>
 
       {/* API URL (readonly display) */}
       <InputField
-        label="API URL"
-        description="Automatically set by provider"
+        label={t("settings.llmApiUrl")}
+        description={t("settings.llmUrlAuto")}
         value={apiUrl}
         onChange={() => {}}
         readonly

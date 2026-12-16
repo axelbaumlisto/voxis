@@ -75,6 +75,10 @@ test.describe("Settings Page", () => {
                 { id: "winamp_classic", name: "Winamp Classic", description: "Fire spectrum" },
                 { id: "neon", name: "Neon", description: "Neon" },
               ];
+            case "local_models_list":
+              return [];
+            case "plugin:app|version":
+              return "0.2.2";
             case "get_theme_colors":
               return {
                 use_gradient: true,
@@ -109,9 +113,9 @@ test.describe("Settings Page", () => {
     // Wait for loading to complete
     await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
 
-    // Check that sections are rendered (use section titles specifically)
-    await expect(page.locator(".settings-section-title", { hasText: "Provider" })).toBeVisible();
-    await expect(page.locator(".settings-section-title", { hasText: "Recording" })).toBeVisible();
+    // Check that redesigned sections are rendered (use section titles specifically)
+    await expect(page.locator(".settings-section-title", { hasText: "Transcription" })).toBeVisible();
+    await expect(page.locator(".settings-section-title", { hasText: "Recording & Hotkey" })).toBeVisible();
     await expect(page.locator(".settings-section-title", { hasText: "Output" })).toBeVisible();
   });
 
@@ -188,14 +192,14 @@ test.describe("Settings Page", () => {
   test("renders all settings sections", async ({ page }) => {
     await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
 
-    // Check all section headings
+    // Check all six section headings (Advanced & About starts collapsed).
     const sections = [
-      "Provider",
-      "Recording",
+      "Transcription",
+      "Recording & Hotkey",
       "Output",
       "Overlay",
-      "LLM",
-      "Advanced",
+      "History & Privacy",
+      "Advanced & About",
     ];
 
     for (const section of sections) {
@@ -203,6 +207,10 @@ test.describe("Settings Page", () => {
         page.locator(".settings-section-title", { hasText: section })
       ).toBeVisible();
     }
+    await expect(page.locator('[data-setting-key="debug"]')).toHaveCount(0);
+    await page.locator('[data-testid="settings-section-toggle-Advanced"]').click();
+    await expect(page.locator('[data-setting-key="debug"]')).toBeVisible();
+    await expect(page.locator('[data-setting-key="shortcut_bindings"]')).toHaveCount(0);
   });
 
   test("hotkey dropdown shows platform-specific options", async ({ page }) => {

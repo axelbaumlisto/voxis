@@ -1074,7 +1074,7 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     expect(labels).not.toContain("Provider");
     expect(labels).not.toContain("API Key");
     expect(labels).not.toContain("Model");
-    expect(labels).not.toContain("Custom Endpoint URL (Advanced)");
+    expect(labels).not.toContain("Custom Endpoint URL");
 
     // translate_to_english is disabled with an explanatory note.
     await screen.findByTestId("setting-disabled-translate_to_english");
@@ -1259,7 +1259,7 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     expect(labels).not.toContain("Provider");
     expect(labels).toContain("API Key");
     expect(labels).toContain("Model");
-    expect(labels).toContain("Custom Endpoint URL (Advanced)");
+    expect(labels).toContain("Custom Endpoint URL");
 
     const translateCheckbox = getFieldControl<HTMLInputElement>(
       "Translate to English",
@@ -1311,7 +1311,7 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
       "true"
     );
     const endpoint = getFieldControl<HTMLInputElement>(
-      "Custom Endpoint URL (Advanced)",
+      "Custom Endpoint URL",
       "input"
     );
 

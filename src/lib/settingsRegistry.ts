@@ -80,6 +80,52 @@ export function syncOverlayEnabled(
   };
 }
 
+/**
+ * Canonical VAD on/off state for the single "Voice activity filter (skip
+ * silence)" toggle. OFF when either the legacy `enabled=false` or backend
+ * `"none"` is stored (legacy `enabled=true, backend="none"` reads as OFF,
+ * matching `build_vad`'s runtime gate).
+ */
+export function resolveVadEnabled(
+  vad: Pick<AppConfig["vad"], "enabled" | "backend"> | undefined | null
+): boolean {
+  if (!vad) return false;
+  return Boolean(vad.enabled) && (vad.backend ?? "none") !== "none";
+}
+
+/**
+ * Whether the bundled Silero VAD model is available among the installed
+ * models passed by the Settings page. Only an installed `silero*` entry counts;
+ * otherwise the threshold backend is used.
+ */
+export function isSileroVadInstalled(models: LocalModelInfo[]): boolean {
+  return models.some(
+    (model) =>
+      model.id.toLowerCase().includes("silero") &&
+      model.status.status === "installed"
+  );
+}
+
+/**
+ * Apply the VAD toggle to BOTH persisted fields (`vad.enabled` + `vad.backend`):
+ * ON -> `enabled=true`, backend `silero` when the Silero model is installed
+ * (else `threshold`); OFF -> `enabled=false`, backend `none`.
+ */
+export function applyVadToggle(
+  vad: AppConfig["vad"],
+  enabled: boolean,
+  sileroInstalled: boolean
+): AppConfig["vad"] {
+  if (!enabled) {
+    return { ...(vad as AppConfig["vad"]), enabled: false, backend: "none" };
+  }
+  return {
+    ...(vad as AppConfig["vad"]),
+    enabled: true,
+    backend: sileroInstalled ? "silero" : "threshold",
+  };
+}
+
 export interface SettingDefinition {
   key: string;
   label: string;
@@ -118,6 +164,10 @@ const cloudOnly = (ctx: SettingsGatingContext): boolean =>
 const isLocalActive = (ctx: SettingsGatingContext): boolean =>
   ctx.config.active_provider === "local";
 
+/** LLM sub-controls are hidden while LLM post-processing is disabled. */
+const llmEnabled = (ctx: SettingsGatingContext): boolean =>
+  Boolean(ctx.config.llm?.enabled);
+
 /** Restrict language choices to the active local model's advertised languages. */
 export function getLanguageOptions(
   ctx?: SettingsGatingContext
@@ -140,13 +190,15 @@ export function getLanguageOptions(
 // =============================================================================
 
 export const SETTINGS_REGISTRY: SettingDefinition[] = [
-  // Provider section
+  // ===========================================================================
+  // 1. Transcription
+  // ===========================================================================
   {
     key: "active_provider",
     label: "Transcription source",
     labelKey: "settings.transcriptionSource",
     widgetType: "custom",
-    section: "Provider",
+    section: "Transcription",
     description:
       "Choose cloud transcription (Groq/OpenAI-compatible API) or an on-device model that runs inside Voxis.",
     descriptionKey: "settings.transcriptionSourceDesc",
@@ -158,7 +210,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     label: "API Key",
     labelKey: "settings.apiKey",
     widgetType: "password",
-    section: "Provider",
+    section: "Transcription",
     placeholder: "Enter API key",
   },
   {
@@ -167,7 +219,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     label: "Model",
     labelKey: "settings.model",
     widgetType: "select",
-    section: "Provider",
+    section: "Transcription",
     options: WHISPER_MODEL_OPTIONS,
   },
   {
@@ -175,7 +227,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     label: "Language",
     labelKey: "settings.language",
     widgetType: "select",
-    section: "Provider",
+    section: "Transcription",
     options: LANGUAGE_OPTIONS,
     getOptions: getLanguageOptions,
     disabledWhen: (ctx) => isLocalActive(ctx) && !ctx.activeLocalModel,
@@ -185,19 +237,39 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
         : undefined,
   },
   {
+    key: "translate_to_english",
+    label: "Translate to English",
+    labelKey: "settings.translateToEnglish",
+    widgetType: "switch",
+    section: "Transcription",
+    description:
+      "Ask Whisper to translate the audio to English instead of transcribing in the source language (Groq / OpenAI task=translate).",
+    descriptionKey: "settings.translateToEnglishDesc",
+    disabledWhen: (ctx) =>
+      isLocalActive(ctx) && !(ctx.activeLocalModel?.capabilities.translate ?? false),
+    getDisabledNoteKey: (ctx) =>
+      isLocalActive(ctx) && !(ctx.activeLocalModel?.capabilities.translate ?? false)
+        ? ctx.activeLocalModel
+          ? "settings.localGating.translateUnsupported"
+          : "settings.localGating.localModelMissing"
+        : undefined,
+  },
+  {
     key: "api_url_override",
     visibleWhen: cloudOnly,
-    label: "Custom Endpoint URL (Advanced)",
+    label: "Custom Endpoint URL",
     labelKey: "settings.apiUrlOverride",
     widgetType: "input",
-    section: "Provider",
+    section: "Transcription",
     placeholder: "https://your-server/v1/audio/transcriptions",
     description:
-      "Point transcription at any OpenAI-compatible endpoint, such as a self-hosted transcription server. Leave blank to use the default Groq endpoint. See the self-hosted transcription setup docs for details.",
+      "Point transcription at any OpenAI-compatible endpoint, such as a self-hosted transcription server. Leave blank to use the default Groq endpoint.",
     descriptionKey: "settings.apiUrlOverrideDesc",
   },
 
-  // Recording section
+  // ===========================================================================
+  // 2. Recording & Hotkey
+  // ===========================================================================
   {
     key: "hotkey",
     label: "Hotkey",
@@ -205,6 +277,28 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "select",
     section: "Recording",
     getOptions: getHotkeyOptions,
+  },
+  {
+    key: "hotkey_mode",
+    label: "Activation mode",
+    labelKey: "settings.hotkeyMode",
+    widgetType: "select",
+    section: "Recording",
+    description:
+      "Hold to talk records while the key is held. Toggle starts on tap and stops on the next tap — friendlier for long dictation.",
+    descriptionKey: "settings.hotkeyModeDesc",
+    options: [
+      { label: "Hold to talk", labelKey: "settings.options.hotkeyModeHold", value: "hold" },
+      { label: "Toggle (tap to start/stop)", labelKey: "settings.options.hotkeyModeToggle", value: "toggle" },
+    ],
+  },
+  {
+    key: "audio_device",
+    label: "Audio Device",
+    labelKey: "settings.audioDevice",
+    widgetType: "select",
+    section: "Recording",
+    options: [{ label: "Default", labelKey: "settings.options.audioDeviceDefault", value: "default" }],
   },
   {
     key: "hotkey_hold_ms",
@@ -219,53 +313,19 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     descriptionKey: "settings.hotkeyHoldMsDesc",
   },
   {
-    key: "silence_timeout_ms",
-    label: "Silence auto-stop (ms)",
-    labelKey: "settings.silenceTimeoutMs",
-    widgetType: "input",
-    section: "Recording",
-    numeric: { min: 5000, max: 300000, allowZero: true },
-    placeholder: "60000",
-    description:
-      "Stop recording automatically after this much continuous silence. 5000-300000; 0 = off.",
-    descriptionKey: "settings.silenceTimeoutMsDesc",
-  },
-  {
-    key: "max_recording_ms",
-    label: "Max recording length (ms)",
-    labelKey: "settings.maxRecordingMs",
-    widgetType: "input",
-    section: "Recording",
-    numeric: { min: 10000, max: 780000, allowZero: true },
-    placeholder: "600000",
-    description:
-      "Hard cap on a single recording. 10000-780000 (~13 min, the transcription API limit); 0 = off (an absolute 30-min safety cap still applies).",
-    descriptionKey: "settings.maxRecordingMsDesc",
-  },
-  {
-    key: "hotkey_mode",
-    label: "Activation mode",
-    labelKey: "settings.hotkeyMode",
-    widgetType: "select",
+    key: "vad.enabled",
+    label: "Voice activity filter (skip silence)",
+    labelKey: "settings.vadToggle",
+    widgetType: "switch",
     section: "Recording",
     description:
-      "Hold: record while the key is held (legacy). Toggle: tap to start, tap again to stop — friendlier for long dictation.",
-    descriptionKey: "settings.hotkeyModeDesc",
-    options: [
-      { label: "Hold (legacy)", labelKey: "settings.options.hotkeyModeHold", value: "hold" },
-      { label: "Toggle (tap to start/stop)", labelKey: "settings.options.hotkeyModeToggle", value: "toggle" },
-    ],
-  },
-  {
-    key: "audio_device",
-    label: "Audio Device",
-    labelKey: "settings.audioDevice",
-    widgetType: "select",
-    section: "Recording",
-    options: [{ label: "Default", labelKey: "settings.options.audioDeviceDefault", value: "default" }],
+      "Remove silence from recordings before transcription. Writes both the VAD switch and its backend (Silero when installed, otherwise Threshold).",
+    descriptionKey: "settings.vadToggleDesc",
   },
 
-  // Output section
+  // ===========================================================================
+  // 3. Output
+  // ===========================================================================
   {
     key: "auto_type",
     label: "Auto-type",
@@ -274,34 +334,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     section: "Output",
     description: "Automatically type transcribed text",
     descriptionKey: "settings.autoTypeDesc",
-  },
-  {
-    key: "append_trailing_space",
-    label: "Append trailing space",
-    labelKey: "settings.appendTrailingSpace",
-    widgetType: "switch",
-    section: "Output",
-    description:
-      "Add a single space after each dictation so consecutive recordings don't merge. No-op if the text already ends in whitespace.",
-    descriptionKey: "settings.appendTrailingSpaceDesc",
-  },
-  {
-    key: "translate_to_english",
-    label: "Translate to English",
-    labelKey: "settings.translateToEnglish",
-    widgetType: "switch",
-    section: "Output",
-    description:
-      "Ask Whisper to translate the audio to English instead of transcribing in the source language (Groq / OpenAI task=translate).",
-    descriptionKey: "settings.translateToEnglishDesc",
-    disabledWhen: (ctx) =>
-      isLocalActive(ctx) && !(ctx.activeLocalModel?.capabilities.translate ?? false),
-    getDisabledNoteKey: (ctx) =>
-      isLocalActive(ctx) && !(ctx.activeLocalModel?.capabilities.translate ?? false)
-        ? ctx.activeLocalModel
-          ? "settings.localGating.translateUnsupported"
-          : "settings.localGating.localModelMissing"
-        : undefined,
   },
   {
     key: "auto_submit_key",
@@ -315,6 +347,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     customComponent: "auto-submit-select",
   },
   {
+    key: "append_trailing_space",
+    label: "Append trailing space",
+    labelKey: "settings.appendTrailingSpace",
+    widgetType: "switch",
+    section: "Output",
+    description:
+      "Add a single space after each dictation so consecutive recordings don't merge. No-op if the text already ends in whitespace.",
+    descriptionKey: "settings.appendTrailingSpaceDesc",
+  },
+  {
     key: "audio_feedback",
     label: "Audio feedback",
     labelKey: "settings.audioFeedback",
@@ -325,18 +367,54 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     descriptionKey: "settings.audioFeedbackDesc",
     customComponent: "audio-feedback",
   },
+
+  // LLM post-processing card — visible under Output; derived rows collapse
+  // while the master switch is off.
   {
-    key: "paste_shortcuts",
-    label: "Paste Shortcuts",
-    labelKey: "settings.pasteShortcuts",
+    key: "llm.enabled",
+    label: "LLM post-processing",
+    labelKey: "settings.llmPostProcessing",
+    widgetType: "switch",
+    section: "Output",
+    description: "Fix grammar and punctuation with an LLM after transcription",
+    descriptionKey: "settings.llmPostProcessingDesc",
+  },
+  {
+    key: "llm.provider",
+    label: "LLM Provider",
+    labelKey: "settings.llmProvider",
     widgetType: "custom",
     section: "Output",
-    customComponent: "paste-shortcut-checkboxes",
-    description: "Keyboard shortcuts for paste (Linux only)",
-    descriptionKey: "settings.pasteShortcutsDesc",
+    customComponent: "provider-select",
+    description: "Select LLM provider, model, and custom providers",
+    descriptionKey: "settings.llmProviderDesc",
+    visibleWhen: llmEnabled,
+  },
+  {
+    key: "llm.api_key",
+    label: "LLM API Key",
+    labelKey: "settings.llmApiKey",
+    widgetType: "password",
+    section: "Output",
+    placeholder: "Leave empty to use main API key",
+    visibleWhen: llmEnabled,
+  },
+  {
+    key: "llm.prompts",
+    label: "Prompt templates",
+    labelKey: "settings.llmPrompts",
+    widgetType: "custom",
+    section: "Output",
+    description:
+      "Multiple named prompts for the LLM post-processor. The selected template wins; if none is selected the legacy llm.prompt string is used (back-compat).",
+    descriptionKey: "settings.llmPromptsDesc",
+    customComponent: "llm-prompt-manager",
+    visibleWhen: llmEnabled,
   },
 
-  // Overlay section
+  // ===========================================================================
+  // 4. Overlay
+  // ===========================================================================
   {
     key: "overlay.enabled",
     label: "Enabled",
@@ -374,93 +452,19 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     customComponent: "theme-select",
   },
 
-  // VAD section
+  // ===========================================================================
+  // 5. History & Privacy
+  // ===========================================================================
   {
-    key: "vad.backend",
-    label: "Voice Activity Detection",
-    labelKey: "settings.vadBackend",
-    widgetType: "select",
-    section: "VAD",
-    description: "Filter silence from recordings before transcription",
-    descriptionKey: "settings.vadBackendDesc",
-    options: VAD_BACKEND_OPTIONS,
-  },
-  {
-    key: "vad.onset_frames",
-    label: "Onset (frames)",
-    labelKey: "settings.vadOnsetFrames",
-    widgetType: "input",
-    section: "VAD",
-    numeric: { min: 0, max: 100 },
-    description: "Consecutive voice frames required to trigger speech start (default: 3)",
-    descriptionKey: "settings.vadOnsetFramesDesc",
-    placeholder: "3",
-  },
-  {
-    key: "vad.hangover_frames",
-    label: "Hangover (frames)",
-    labelKey: "settings.vadHangoverFrames",
-    widgetType: "input",
-    section: "VAD",
-    numeric: { min: 0, max: 100 },
-    description: "Silence frames tolerated before ending speech (default: 5)",
-    descriptionKey: "settings.vadHangoverFramesDesc",
-    placeholder: "5",
-  },
-  {
-    key: "vad.prefill_frames",
-    label: "Prefill (frames)",
-    labelKey: "settings.vadPrefillFrames",
-    widgetType: "input",
-    section: "VAD",
-    numeric: { min: 0, max: 100 },
-    description: "Past frames included when speech starts (default: 6)",
-    descriptionKey: "settings.vadPrefillFramesDesc",
-    placeholder: "2",
-  },
-
-  // LLM section
-  {
-    key: "llm.enabled",
-    label: "Enable LLM",
-    labelKey: "settings.enableLlm",
+    key: "history_enabled",
+    label: "Save transcription history",
+    labelKey: "settings.historyEnabled",
     widgetType: "switch",
-    section: "LLM",
-    description: "Use LLM for grammar correction",
-    descriptionKey: "settings.enableLlmDesc",
-  },
-  // OCP: Provider/model selection handled via custom widget
-  {
-    key: "llm.provider",
-    label: "LLM Provider",
-    labelKey: "settings.llmProvider",
-    widgetType: "custom",
-    section: "LLM",
-    customComponent: "provider-select",
-    description: "Select LLM provider and model",
-    descriptionKey: "settings.llmProviderDesc",
-  },
-  {
-    key: "llm.api_key",
-    label: "LLM API Key",
-    labelKey: "settings.llmApiKey",
-    widgetType: "password",
-    section: "LLM",
-    placeholder: "Leave empty to use main API key",
-  },
-  {
-    key: "llm.prompts",
-    label: "Prompt templates",
-    labelKey: "settings.llmPrompts",
-    widgetType: "custom",
-    section: "LLM",
+    section: "History",
     description:
-      "Multiple named prompts for the LLM post-processor. The selected template wins; if none is selected the legacy llm.prompt string is used (back-compat).",
-    descriptionKey: "settings.llmPromptsDesc",
-    customComponent: "llm-prompt-manager",
+      "Store transcriptions in History so you can review, copy, and search them later.",
+    descriptionKey: "settings.historyEnabledDesc",
   },
-
-  // History / privacy section
   {
     key: "retention_period",
     label: "History retention",
@@ -468,7 +472,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "select",
     section: "History",
     description:
-      "Auto-delete old transcription history. 'Never' keeps everything; 'preserve_limit' keeps only the N most recent (see Recent Limit below).",
+      "Auto-delete old transcription history. 'Never' keeps everything; 'Only the N most recent' keeps just the newest entries.",
     descriptionKey: "settings.retentionPeriodDesc",
     options: [
       { label: "Never (keep everything)", labelKey: "settings.options.retentionNever", value: "never" },
@@ -480,7 +484,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
   },
   {
     key: "retention_limit",
-    label: "Recent limit (preserve_limit policy)",
+    label: "Recent limit",
     labelKey: "settings.retentionLimit",
     widgetType: "input",
     section: "History",
@@ -496,7 +500,88 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     descriptionKey: "settings.retentionLimitDesc",
   },
 
-  // Advanced section
+  // ===========================================================================
+  // 6. Advanced & About (collapsed by default)
+  // ===========================================================================
+  {
+    key: "vad.backend",
+    label: "Voice Activity Detection",
+    labelKey: "settings.vadBackend",
+    widgetType: "select",
+    section: "Advanced",
+    description: "Filter silence from recordings before transcription",
+    descriptionKey: "settings.vadBackendDesc",
+    options: VAD_BACKEND_OPTIONS,
+  },
+  {
+    key: "vad.onset_frames",
+    label: "Onset (frames)",
+    labelKey: "settings.vadOnsetFrames",
+    widgetType: "input",
+    section: "Advanced",
+    numeric: { min: 0, max: 100 },
+    description: "Consecutive voice frames required to trigger speech start (default: 3)",
+    descriptionKey: "settings.vadOnsetFramesDesc",
+    placeholder: "3",
+  },
+  {
+    key: "vad.hangover_frames",
+    label: "Hangover (frames)",
+    labelKey: "settings.vadHangoverFrames",
+    widgetType: "input",
+    section: "Advanced",
+    numeric: { min: 0, max: 100 },
+    description: "Silence frames tolerated before ending speech (default: 5)",
+    descriptionKey: "settings.vadHangoverFramesDesc",
+    placeholder: "5",
+  },
+  {
+    key: "vad.prefill_frames",
+    label: "Prefill (frames)",
+    labelKey: "settings.vadPrefillFrames",
+    widgetType: "input",
+    section: "Advanced",
+    numeric: { min: 0, max: 100 },
+    description: "Past frames included when speech starts (default: 6)",
+    descriptionKey: "settings.vadPrefillFramesDesc",
+    placeholder: "6",
+  },
+  {
+    key: "silence_timeout_ms",
+    label: "Silence auto-stop (ms)",
+    labelKey: "settings.silenceTimeoutMs",
+    widgetType: "input",
+    section: "Advanced",
+    numeric: { min: 5000, max: 300000, allowZero: true },
+    placeholder: "60000",
+    description:
+      "Stop recording automatically after this much continuous silence. 5000-300000; 0 = off.",
+    descriptionKey: "settings.silenceTimeoutMsDesc",
+  },
+  {
+    key: "max_recording_ms",
+    label: "Max recording length (ms)",
+    labelKey: "settings.maxRecordingMs",
+    widgetType: "input",
+    section: "Advanced",
+    numeric: { min: 10000, max: 780000, allowZero: true },
+    placeholder: "600000",
+    description:
+      "Hard cap on a single recording. 10000-780000 (~13 min, the transcription API limit); 0 = off (an absolute 30-min safety cap still applies).",
+    descriptionKey: "settings.maxRecordingMsDesc",
+  },
+  {
+    key: "min_recording_ms",
+    label: "Minimum recording length (ms)",
+    labelKey: "settings.minRecordingMs",
+    widgetType: "input",
+    section: "Advanced",
+    numeric: { min: 0, max: 10000 },
+    placeholder: "300",
+    description:
+      "Recordings shorter than this are discarded before transcription. Default: 300 ms.",
+    descriptionKey: "settings.minRecordingMsDesc",
+  },
   {
     key: "debug",
     label: "Debug Mode",
@@ -513,20 +598,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "select",
     section: "Advanced",
     options: BACKEND_OPTIONS,
-  },
-  {
-    key: "always_on_microphone",
-    label: "Always-on microphone",
-    labelKey: "settings.alwaysOnMicrophone",
-    widgetType: "custom",
-    section: "Advanced",
-    description:
-      "Keep the audio capture stream alive between recordings to remove the cold-start delay on the first sample of each take.",
-    descriptionKey: "settings.alwaysOnMicrophoneDesc",
-    customComponent: "always-on-microphone",
-    disabledWhen: () => !isMac(),
-    getDisabledNoteKey: () =>
-      !isMac() ? "settings.alwaysOnMicrophoneUnsupported" : undefined,
   },
   {
     key: "crash_diagnostics_status",
@@ -551,6 +622,41 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     customComponent: "export-diagnostics",
   },
   {
+    key: "paste_shortcuts",
+    label: "Paste Shortcuts",
+    labelKey: "settings.pasteShortcuts",
+    widgetType: "custom",
+    section: "Advanced",
+    customComponent: "paste-shortcut-checkboxes",
+    description: "Keyboard shortcuts for paste (Linux only)",
+    descriptionKey: "settings.pasteShortcutsDesc",
+  },
+  {
+    key: "always_on_microphone",
+    label: "Always-on microphone",
+    labelKey: "settings.alwaysOnMicrophone",
+    widgetType: "custom",
+    section: "Advanced",
+    description:
+      "Keep the audio capture stream alive between recordings to remove the cold-start delay on the first sample of each take.",
+    descriptionKey: "settings.alwaysOnMicrophoneDesc",
+    customComponent: "always-on-microphone",
+    disabledWhen: () => !isMac(),
+    getDisabledNoteKey: () =>
+      !isMac() ? "settings.alwaysOnMicrophoneUnsupported" : undefined,
+  },
+  {
+    key: "profile_share",
+    label: "Export profile",
+    labelKey: "settings.profileShare",
+    widgetType: "custom",
+    section: "Advanced",
+    description:
+      "Export your settings to an encrypted file to move them to another device. API keys travel encrypted; nothing is sent anywhere.",
+    descriptionKey: "settings.profileShareDesc",
+    customComponent: "profile-share",
+  },
+  {
     key: "check_for_update",
     label: "Check for Updates",
     labelKey: "settings.checkForUpdate",
@@ -560,6 +666,17 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
       "Check GitHub for a newer Voxis release. Runs only when you click — no automatic background checks.",
     descriptionKey: "settings.checkForUpdateDesc",
     customComponent: "check-for-update",
+  },
+  {
+    key: "run_onboarding_again",
+    label: "Run onboarding again",
+    labelKey: "settings.runOnboardingAgain",
+    widgetType: "custom",
+    section: "Advanced",
+    description:
+      "Reopens the first-run wizard without changing your settings.",
+    descriptionKey: "settings.runOnboardingAgainDesc",
+    customComponent: "run-onboarding-again",
   },
   {
     key: "quit_app",
@@ -572,17 +689,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     descriptionKey: "settings.quitAppDesc",
     customComponent: "quit-app",
   },
-  {
-    key: "profile_share",
-    label: "Share profile to device",
-    labelKey: "settings.profileShare",
-    widgetType: "custom",
-    section: "Advanced",
-    description:
-      "Send your provider/model/guard/LLM/dictionary settings to another device via QR code (LAN) or an encrypted file. API keys travel encrypted; nothing is ever sent unencrypted or to a third-party service.",
-    descriptionKey: "settings.profileShareDesc",
-    customComponent: "profile-share",
-  },
 ];
 
 /**
@@ -590,12 +696,10 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
  * Resolved via t() at the render boundary (Section.tsx).
  */
 export const SECTION_KEY_MAP: Record<string, string> = {
-  Provider: "settings.sections.provider",
+  Transcription: "settings.sections.transcription",
   Recording: "settings.sections.recording",
   Output: "settings.sections.output",
   Overlay: "settings.sections.overlay",
-  VAD: "settings.sections.vad",
-  LLM: "settings.sections.llm",
   History: "settings.sections.history",
   Advanced: "settings.sections.advanced",
 };

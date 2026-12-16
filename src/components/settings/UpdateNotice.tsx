@@ -5,11 +5,15 @@
  * the latest published GitHub release and compares it against the running app's
  * version. There is NO automatic background polling — the network call happens
  * only when the user clicks this button, keeping in line with the project's
- * "no telemetry" positioning. Shows "you're up to date" or an update-available
- * message with a link to the release page.
+ * "no telemetry" positioning.
+ *
+ * States: idle / checking / up-to-date / update available / error. Errors are
+ * localized and deliberately neutral (no network-blaming raw detail).
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { useTranslation } from "react-i18next";
+import packageJson from "../../../package.json";
 import FieldWrapper from "./FieldWrapper";
 import { checkForUpdate, type UpdateCheckResult } from "../../lib/commands";
 
@@ -22,17 +26,35 @@ export default function UpdateNotice({ label, description }: UpdateNoticeProps) 
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  const [version, setVersion] = useState<string | null>(
+    typeof packageJson.version === "string" ? packageJson.version : null
+  );
+
+  useEffect(() => {
+    let alive = true;
+    getVersion()
+      .then((v) => {
+        if (alive && typeof v === "string" && v.length > 0) setVersion(v);
+      })
+      .catch(() => {
+        // Non-Tauri/test environments may not implement plugin:app|version.
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const onCheck = async () => {
     setBusy(true);
-    setError(null);
+    setError(false);
     setResult(null);
     try {
       const out = await checkForUpdate();
       setResult(out);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (out?.current_version) setVersion(out.current_version);
+    } catch {
+      setError(true);
     } finally {
       setBusy(false);
     }
@@ -41,6 +63,11 @@ export default function UpdateNotice({ label, description }: UpdateNoticeProps) 
   return (
     <FieldWrapper label={label} description={description}>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {version && (
+          <div data-testid="app-version" className="settings-field-description">
+            {t("settings.versionLabel", { version })}
+          </div>
+        )}
         <button
           type="button"
           data-testid="check-for-update-button"
@@ -86,7 +113,7 @@ export default function UpdateNotice({ label, description }: UpdateNoticeProps) 
             role="alert"
             style={{ color: "var(--error)", fontSize: "0.85em" }}
           >
-            {t("settings.updateCheckFailed", { error })}
+            {t("settings.updateCheckFailed")}
           </div>
         )}
       </div>

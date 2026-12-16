@@ -107,6 +107,10 @@ test.describe("Settings Save", () => {
                 { id: "default", name: "Default", description: "Default" },
                 { id: "winamp_classic", name: "Winamp Classic", description: "Fire" },
               ];
+            case "local_models_list":
+              return [];
+            case "plugin:app|version":
+              return "0.2.2";
             case "get_theme_colors":
               return { use_gradient: true, gradient_bottom: "#299400", gradient_middle: "#d6b521", gradient_top: "#ef3110", recording: "#ef3110", transcribing: "#69f0ae", idle: "#299400" };
             case "is_first_run":

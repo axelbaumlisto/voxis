@@ -1,12 +1,10 @@
 /**
- * LlmPromptManager — UI for the multi-prompt LLM template registry
- * Manages multiple local LLM prompt templates for post-processing.
+ * LlmPromptManager — compact prompt row + "Manage prompts…" modal for the
+ * LLM post-processing card (Settings → Output).
  *
- * Mounts under Settings → Output → Post-processing. Lets the user:
- *   - pick the active prompt template (dropdown)
- *   - inline-edit name + body of any prompt
- *   - create a new prompt
- *   - delete an existing one
+ * The inline row shows only the active prompt selector and a normal
+ * "Manage prompts…" button (keeps the Output card compact). The modal owns
+ * the full list/editor: pick active, inline-edit name + body, create, delete.
  *
  * All persistence goes through auto-generated `commands.*` from
  * `src/bindings.ts` (DIP: no direct Tauri invoke calls). The component
@@ -15,9 +13,10 @@
  * optimistic updates (KISS).
  *
  * Tests in __tests__/LlmPromptManager.test.tsx stub the bindings module
- * and verify the render contract + onChange wiring.
+ * and verify the render contract + persistence calls.
  */
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { commands } from "../../bindings";
 import type { LlmPrompt } from "../../bindings";
 import { unwrapResult } from "../../lib/commandResult";
@@ -44,10 +43,12 @@ function genId(name: string): string {
 export default function LlmPromptManager({
   editable = true,
 }: LlmPromptManagerProps) {
+  const { t } = useTranslation();
   const [prompts, setPrompts] = useState<LlmPrompt[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [state, setState] = useState<LoadState>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [managerOpen, setManagerOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     setState("loading");
@@ -119,89 +120,142 @@ export default function LlmPromptManager({
   };
 
   return (
-    <div className="llm-prompt-manager" data-testid="llm-prompt-manager">
-      <div
-        className="llm-prompt-manager__header"
-        style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}
-      >
-        <label htmlFor="llm-prompt-active">Active prompt:</label>
+    <div className="settings-field llm-prompt-manager" data-testid="llm-prompt-manager">
+      <div className="llm-prompt-row">
+        <label className="settings-field-label" htmlFor="llm-prompt-active">
+          {t("settings.llmPromptLabel")}
+        </label>
         <select
           id="llm-prompt-active"
+          className="settings-field-input"
           data-testid="llm-prompt-active-select"
           value={activeId ?? ""}
           onChange={(e) => void onSelectActive(e.target.value || null)}
           disabled={!editable || state === "loading"}
         >
-          <option value="">— Use legacy llm.prompt —</option>
+          <option value="">{t("settings.llmPromptLegacy")}</option>
           {prompts.map((p) => (
             <option key={p.id} value={p.id}>
               {p.name}
             </option>
           ))}
         </select>
-        {editable && (
-          <button
-            type="button"
-            data-testid="llm-prompt-create"
-            onClick={() => void onCreate()}
-            disabled={state === "loading"}
-          >
-            + Add
-          </button>
-        )}
+        <span aria-hidden="true">·</span>
+        <button
+          type="button"
+          className="secondary"
+          data-testid="llm-prompt-manage"
+          onClick={() => setManagerOpen(true)}
+        >
+          {t("settings.managePrompts")}
+        </button>
       </div>
 
-      {error && (
-        <div role="alert" style={{ color: "var(--error)" }}>
-          {error}
-        </div>
-      )}
-
-      <ul className="llm-prompt-manager__list" style={{ paddingLeft: 0 }}>
-        {prompts.map((p) => (
-          <li
-            key={p.id}
-            data-testid={`llm-prompt-row-${p.id}`}
-            style={{
-              listStyle: "none",
-              display: "flex",
-              gap: 8,
-              alignItems: "flex-start",
-              padding: "6px 0",
-              borderTop: "1px solid var(--border)",
-            }}
-          >
-            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 4 }}>
-              <input
-                type="text"
-                value={p.name}
-                data-testid={`llm-prompt-name-${p.id}`}
-                onChange={(e) => void onUpdate(p.id, e.target.value, p.prompt)}
-                disabled={!editable}
-                style={{ width: "100%" }}
-              />
-              <textarea
-                rows={3}
-                value={p.prompt}
-                data-testid={`llm-prompt-body-${p.id}`}
-                onChange={(e) => void onUpdate(p.id, p.name, e.target.value)}
-                disabled={!editable}
-                style={{ width: "100%", fontFamily: "inherit" }}
-              />
-            </div>
-            {editable && (
+      {managerOpen && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="llm-prompt-manager-title"
+          data-testid="llm-prompt-manager-modal"
+        >
+          <div className="modal-content">
+            <div className="modal-header">
+              <h2 id="llm-prompt-manager-title">
+                {t("settings.llmPromptManagerTitle")}
+              </h2>
               <button
                 type="button"
-                data-testid={`llm-prompt-delete-${p.id}`}
-                onClick={() => void onDelete(p.id)}
-                title="Delete this prompt"
+                className="modal-close"
+                data-testid="llm-prompt-manager-close"
+                aria-label={t("common.close")}
+                onClick={() => setManagerOpen(false)}
               >
                 ×
               </button>
-            )}
-          </li>
-        ))}
-      </ul>
+            </div>
+            <div className="modal-body">
+              <div className="llm-prompt-manager__toolbar">
+                <label htmlFor="llm-prompt-active-modal">
+                  {t("settings.llmPromptActiveLabel")}
+                </label>
+                <select
+                  id="llm-prompt-active-modal"
+                  className="settings-field-input"
+                  value={activeId ?? ""}
+                  onChange={(e) => void onSelectActive(e.target.value || null)}
+                  disabled={!editable || state === "loading"}
+                >
+                  <option value="">{t("settings.llmPromptLegacy")}</option>
+                  {prompts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                {editable && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    data-testid="llm-prompt-create"
+                    onClick={() => void onCreate()}
+                    disabled={state === "loading"}
+                  >
+                    {t("settings.llmPromptNew")}
+                  </button>
+                )}
+              </div>
+
+              {error && (
+                <div role="alert" style={{ color: "var(--error)" }}>
+                  {error}
+                </div>
+              )}
+
+              <ul className="llm-prompt-manager__list">
+                {prompts.map((p) => (
+                  <li
+                    key={p.id}
+                    data-testid={`llm-prompt-row-${p.id}`}
+                    className="llm-prompt-manager__row"
+                  >
+                    <div className="llm-prompt-manager__fields">
+                      <input
+                        type="text"
+                        className="settings-field-input"
+                        value={p.name}
+                        data-testid={`llm-prompt-name-${p.id}`}
+                        aria-label={t("settings.llmPromptName")}
+                        onChange={(e) => void onUpdate(p.id, e.target.value, p.prompt)}
+                        disabled={!editable}
+                      />
+                      <textarea
+                        rows={3}
+                        className="settings-field-input settings-textarea"
+                        value={p.prompt}
+                        data-testid={`llm-prompt-body-${p.id}`}
+                        aria-label={t("settings.llmPromptBody")}
+                        onChange={(e) => void onUpdate(p.id, p.name, e.target.value)}
+                        disabled={!editable}
+                      />
+                    </div>
+                    {editable && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid={`llm-prompt-delete-${p.id}`}
+                        onClick={() => void onDelete(p.id)}
+                      >
+                        {t("common.delete")}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

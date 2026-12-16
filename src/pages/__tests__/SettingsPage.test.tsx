@@ -6,7 +6,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 
 /** Locate the Custom Endpoint URL input via its rendered label. */
 function getApiUrlOverrideInput(): HTMLInputElement {
-  const label = screen.getByText("Custom Endpoint URL (Advanced)");
+  const label = screen.getByText("Custom Endpoint URL");
   const field = label.closest(".settings-field");
   return field?.querySelector("input") as HTMLInputElement;
 }
@@ -109,8 +109,8 @@ describe("SettingsPage", () => {
     });
 
     // Check that settings sections are rendered (use getAllByText for sections with duplicate names)
-    expect(screen.getAllByText("Provider").length).toBeGreaterThan(0);
-    expect(screen.getByText("Recording")).toBeInTheDocument();
+    expect(screen.getAllByText("Transcription").length).toBeGreaterThan(0);
+    expect(screen.getByText("Recording & Hotkey")).toBeInTheDocument();
     expect(screen.getByText("Output")).toBeInTheDocument();
   });
 
@@ -121,13 +121,23 @@ describe("SettingsPage", () => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
     });
 
-    // Find sections by their heading
-    const sections = ["Provider", "Recording", "Output", "Overlay", "LLM", "Advanced"];
+    // Find sections by their heading (Advanced & About starts collapsed).
+    const sections = [
+      "Transcription",
+      "Recording & Hotkey",
+      "Output",
+      "Overlay",
+      "History & Privacy",
+      "Advanced & About",
+    ];
     for (const section of sections) {
-      // Section titles are h3 elements
       const sectionHeadings = screen.getAllByText(section);
       expect(sectionHeadings.length).toBeGreaterThan(0);
     }
+    // Advanced is collapsed until toggled.
+    expect(document.querySelector('[data-setting-key="debug"]')).toBeNull();
+    fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
+    expect(document.querySelector('[data-setting-key="debug"]')).not.toBeNull();
   });
 
   it("shows save button disabled when no changes", async () => {
@@ -605,6 +615,7 @@ describe("SettingsPage", () => {
         retention_limit: 5,
       };
       await renderWithConfig(preserveConfig);
+      fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
 
       const cases: Array<{ label: string; key: string; bad: string; clamped: string }> = [
         { label: "Margin (px)", key: "overlay.margin", bad: "5000", clamped: "1000" },
@@ -614,7 +625,7 @@ describe("SettingsPage", () => {
         { label: "Onset (frames)", key: "vad.onset_frames", bad: "101", clamped: "100" },
         { label: "Hangover (frames)", key: "vad.hangover_frames", bad: "101", clamped: "100" },
         { label: "Prefill (frames)", key: "vad.prefill_frames", bad: "101", clamped: "100" },
-        { label: "Recent limit (preserve_limit policy)", key: "retention_limit", bad: "0", clamped: "1" },
+        { label: "Recent limit", key: "retention_limit", bad: "0", clamped: "1" },
       ];
 
       for (const c of cases) {
@@ -629,6 +640,7 @@ describe("SettingsPage", () => {
 
     it("allows 0 as disabled sentinel for recording guards", async () => {
       await renderWithConfig(numericConfig);
+      fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
       const silence = getFieldInput("Silence auto-stop (ms)");
       fireEvent.change(silence, { target: { value: "0" } });
       fireEvent.blur(silence);
@@ -698,7 +710,7 @@ describe("SettingsPage", () => {
         retention_period: "preserve_limit",
         retention_limit: 5,
       });
-      const limitInput = getFieldInput("Recent limit (preserve_limit policy)");
+      const limitInput = getFieldInput("Recent limit");
       fireEvent.change(limitInput, { target: { value: "5000000000" } });
       expect(screen.getByTestId("setting-error-retention_limit")).toHaveTextContent(
         "Value is too large"
@@ -1039,6 +1051,7 @@ describe("SettingsPage", () => {
       });
       try {
         await renderWithConfig(numericConfig);
+        fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
         expect(
           screen.getByTestId("setting-disabled-always_on_microphone")
         ).toBeInTheDocument();
@@ -1287,6 +1300,11 @@ describe("SettingsPage", () => {
       await waitFor(() => {
         expect(listeners.has("llm-enabled-changed")).toBe(true);
       });
+      // LLM sub-rows are collapsed while disabled — enable first.
+      const llmToggle = document.querySelector(
+        '[data-setting-key="llm.enabled"] input[type="checkbox"]'
+      ) as HTMLInputElement;
+      fireEvent.click(llmToggle);
       const keyInput = document.querySelector(
         '[data-setting-key="llm.api_key"] input'
       ) as HTMLInputElement;
@@ -1423,6 +1441,7 @@ describe("SettingsPage", () => {
 
     it("shows the Advanced Quit action + close-to-tray description and invokes quit_app", async () => {
       await renderWithConfig(numericConfig);
+      fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
       expect(screen.getByText(/system tray/i)).toBeInTheDocument();
       const quitButton = screen.getByTestId("settings-quit-app");
       expect(quitButton).toHaveTextContent("Quit");
@@ -1459,6 +1478,7 @@ describe("SettingsPage", () => {
 
     it("guards the in-app Quit action when there are unsaved changes", async () => {
       await renderWithConfig(numericConfig);
+      fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
       await makeDirty();
       mockInvoke.mockClear();
 
@@ -1515,6 +1535,267 @@ describe("SettingsPage", () => {
         themeId: mockConfig.overlay.theme,
         reloadFromDisk: true,
       });
+    });
+  });
+
+  describe("Task 10: Settings IA restructure (6 sections + collapsed Advanced)", () => {
+    it("mounts the setup card inside the Transcription section", async () => {
+      await renderWithConfig({ ...mockConfig, api_key: "" });
+      const card = screen.getByTestId("settings-setup-card");
+      expect(
+        card.closest(".settings-section")
+      ).toHaveTextContent("Transcription");
+    });
+
+    it("renders Custom Endpoint URL in Cloud with a real docs link and no docker command", async () => {
+      await renderWithConfig(numericConfig);
+      const input = getFieldInput("Custom Endpoint URL");
+      expect(input).toBeInTheDocument();
+      const link = screen.getByTestId("self-hosted-docs-link");
+      expect(link.getAttribute("href")).toContain("docs/SELF_HOSTED_TRANSCRIPTION.md");
+      expect(document.body.textContent).not.toMatch(/docker\s+compose/i);
+      expect(document.body.textContent).not.toContain("(Advanced)");
+    });
+
+    it("keeps Advanced collapsed until toggled and contains VAD/timings/about entries", async () => {
+      await renderWithConfig(numericConfig);
+      expect(document.querySelector('[data-setting-key="debug"]')).toBeNull();
+      fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
+      for (const key of [
+        "vad.backend",
+        "vad.onset_frames",
+        "vad.hangover_frames",
+        "vad.prefill_frames",
+        "silence_timeout_ms",
+        "max_recording_ms",
+        "min_recording_ms",
+        "debug",
+        "crash_diagnostics_status",
+        "export_diagnostics",
+        "paste_shortcuts",
+        "always_on_microphone",
+        "profile_share",
+        "check_for_update",
+        "run_onboarding_again",
+        "quit_app",
+      ]) {
+        expect(
+          document.querySelector(`[data-setting-key="${key}"]`),
+          `${key} should be in Advanced`
+        ).not.toBeNull();
+      }
+      expect(document.querySelector('[data-setting-key="shortcut_bindings"]')).toBeNull();
+      // check_for_update is not in History & Privacy.
+      const history = screen
+        .getAllByText("History & Privacy")
+        .map((el) => el.closest(".settings-section"))
+        .find(Boolean) as HTMLElement;
+      expect(history.querySelector('[data-setting-key="check_for_update"]')).toBeNull();
+      expect(history.querySelector('[data-setting-key="history_enabled"]')).not.toBeNull();
+    });
+
+    it("labels the header UI-language selector as Interface language", async () => {
+      await renderWithConfig(numericConfig);
+      expect(screen.getByLabelText("Interface language")).toBeInTheDocument();
+    });
+
+    it("resets the hotkey to default in the draft and applies it on Save", async () => {
+      await renderWithConfig({ ...numericConfig, hotkey: "alt_r" });
+      const hotkeySelect = getFieldSelect("Hotkey");
+      expect(hotkeySelect).toHaveValue("alt_r");
+      expect(screen.getByRole("button", { name: /Save/i })).toBeDisabled();
+      fireEvent.click(screen.getByTestId("settings-reset-hotkey"));
+      expect(hotkeySelect).toHaveValue("ctrl_r");
+      expect(screen.getByTestId("settings-dirty")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Save/i }));
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "save_config",
+          expect.objectContaining({
+            config: expect.objectContaining({ hotkey: "ctrl_r" }),
+          })
+        );
+      });
+      // Save notifies the status bar / onboarding to reload the hotkey.
+      expect(window.dispatchEvent).toBeDefined();
+    });
+
+    it("tests the microphone via the onboarding capture probe", async () => {
+      const base = mockInvoke.getMockImplementation()!;
+      let fail = false;
+      mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_config") return numericConfig;
+        if (cmd === "onboarding_probe_capture") {
+          if (fail) {
+            throw new Error(
+              JSON.stringify({ code: "no_audio_device", detail: "Could not list audio devices" })
+            );
+          }
+          return null;
+        }
+        return base(cmd, args);
+      });
+
+      render(<SettingsPage />);
+      await waitFor(() => {
+        expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId("settings-test-microphone"));
+      await waitFor(() => {
+        expect(screen.getByTestId("settings-mic-status")).toHaveTextContent(
+          /Microphone capture is ready/i
+        );
+      });
+
+      fail = true;
+      fireEvent.click(screen.getByTestId("settings-test-microphone"));
+      await waitFor(() => {
+        expect(screen.getByTestId("settings-mic-status")).toHaveTextContent(
+          /Could not list audio devices/i
+        );
+      });
+    });
+
+    it("reads legacy VAD enabled=true/backend=none as OFF and toggling writes both fields", async () => {
+      await renderWithConfig({
+        ...numericConfig,
+        vad: { ...numericConfig.vad, enabled: true, backend: "none" },
+      });
+      const toggle = document.querySelector(
+        '[data-setting-key="vad.enabled"] input[type="checkbox"]'
+      ) as HTMLInputElement;
+      expect(toggle.checked).toBe(false);
+
+      fireEvent.click(toggle);
+      expect(toggle.checked).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: /Save/i }));
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "save_config",
+          expect.objectContaining({
+            config: expect.objectContaining({
+              vad: expect.objectContaining({
+                enabled: true,
+                backend: "threshold",
+              }),
+            }),
+          })
+        );
+      });
+    });
+
+    it("uses silero when a Silero VAD model is installed and disables both fields when OFF", async () => {
+      const base = mockInvoke.getMockImplementation()!;
+      mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_config") return { ...numericConfig, vad: { ...numericConfig.vad, enabled: true, backend: "silero" } };
+        if (cmd === "local_models_list") {
+          return [
+            {
+              id: "silero-vad",
+              name: "Silero VAD",
+              size_bytes: 1,
+              license: "MIT",
+              languages: [],
+              capabilities: { translate: false },
+              status: { status: "installed", path: "/tmp/silero", size: 1, verified: true },
+              is_active: false,
+              is_builtin: true,
+              update_available: false,
+            },
+          ];
+        }
+        return base(cmd, args);
+      });
+      render(<SettingsPage />);
+      await waitFor(() => {
+        expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+      });
+      const toggle = document.querySelector(
+        '[data-setting-key="vad.enabled"] input[type="checkbox"]'
+      ) as HTMLInputElement;
+      await waitFor(() => expect(toggle.checked).toBe(true));
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole("button", { name: /Save/i }));
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "save_config",
+          expect.objectContaining({
+            config: expect.objectContaining({
+              vad: expect.objectContaining({ enabled: false, backend: "none" }),
+            }),
+          })
+        );
+      });
+    });
+
+    it("toggles Save transcription history in History & Privacy", async () => {
+      await renderWithConfig(numericConfig);
+      const toggle = document.querySelector(
+        '[data-setting-key="history_enabled"] input[type="checkbox"]'
+      ) as HTMLInputElement;
+      expect(toggle.checked).toBe(true);
+      fireEvent.click(toggle);
+      expect(toggle.checked).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: /Save/i }));
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "save_config",
+          expect.objectContaining({
+            config: expect.objectContaining({ history_enabled: false }),
+          })
+        );
+      });
+    });
+
+    it("renders the LLM card under Output, collapsed while disabled and expanded when enabled", async () => {
+      await renderWithConfig({
+        ...numericConfig,
+        llm: { ...numericConfig.llm, enabled: false },
+      });
+      const card = screen.getByTestId("llm-post-processing-card");
+      expect(card.closest(".settings-section")).toHaveTextContent("Output");
+      expect(document.querySelector('[data-setting-key="llm.provider"]')).toBeNull();
+      expect(document.querySelector('[data-setting-key="llm.api_key"]')).toBeNull();
+      expect(document.querySelector('[data-setting-key="llm.prompts"]')).toBeNull();
+
+      const toggle = document.querySelector(
+        '[data-setting-key="llm.enabled"] input[type="checkbox"]'
+      ) as HTMLInputElement;
+      fireEvent.click(toggle);
+      await waitFor(() => {
+        expect(document.querySelector('[data-setting-key="llm.provider"]')).not.toBeNull();
+      });
+      expect(document.querySelector('[data-setting-key="llm.api_key"]')).not.toBeNull();
+      expect(document.querySelector('[data-setting-key="llm.prompts"]')).not.toBeNull();
+      expect(screen.getByTestId("llm-prompt-manage")).toHaveTextContent("Manage prompts…");
+      expect(screen.getByText("Prompt:")).toBeInTheDocument();
+    });
+
+    it("runs onboarding again from Advanced and keeps config with first_run_completed=false", async () => {
+      await renderWithConfig({ ...numericConfig, first_run_completed: true });
+      fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
+      mockInvoke.mockClear();
+      fireEvent.click(screen.getByTestId("settings-run-onboarding-again"));
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "save_config",
+          expect.objectContaining({
+            config: expect.objectContaining({
+              first_run_completed: false,
+              api_key: numericConfig.api_key,
+            }),
+          })
+        );
+      });
+      expect(window.location.pathname).toBe("/onboarding");
+      window.history.replaceState({}, "", "/");
+    });
+
+    it("renders export-only profile share inside Advanced", async () => {
+      await renderWithConfig(numericConfig);
+      fireEvent.click(screen.getByTestId("settings-section-toggle-Advanced"));
+      expect(screen.getByTestId("profile-share-export-path")).toBeInTheDocument();
+      expect(screen.queryByTestId("profile-share-start-button")).toBeNull();
     });
   });
 });

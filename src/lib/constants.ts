@@ -62,6 +62,13 @@ export const BACKEND_OPTIONS: SelectOption[] = [
 ];
 
 // =============================================================================
+// Defaults
+// =============================================================================
+
+/** Default recording hotkey (matches backend `DEFAULT_HOTKEY`). */
+export const DEFAULT_HOTKEY = "ctrl_r";
+
+// =============================================================================
 // Overlay Options
 // =============================================================================
 
@@ -77,27 +84,6 @@ export const OVERLAY_POSITION_OPTIONS: SelectOption[] = [
   { label: "Right Center", labelKey: "settings.options.posRightCenter", value: "right_center" },
 ];
 
-export const OVERLAY_SIZE_OPTIONS: SelectOption[] = [
-  { label: "Small", labelKey: "settings.options.sizeSmall", value: "small" },
-  { label: "Medium", labelKey: "settings.options.sizeMedium", value: "medium" },
-  { label: "Large", labelKey: "settings.options.sizeLarge", value: "large" },
-];
-
-// =============================================================================
-// Overlay Backend
-// =============================================================================
-
-// Phase 7 cleanup removed the `native` (in-process egui+glfw) and
-// `subprocess` (separate egui binary) backends. The Rust side still
-// accepts those two strings as graceful-fallback aliases for `auto`,
-// but the UI no longer offers them — the only real choices left are
-// the React/webview overlay (single cross-platform path on all platforms).
-// There is a SINGLE overlay backend (React/webview) on every platform, so the
-// UI exposes overlay rendering as a simple on/off switch (see
-// OverlayBackendSelector): On = "webview", Off = "none". The Rust side still
-// accepts legacy strings ("auto"/"native"/"subprocess"/"nspanel") as
-// graceful-fallback aliases that route to the webview backend.
-
 // =============================================================================
 // VAD Options
 // =============================================================================
@@ -107,20 +93,6 @@ export const VAD_BACKEND_OPTIONS: SelectOption[] = [
   { label: "Threshold (simple RMS)", labelKey: "settings.options.vadThreshold", value: "threshold" },
   // "Silero" is a proper noun (ML model name); only the descriptive suffix is translated.
   { label: "Silero (ML model)", labelKey: "settings.options.vadSilero", value: "silero" },
-];
-
-export const AUDIO_BOOST_OPTIONS: SelectOption[] = [
-  { label: "Low (400)", labelKey: "settings.options.boostLow", value: "400" },
-  { label: "Medium (800)", labelKey: "settings.options.boostMedium", value: "800" },
-  { label: "High (1200)", labelKey: "settings.options.boostHigh", value: "1200" },
-  { label: "Very High (1600)", labelKey: "settings.options.boostVeryHigh", value: "1600" },
-  { label: "Maximum (2000)", labelKey: "settings.options.boostMaximum", value: "2000" },
-];
-
-export const OVERLAY_THEME_OPTIONS: SelectOption[] = [
-  { label: "Default (Blue)", value: "default" },
-  { label: "Winamp Classic", value: "winamp_classic" },
-  { label: "Neon", value: "neon" },
 ];
 
 // =============================================================================
@@ -214,11 +186,6 @@ export const HOTKEY_OPTIONS: SelectOption[] = [
 // =============================================================================
 // Provider Options
 // =============================================================================
-
-export const CLOUD_PROVIDER_OPTIONS: SelectOption[] = [
-  { label: "Groq", value: "groq" },
-  { label: "OpenAI", value: "openai" },
-];
 
 export const WHISPER_MODEL_OPTIONS: SelectOption[] = [
   { label: "whisper-large-v3", value: "whisper-large-v3" },

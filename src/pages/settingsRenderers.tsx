@@ -11,8 +11,6 @@ import ExportDiagnostics from "../components/settings/ExportDiagnostics";
 import UpdateNotice from "../components/settings/UpdateNotice";
 import ProfileShare from "../components/settings/ProfileShare";
 import LlmPromptManager from "../components/settings/LlmPromptManager";
-import ShortcutBindingList from "../components/settings/ShortcutBindingList";
-import OverlayBackendSelector from "../components/settings/OverlayBackendSelector";
 import PasteShortcutCheckboxes from "../components/settings/PasteShortcutCheckboxes";
 import ProviderSelect from "../components/settings/ProviderSelect";
 import LocalModelsPanel from "../components/settings/LocalModelsPanel";
@@ -225,15 +223,6 @@ export function renderCustomWidget(
           onChange={(value) => onChange(settingKey, value)}
         />
       );
-    case "overlay-backend-select":
-      return (
-        <OverlayBackendSelector
-          label={label}
-          description={description}
-          value={config.overlay.backend}
-          onChange={(value) => onChange(settingKey, value)}
-        />
-      );
     case "llm-prompt-manager":
       // Self-contained — talks directly to commands.* for CRUD.
       return <LlmPromptManager />;
@@ -246,8 +235,6 @@ export function renderCustomWidget(
           onChange={(value) => onChange(settingKey, value)}
         />
       );
-    case "shortcut-binding-list":
-      return <ShortcutBindingList />;
     case "crash-diagnostics-status":
       return <CrashDiagnosticsStatus label={label} description={description} />;
     case "export-diagnostics":
