@@ -6,6 +6,7 @@ import { getConfig, listLocalModels, LocalModelInfo } from "../lib/commands";
 import { isTranscriptionConfigured } from "../lib/settingsRegistry";
 import { useCopyToClipboard } from "../lib/clipboard";
 import AsyncContent from "../components/AsyncContent";
+import ConfirmDialog from "../components/ConfirmDialog";
 import HistoryList from "../components/history/HistoryList";
 import FailedTranscriptionList from "../components/history/FailedTranscriptionList";
 import "../styles/history.css";
@@ -15,6 +16,7 @@ function HistoryPage() {
   const { entries, loading, error, reload, clear } = useHistory(100);
   const [search, setSearch] = useState("");
   const [setupNeeded, setSetupNeeded] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
   const { copied, copy } = useCopyToClipboard();
 
   // First-run guidance: only when there are no transcriptions at all and
@@ -61,9 +63,8 @@ function HistoryPage() {
   }, [entries, search]);
 
   const handleClear = async () => {
-    if (window.confirm(t("history.confirmClear"))) {
-      await clear();
-    }
+    setConfirmingClear(false);
+    await clear();
   };
 
   return (
@@ -83,7 +84,7 @@ function HistoryPage() {
             </button>
             <button
               className="secondary"
-              onClick={handleClear}
+              onClick={() => setConfirmingClear(true)}
               disabled={entries.length === 0}
             >
               {t("common.clear")}
@@ -121,6 +122,17 @@ function HistoryPage() {
           <HistoryList entries={filteredEntries} onCopy={copy} />
         )}
       </AsyncContent>
+
+      {confirmingClear && (
+        <ConfirmDialog
+          title={t("history.clearTitle")}
+          message={t("history.confirmClear")}
+          confirmLabel={t("common.clear")}
+          cancelLabel={t("common.cancel")}
+          onConfirm={() => void handleClear()}
+          onCancel={() => setConfirmingClear(false)}
+        />
+      )}
     </div>
   );
 }

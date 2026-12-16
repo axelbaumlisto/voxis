@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useState } from "react";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import LocalModelsPanel from "../LocalModelsPanel";
@@ -690,7 +690,7 @@ describe("LocalModelsPanel", () => {
     ).toBeInTheDocument();
   });
 
-  it("delete on the active model uses inline confirm, refreshes the list and resets config to cloud", async () => {
+  it("delete on the active model uses ConfirmDialog, refreshes the list and resets config to cloud", async () => {
     let removed = false;
 
     mockInvoke.mockImplementation(async (cmd: string) => {
@@ -720,9 +720,12 @@ describe("LocalModelsPanel", () => {
       id: "whisper-large-v3-turbo-int8",
     });
 
-    fireEvent.click(
-      screen.getByTestId("local-model-delete-confirm-whisper-large-v3-turbo-int8")
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleName(
+      'Delete local model "Whisper large-v3-turbo (int8)"?'
     );
+    expect(dialog).toHaveTextContent("The model files will be removed from disk.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("local_model_remove", {
@@ -763,7 +766,7 @@ describe("LocalModelsPanel", () => {
       await screen.findByTestId("local-model-delete-gigaam-v4-rnnt-int8")
     );
     fireEvent.click(
-      screen.getByTestId("local-model-delete-confirm-gigaam-v4-rnnt-int8")
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" })
     );
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("local_model_remove", {
@@ -794,27 +797,24 @@ describe("LocalModelsPanel", () => {
     expect(screen.queryByTestId("local-models-catalog-error")).toBeNull();
   });
 
-  it("inline delete Cancel/No resets confirmation without calling remove", async () => {
+  it("delete Cancel closes the ConfirmDialog without calling remove", async () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "local_models_list") return [gigaamInstalled];
       return undefined;
     });
 
+    const confirmSpy = vi.spyOn(window, "confirm");
     renderPanel();
     fireEvent.click(
       await screen.findByTestId("local-model-delete-gigaam-v4-rnnt-int8")
     );
-    expect(
-      screen.getByTestId("local-model-delete-confirm-gigaam-v4-rnnt-int8")
-    ).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Delete" })).toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByTestId("local-model-delete-cancel-gigaam-v4-rnnt-int8")
-    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
-    expect(
-      screen.queryByTestId("local-model-delete-confirm-gigaam-v4-rnnt-int8")
-    ).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(confirmSpy).not.toHaveBeenCalled();
     expect(
       screen.getByTestId("local-model-delete-gigaam-v4-rnnt-int8")
     ).toBeInTheDocument();

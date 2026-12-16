@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import HistoryPage from "../HistoryPage";
 import { mockInvoke, mockHistoryEntries, mockConfig } from "../../test/mocks/tauri";
@@ -122,8 +122,8 @@ describe("HistoryPage", () => {
     });
   });
 
-  it("clears all history after confirmation", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+  it("shows an in-app confirmation and clears all history only after confirming", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
 
     render(<HistoryPage />);
 
@@ -131,18 +131,26 @@ describe("HistoryPage", () => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
     });
 
-    const clearButton = screen.getByRole("button", { name: /clear/i });
-    fireEvent.click(clearButton);
+    fireEvent.click(screen.getByRole("button", { name: /clear/i }));
 
-    expect(confirmSpy).toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleName("Clear history?");
+    expect(dialog).toHaveTextContent(
+      "Are you sure you want to clear all history?"
+    );
+    expect(mockInvoke).not.toHaveBeenCalledWith("clear_history");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Clear" }));
 
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith("clear_history");
     });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("does not clear history if confirmation is cancelled", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirmSpy = vi.spyOn(window, "confirm");
 
     render(<HistoryPage />);
 
@@ -150,10 +158,12 @@ describe("HistoryPage", () => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
     });
 
-    const clearButton = screen.getByRole("button", { name: /clear/i });
-    fireEvent.click(clearButton);
+    fireEvent.click(screen.getByRole("button", { name: /clear/i }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
-    // Should not have called clear_history
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(confirmSpy).not.toHaveBeenCalled();
     expect(mockInvoke).not.toHaveBeenCalledWith("clear_history");
   });
 

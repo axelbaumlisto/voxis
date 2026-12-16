@@ -669,7 +669,7 @@ test.describe("Local models settings", () => {
     ).toBeVisible();
   });
 
-  test("Select is pending until Save; deleting the active model confirms inline, removes it, and resets config to cloud", async ({
+  test("Select is pending until Save; deleting the active model confirms in the dialog, removes it, and resets config to cloud", async ({
     page,
   }) => {
     await setupLocalModelsMock(page, {
@@ -722,19 +722,19 @@ test.describe("Local models settings", () => {
     expect(savedConfig.active_provider).toBe("local");
     expect(savedConfig.local_backend).toBe("gigaam-v4-rnnt-int8");
 
-    // Delete active model → inline confirmation first (no removal yet).
+    // Delete active model → in-app confirmation dialog first (no removal yet).
     await page
       .getByTestId("local-model-delete-gigaam-v4-rnnt-int8")
       .click();
-    const confirmBtn = page.getByTestId(
-      "local-model-delete-confirm-gigaam-v4-rnnt-int8"
+    const confirmDialog = page.getByRole("dialog");
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog).toContainText(
+      'Delete local model "GigaAM v4 RNNT int8"?'
     );
+    const confirmBtn = confirmDialog.getByRole("button", { name: "Delete" });
     await expect(confirmBtn).toBeVisible();
     await expect(
-      page.getByTestId("local-model-gigaam-v4-rnnt-int8")
-    ).toContainText('Delete local model "GigaAM v4 RNNT int8"?');
-    await expect(
-      page.getByTestId("local-model-delete-cancel-gigaam-v4-rnnt-int8")
+      confirmDialog.getByRole("button", { name: "Cancel" })
     ).toBeVisible();
     expect((await getCalls(page, "local_model_remove")).length).toBe(0);
 

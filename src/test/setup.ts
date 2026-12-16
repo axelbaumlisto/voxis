@@ -91,9 +91,6 @@ vi.unstubAllGlobals = (() => {
   return result;
 }) as typeof vi.unstubAllGlobals;
 
-// Mock window.confirm
-vi.stubGlobal("confirm", vi.fn(() => true));
-
 // Mock clipboard API
 if (hasDom) {
 Object.defineProperty(navigator, "clipboard", {

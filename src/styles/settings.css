@@ -508,14 +508,6 @@
   background: var(--accent);
 }
 
-.local-models-confirm {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  font-size: var(--font-xs);
-}
-
 button.danger {
   background-color: var(--error-bg);
   border-color: var(--error-bg);

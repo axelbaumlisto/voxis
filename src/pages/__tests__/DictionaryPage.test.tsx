@@ -1,12 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import DictionaryPage from "../DictionaryPage";
 import { mockInvoke, mockDictionaryEntries, mockConfig, resetMocks } from "../../test/mocks/tauri";
 
 describe("DictionaryPage", () => {
   beforeEach(() => {
     resetMocks();
-    vi.spyOn(window, "confirm").mockReturnValue(true);
   });
 
   it("renders page title", async () => {
@@ -100,7 +99,7 @@ describe("DictionaryPage", () => {
     });
   });
 
-  it("deletes entry after confirmation", { timeout: 15000 }, async () => {
+  it("deletes entry only after confirming in the dialog", { timeout: 15000 }, async () => {
     render(<DictionaryPage />);
 
     await waitFor(() => {
@@ -111,6 +110,13 @@ describe("DictionaryPage", () => {
     const deleteButtons = screen.getAllByRole("button", { name: /delete/i });
     expect(deleteButtons.length).toBeGreaterThan(0);
     fireEvent.click(deleteButtons[0]);
+
+    expect(mockInvoke).not.toHaveBeenCalledWith("delete_dictionary_entry", {
+      id: 1,
+    });
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" })
+    );
 
     await waitFor(
       () => {

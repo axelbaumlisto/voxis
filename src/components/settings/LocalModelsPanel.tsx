@@ -8,6 +8,7 @@ import {
   useLocalModelsService,
   useOptionalLocalModelsService,
 } from "../../hooks/useLocalModels";
+import ConfirmDialog from "../ConfirmDialog";
 import FieldWrapper from "./FieldWrapper";
 
 export interface LocalModelsPanelProps {
@@ -96,6 +97,8 @@ function LocalModelsPanelWithService({
     setErrors((prev) => withoutKey(prev, id));
   }, []);
 
+  const confirmDeleteModel =
+    models.find((m) => m.id === confirmDeleteId) ?? null;
   const isLocalActive = config.active_provider === "local";
   const activeBackend = config.local_backend ?? "";
   const activeModelInstalled = models.some(
@@ -450,7 +453,6 @@ function LocalModelsPanelWithService({
               const isVerifying = Boolean(verifying[model.id]);
               const isVerified =
                 status.status === "installed" && status.verified;
-              const isConfirmingDelete = confirmDeleteId === model.id;
               const currentProgress =
                 downloads[model.id] ??
                 (isDownloading
@@ -639,35 +641,7 @@ function LocalModelsPanelWithService({
                     </div>
                   )}
 
-                  {!isInstalling && isConfirmingDelete && (
-                    <div className="local-models-confirm">
-                      <span>
-                        {t("settings.localModels.deleteConfirm", {
-                          name: model.name,
-                        })}
-                      </span>
-                      <button
-                        type="button"
-                        className="danger"
-                        data-testid={`local-model-delete-confirm-${model.id}`}
-                        disabled={anyInstalling}
-                        onClick={() => handleDelete(model)}
-                      >
-                        {t("settings.localModels.deleteConfirmYes")}
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary"
-                        data-testid={`local-model-delete-cancel-${model.id}`}
-                        disabled={anyInstalling}
-                        onClick={() => setConfirmDeleteId(null)}
-                      >
-                        {t("settings.localModels.deleteConfirmNo")}
-                      </button>
-                    </div>
-                  )}
-
-                  {!isInstalling && !isConfirmingDelete && (
+                  {!isInstalling && (
                     <div
                       style={{
                         display: "flex",
@@ -814,6 +788,20 @@ function LocalModelsPanelWithService({
           )}
         </form>
       </div>
+      )}
+
+      {confirmDeleteModel && (
+        <ConfirmDialog
+          title={t("settings.localModels.deleteConfirm", {
+            name: confirmDeleteModel.name,
+          })}
+          message={t("settings.localModels.deleteConfirmBody")}
+          confirmLabel={t("common.delete")}
+          cancelLabel={t("common.cancel")}
+          onConfirm={() => void handleDelete(confirmDeleteModel)}
+          onCancel={() => setConfirmDeleteId(null)}
+          confirmDisabled={anyInstalling}
+        />
       )}
     </div>
   );

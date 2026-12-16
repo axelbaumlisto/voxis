@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { DictionaryEntry as DictionaryEntryType } from "../../lib/commands";
+import ConfirmDialog from "../ConfirmDialog";
 import EntryDisplay from "./EntryDisplay";
 import EditDictionaryEntryForm from "./EditDictionaryEntryForm";
 
@@ -20,6 +21,7 @@ function DictionaryEntry({ entry, onUpdate, onDelete }: DictionaryEntryProps) {
   const [source, setSource] = useState(entry.source);
   const [replacement, setReplacement] = useState(entry.replacement);
   const [saving, setSaving] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const handleSave = async () => {
     if (!source.trim() || !replacement.trim()) return;
@@ -39,16 +41,8 @@ function DictionaryEntry({ entry, onUpdate, onDelete }: DictionaryEntryProps) {
   };
 
   const handleDelete = async () => {
-    if (
-      window.confirm(
-        t("dictionary.confirmDelete", {
-          source: entry.source,
-          replacement: entry.replacement,
-        })
-      )
-    ) {
-      await onDelete(entry.id);
-    }
+    setConfirmingDelete(false);
+    await onDelete(entry.id);
   };
 
   if (editing) {
@@ -66,17 +60,36 @@ function DictionaryEntry({ entry, onUpdate, onDelete }: DictionaryEntryProps) {
   }
 
   return (
-    <div className="dictionary-entry">
-      <EntryDisplay source={entry.source} replacement={entry.replacement} />
-      <div className="dictionary-entry-actions">
-        <button className="secondary" onClick={() => setEditing(true)}>
-          {t("common.edit")}
-        </button>
-        <button className="secondary" onClick={handleDelete}>
-          {t("common.delete")}
-        </button>
+    <>
+      <div className="dictionary-entry">
+        <EntryDisplay source={entry.source} replacement={entry.replacement} />
+        <div className="dictionary-entry-actions">
+          <button className="secondary" onClick={() => setEditing(true)}>
+            {t("common.edit")}
+          </button>
+          <button
+            className="secondary"
+            onClick={() => setConfirmingDelete(true)}
+          >
+            {t("common.delete")}
+          </button>
+        </div>
       </div>
-    </div>
+
+      {confirmingDelete && (
+        <ConfirmDialog
+          title={t("dictionary.deleteTitle")}
+          message={t("dictionary.confirmDelete", {
+            source: entry.source,
+            replacement: entry.replacement,
+          })}
+          confirmLabel={t("common.delete")}
+          cancelLabel={t("common.cancel")}
+          onConfirm={() => void handleDelete()}
+          onCancel={() => setConfirmingDelete(false)}
+        />
+      )}
+    </>
   );
 }
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import DictionaryEntry from "../DictionaryEntry";
 import type { DictionaryEntry as DictionaryEntryType } from "../../../lib/commands";
 
@@ -16,7 +16,6 @@ describe("DictionaryEntry", () => {
   beforeEach(() => {
     mockOnUpdate = vi.fn().mockResolvedValue(undefined);
     mockOnDelete = vi.fn().mockResolvedValue(undefined);
-    vi.spyOn(window, "confirm").mockReturnValue(true);
   });
 
   it("displays source and replacement", () => {
@@ -169,7 +168,9 @@ describe("DictionaryEntry", () => {
     expect(saveButton).toBeDisabled();
   });
 
-  it("calls onDelete after confirmation", async () => {
+  it("shows an in-app confirmation and calls onDelete only after confirming", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+
     render(
       <DictionaryEntry
         entry={mockEntry}
@@ -178,18 +179,24 @@ describe("DictionaryEntry", () => {
       />
     );
 
-    const deleteButton = screen.getByRole("button", { name: /delete/i });
-    fireEvent.click(deleteButton);
+    fireEvent.click(screen.getByRole("button", { name: /delete/i }));
 
-    expect(window.confirm).toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleName("Delete dictionary entry?");
+    expect(dialog).toHaveTextContent('Delete "солид" → "SOLID"?');
+    expect(mockOnDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => {
       expect(mockOnDelete).toHaveBeenCalledWith(1);
     });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("does not call onDelete if confirmation is cancelled", () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirmSpy = vi.spyOn(window, "confirm");
 
     render(
       <DictionaryEntry
@@ -199,9 +206,12 @@ describe("DictionaryEntry", () => {
       />
     );
 
-    const deleteButton = screen.getByRole("button", { name: /delete/i });
-    fireEvent.click(deleteButton);
+    fireEvent.click(screen.getByRole("button", { name: /delete/i }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(confirmSpy).not.toHaveBeenCalled();
     expect(mockOnDelete).not.toHaveBeenCalled();
   });
 
