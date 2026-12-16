@@ -34,14 +34,14 @@ Arch-аудит A/B/C, **areview round 2 с реальными кликами в
      Save; model Select не меняет провайдера.
    - Скрывать неактивную панель провайдера: Cloud-режим → Cloud-поля сразу (без Local-стены);
      Local-режим → модели/импорт без 30-язычного блоба.
-   - Local model card не «Active» при cloud; единая семантика Select: либо dirty+Save, либо
-     явный «Use this model» с немедленным persist и подтверждением — не смешивать.
+   - Local model card не «Active» при cloud; единая семантика Select: dirty+Save (без
+     instant persist) — решение v3.
    - Broken/удалённая модель: инвалидировать тёплый движок (не диктовать), перепроверять
      список моделей при фокусе/ремонте Settings.
 5. **Data-loss P0 (перенесено из F3):**
-   - `retention_limit=0`: семантика `0 = без лимита` (не удалять); guard в SQL
-     (`LIMIT 0 → NOT IN ()`), cross-field валидация (`preserve_limit ⇒ limit ≥ 1`), миграция
-     сохранённых нулей, регрессионный тест.
+   - `retention_limit=0`: `0` никогда не стирает; `preserve_limit` требует `limit ≥ 1`;
+     legacy `preserve_limit`+0 на load нормализуется в `never`; cleanup guard + тест
+     (решение v3).
    - History Clear и Dictionary delete: заменить нативный `window.confirm` (в контейнере
      молча возвращает true → удаление без подтверждения) на in-app confirm; тесты.
    - Load-time validation sanitization: `backend`, `history_days`, `overlay.size` (и прочие
@@ -72,23 +72,24 @@ Arch-аудит A/B/C, **areview round 2 с реальными кликами в
 ## F1 — P0/P1: структура Settings (было F2)
 
 ### F1.1 IA: 6 секций + collapsed Advanced
-1. **Transcription:** `Cloud / Local / Self-hosted (custom endpoint)` как first-class
-   three-way выбор (Custom Endpoint URL виден в Cloud-режиме, НЕ в Advanced), затем
+1. **Transcription:** два режима: `Cloud` (+ видимый `Custom Endpoint URL` в Cloud;
+   self-hosted = Cloud + `api_url_override`, без третьего persisted-режима) / `Local`, затем
    api_key/model/language/translate (Translate to English перенести сюда из Output).
 2. **Recording & Hotkey:** hotkey, режим (переименовать `Hold (legacy)`), mic device
    (+ «Test microphone»), Hold threshold. Silence auto-stop / max length → в Advanced timings.
    VAD-тумблер назвать «Voice activity filter (skip silence)» и явно отделить от
    «Silence auto-stop» (сейчас «Ignore silence» путается).
-3. **Output:** auto_type, auto_submit_key, append_trailing_space. LLM post-processing НЕ
-   прятать в collapsed Advanced: либо top-level, либо под Output с видимым заголовком.
+3. **Output:** auto_type, auto_submit_key, append_trailing_space, Audio Feedback; LLM
+   post-processing — видимая карточка под Output (не в collapsed Advanced) — решение v3.
 4. **Overlay:** enabled, position (+ **margin** здесь же — управляет позицией), theme.
    `overlay.audio_boost` — hide (hardcoded 800).
 5. **History & Privacy:** retention_period + limit (без `preserve_limit`-жаргона, семантика
    0 исправлена). `check_for_update` сюда НЕ класть.
 6. **Advanced / About:** VAD frames, timings (silence/max/hold/min), shortcut_bindings
-   (скрыт/read-only), debug/diagnostics, paste_shortcuts, always_on_microphone (Linux
-   disabled), profiles (OS-aware placeholder), check_for_update/version, «Run onboarding
-   again», Quit. `api_url_override` — в Transcription (self-hosted), не здесь.
+   (скрыт полностью), debug/diagnostics, paste_shortcuts, always_on_microphone
+   (Advanced; Linux/Windows disabled с причиной, macOS enabled), profiles (export-only,
+   OS-aware placeholder), check_for_update/version, «Run onboarding again», Quit.
+   `api_url_override` — в Transcription (self-hosted), не здесь (решения v3).
 
 ### F1.2 Layout/компоненты
 - Убрать `align-items: stretch` (пустые бордеры), нормальные masonry/секции.
