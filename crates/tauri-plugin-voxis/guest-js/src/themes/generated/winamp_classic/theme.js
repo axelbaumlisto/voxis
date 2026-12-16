@@ -20,6 +20,14 @@ function createSmoother({ size, alpha, peakDecay }) {
   };
 }
 
+// src/theme-engine/motion.ts
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
+}
+
 // src/theme-engine/renderers/bars.ts
 var DEFAULT_BAR_COUNT = 16;
 var DEFAULT_MAX_HEIGHT = 32;
@@ -172,7 +180,7 @@ function createBarsRenderer(container, opts) {
     }
   }
   function startSettle() {
-    if (settleRaf === null) {
+    if (settleRaf === null && !prefersReducedMotion()) {
       lastSettleTime = performance.now();
       settleRaf = requestAnimationFrame(settleStep);
     }

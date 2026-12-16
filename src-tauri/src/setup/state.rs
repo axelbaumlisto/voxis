@@ -71,9 +71,10 @@ pub(super) fn builtin_theme_source() -> Box<dyn ThemeSource> {
 /// Builtin themes ship in the binary, so an id can disappear between versions
 /// while it stays in the user's config: the settings would show an empty
 /// selection and the overlay would try to load a script that no longer
-/// resolves. Returns the id to write into the config — always `default`, and
-/// only when that theme is actually available; `None` means "leave the value
-/// alone" (either it resolves, or there is nothing sane to fall back to).
+/// resolves. Returns the id to write into the config — always the configured
+/// default theme (`DEFAULT_OVERLAY_THEME`), and only when that theme is
+/// actually available; `None` means "leave the value alone" (either it
+/// resolves, or there is nothing sane to fall back to).
 ///
 /// "Gone" is stricter than "the loader does not know it": the scanner skips a
 /// theme it cannot parse, so a user theme mid-edit (or a temporarily unreadable

@@ -15,6 +15,7 @@
  */
 import { createSmoother } from "./smoothing";
 import type { ThemeState } from "../contract";
+import { prefersReducedMotion } from "../motion";
 import type { Renderer } from "./types";
 
 export interface PillPalette {
@@ -219,7 +220,7 @@ export function createPillRenderer(container: HTMLElement, opts: PillOptions): R
   }
 
   function startSettle(): void {
-    if (settleRaf === null) {
+    if (settleRaf === null && !prefersReducedMotion()) {
       lastSettleTime = performance.now();
       settleRaf = requestAnimationFrame(settleStep);
     }

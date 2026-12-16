@@ -1,25 +1,61 @@
 /**
  * Axiomatic E2E for the overlay (ThemeHost) on macOS:
  *
- *   1. Idle overlay window is visually present (light pixels > threshold).
+ *   1. Idle overlay window is hidden (no on-screen overlay window).
  *   2. AltGr keypress is captured by the orchestrator (log probe).
- *   3. Recording overlay renders bars + cancel — light pixel count grows
- *      significantly versus idle.
+ *   3. Recording reveals the overlay window (state surface with text/icon) and
+ *      the window is hidden again once the pipeline returns to idle.
  *
  * macOS-only — overlay window tuning is AppKit specific.
  */
 import { test, expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
-import { getVoicePid, findPillWindow } from "./helpers/voiceApp";
+import { getVoicePid } from "./helpers/voiceApp";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
-import {
-  captureFullScreenPillCrop,
-  diffPixelCount,
-} from "./helpers/captureScreen";
+import { captureFullScreenPillCrop } from "./helpers/captureScreen";
 import { ensureQuartzAvailable, pressAltGr } from "./helpers/keyboard";
 import { readFileSync } from "node:fs";
+
+/** On-screen overlay window only (hidden idle window is not returned). */
+async function findOnscreenOverlayWindow(pid: string): Promise<{
+  id: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} | null> {
+  const swiftScript = [
+    "import Foundation",
+    "import CoreGraphics",
+    `let target = Int32(${pid})`,
+    "let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []",
+    "for w in windows {",
+    "  let owner = w[kCGWindowOwnerPID as String] as? Int ?? -1",
+    "  if Int32(owner) != target { continue }",
+    '  let title = w[kCGWindowName as String] as? String ?? ""',
+    '  if title != "Recording Overlay" { continue }',
+    '  if let b = w[kCGWindowBounds as String] as? [String: Any] {',
+    "    let id = w[kCGWindowNumber as String] as? Int ?? -1",
+    '    let x = b["X"] as? Double ?? 0',
+    '    let y = b["Y"] as? Double ?? 0',
+    '    let ww = b["Width"] as? Double ?? 0',
+    '    let hh = b["Height"] as? Double ?? 0',
+    '    print("\(id),\(x),\(y),\(ww),\(hh)")',
+    "    exit(0)",
+    "  }",
+    "}",
+  ].join("\n");
+  const { stdout } = await execFileAsync("swift", ["-e", swiftScript]).catch(
+    () => ({ stdout: "" }),
+  );
+  const line = stdout.trim();
+  if (!line) return null;
+  const [id, x, y, ww, hh] = line.split(",").map(Number);
+  return { id, x, y, width: ww, height: hh };
+}
+
 
 // eslint-disable-next-line playwright/no-skipped-test
 test.skip(process.platform !== "darwin", "Overlay tuning is macOS-only");
@@ -48,21 +84,11 @@ test.describe("Overlay window (ThemeHost) -- pixel-level axioms", () => {
     pid = found;
   });
 
-  test("pill window is present and positioned", async () => {
-    // The overlay is intentionally transparent in idle (only the small
-    // icon is rendered by the theme module). Overlay window + WebKit
-    // compositing on macOS doesn't always push transparent webview
-    // pixels into the global screen framebuffer in a way `screencapture`
-    // can sample, so we only assert the window exists at the right
-    // logical size + position here. Visual content is verified in the
-    // recording-vs-idle diff test below (the dark capsule + bars in
-    // recording mode IS captured reliably).
-    const win = await findPillWindow(pid);
-    expect(win, "pill window must exist after Setup: complete!").not.toBeNull();
-    expect(win!.width).toBe(172);
-    expect(win!.height).toBe(36);
-    // Capture a baseline anyway for debugging.
-    await captureFullScreenPillCrop(win!, `${SHOTS_DIR}/idle.png`);
+  test("overlay window is hidden at idle", async () => {
+    // Idle hides the real OS window (not only the Idle state event), so no
+    // overlay window may be on screen after Setup: complete.
+    const win = await findOnscreenOverlayWindow(pid);
+    expect(win, "overlay window must be hidden at idle").toBeNull();
   });
 
   test("AltGr keypress is observed by the orchestrator", async () => {
@@ -93,45 +119,43 @@ test.describe("Overlay window (ThemeHost) -- pixel-level axioms", () => {
     ).toMatch(pattern);
   });
 
-  test("recording pill renders different content than idle", async () => {
-    const win = await findPillWindow(pid);
-    expect(win).not.toBeNull();
-
-    // Wait for orchestrator to settle into Idle after any prior tests.
+  test("recording reveals the overlay window; idle hides it again", async () => {
+    // Wait for orchestrator to settle into hidden Idle after any prior tests.
     await new Promise((r) => setTimeout(r, 2500));
-    const idleSnap = await captureFullScreenPillCrop(
-      win!,
-      `${SHOTS_DIR}/idle-baseline.png`,
-    );
+    expect(await findOnscreenOverlayWindow(pid)).toBeNull();
 
-    // Retry the recording capture up to 3 times to absorb timing flakes
-    // (orchestrator may be busy finalising a previous cycle).
-    let diff = 0;
+    // Hold longer than the debounce threshold so recording actually starts
+    // (default 300 ms; we hold 2500 ms). Retry to absorb timing flakes.
+    let win: Awaited<ReturnType<typeof findOnscreenOverlayWindow>> = null;
     let recPath = `${SHOTS_DIR}/recording.png`;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      // Hold longer than the debounce threshold so recording actually
-      // starts (default 300 ms; we hold 2500 ms).
+    for (let attempt = 0; attempt < 3 && !win; attempt += 1) {
       const altGr = pressAltGr(2500);
-      // Wait past the debounce + a bit more to ensure recording mode is
-      // fully active before capturing.
-      await new Promise((r) => setTimeout(r, 1500));
-      const recSnap = await captureFullScreenPillCrop(
-        win!,
-        `${SHOTS_DIR}/recording-attempt-${attempt}.png`,
-      );
-      await altGr;
-      const d = await diffPixelCount(idleSnap.cropPath, recSnap.cropPath, 30);
-      if (d > diff) {
-        diff = d;
-        recPath = recSnap.cropPath;
+      await new Promise((r) => setTimeout(r, 1000));
+      for (let poll = 0; poll < 10 && !win; poll += 1) {
+        win = await findOnscreenOverlayWindow(pid);
+        if (!win) await new Promise((r) => setTimeout(r, 200));
       }
-      if (diff > 300) break;
+      if (win) {
+        const snap = await captureFullScreenPillCrop(
+          win,
+          `${SHOTS_DIR}/recording-attempt-${attempt}.png`,
+        );
+        recPath = snap.cropPath;
+      }
+      await altGr;
+      if (win) break;
       await new Promise((r) => setTimeout(r, 1500));
     }
 
-    expect(
-      diff,
-      `recording pill must differ from idle (pixel diff > 300); best diff=${diff}\n  idle:      ${idleSnap.cropPath}\n  recording: ${recPath}`,
-    ).toBeGreaterThan(300);
+    expect(win, "recording must reveal the overlay window").not.toBeNull();
+    expect(recPath).toContain("recording");
+
+    // Pipeline finishes → Idle → the OS window hides again.
+    await expect
+      .poll(() => findOnscreenOverlayWindow(pid), {
+        timeout: 20_000,
+        intervals: [500, 1000],
+      })
+      .toBeNull();
   });
 });

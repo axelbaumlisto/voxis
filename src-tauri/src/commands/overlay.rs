@@ -225,6 +225,7 @@ pub fn reload_visualization_themes(
 pub async fn preview_visualization_theme(
     theme_id: String,
     reload_from_disk: Option<bool>,
+    app: AppHandle,
     state: State<'_, OrchestratorState>,
     theme_engine: State<'_, ThemeEngineState>,
 ) -> Result<(), String> {
@@ -232,7 +233,14 @@ pub async fn preview_visualization_theme(
         theme_engine.loader.scan().map_err(|e| e.to_string())?;
     }
 
-    state.orchestrator.preview_overlay_theme(&theme_id).await
+    // Theme preview is the Idle special case of overlay visibility: normal
+    // Idle transitions hide the OS window, but previewing themes from Settings
+    // needs the Idle surface on screen. `preview_overlay_theme` runs the
+    // regular backend lifecycle (theme switch, resize, Idle event); the helper
+    // below then reveals the window for the preview without re-emitting state.
+    state.orchestrator.preview_overlay_theme(&theme_id).await?;
+    crate::overlay_native::webview::show_idle_preview_window(&app);
+    Ok(())
 }
 
 /// Read the entry script source for a theme id.
@@ -437,6 +445,19 @@ mod tests {
     fn test_overlay_state_hidden() {
         let state = OverlayState::Hidden;
         assert!(matches!(state, OverlayState::Hidden));
+    }
+
+    #[test]
+    fn test_overlay_preview_reveal_is_interactive_not_click_through() {
+        // preview_visualization_theme calls show_idle_preview_window after the
+        // orchestrator preview lifecycle; that helper applies the preview
+        // policy: interactive (not click-through) so the drag/resize grips
+        // work. Visible REC/Transcribing status surfaces stay click-through.
+        use crate::overlay_native::webview::{
+            active_surface_click_through, preview_surface_click_through,
+        };
+        assert!(active_surface_click_through());
+        assert!(!preview_surface_click_through());
     }
 
     #[test]

@@ -12,6 +12,7 @@
  */
 import { createSmoother } from "./smoothing";
 import type { ThemeState } from "../contract";
+import { prefersReducedMotion } from "../motion";
 import type { Renderer } from "./types";
 
 export interface BarsGradient {
@@ -231,7 +232,7 @@ export function createBarsRenderer(container: HTMLElement, opts: BarsOptions): R
   }
 
   function startSettle(): void {
-    if (settleRaf === null) {
+    if (settleRaf === null && !prefersReducedMotion()) {
       // Gate the first step from NOW so we don't double-decay within
       // the same 80 ms window as the just-processed event.
       lastSettleTime = performance.now();

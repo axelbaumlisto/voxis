@@ -28,8 +28,9 @@ export interface OverlaySnapshot {
 
 const SPECTRUM_BAR_COUNT = 32;
 // ALL themes are now manifest v2. DEFAULT_THEME matches the Rust backend
-// DEFAULT_OVERLAY_THEME. ThemeHost handles code-theme loading and fallback.
-const DEFAULT_THEME = "default";
+// DEFAULT_OVERLAY_THEME (metaballs3d). ThemeHost handles code-theme loading
+// and fallback.
+const DEFAULT_THEME = "metaballs3d";
 
 const VALID_MODES: ReadonlySet<OverlayMode> = new Set<OverlayMode>([
   "idle",
@@ -73,19 +74,29 @@ function reducer(state: OverlaySnapshot, action: Action): OverlaySnapshot {
 }
 
 function coerceMode(payload: unknown): OverlayMode | null {
-  if (typeof payload === "string" && VALID_MODES.has(payload as OverlayMode)) {
-    return payload as OverlayMode;
-  }
-  if (
-    payload &&
-    typeof payload === "object" &&
-    "state" in payload &&
-    typeof (payload as { state: unknown }).state === "string"
-  ) {
-    const candidate = (payload as { state: string }).state;
-    return VALID_MODES.has(candidate as OverlayMode)
-      ? (candidate as OverlayMode)
+  if (typeof payload === "string") {
+    // `hidden` is the backend's unmapped state; for the surface it is idle.
+    if (payload === "hidden") return "idle";
+    return VALID_MODES.has(payload as OverlayMode)
+      ? (payload as OverlayMode)
       : null;
+  }
+  if (payload && typeof payload === "object") {
+    // Rust enum variants with payload serialize as single-key objects:
+    // `{ queued: n }` / `{ error: "..." }`. A queued item still shows the
+    // in-flight surface, so map it to transcribing.
+    if ("queued" in payload) return "transcribing";
+    if ("error" in payload) return "error";
+    if (
+      "state" in payload &&
+      typeof (payload as { state: unknown }).state === "string"
+    ) {
+      const candidate = (payload as { state: string }).state;
+      if (candidate === "hidden") return "idle";
+      return VALID_MODES.has(candidate as OverlayMode)
+        ? (candidate as OverlayMode)
+        : null;
+    }
   }
   return null;
 }

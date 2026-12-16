@@ -3,8 +3,8 @@
  *
  * This test triggers AltGr via CGEventPost (Python+Quartz \u2014 needs Accessibility
  * permission on Terminal/runner) and asserts the orchestrator log shows the
- * full recording flow, plus that the overlay window exists at the configured
- * coordinates.
+ * full recording flow. The overlay OS window is hidden at idle and only
+ * on-screen while recording/transcribing (see overlay-pill-visible.spec.ts).
  *
  * What we DON'T test here: pixel-level capture of the overlay's webview
  * content. macOS `screencapture` of transparent borderless windows returns a
@@ -72,7 +72,7 @@ test.describe("Overlay window (ThemeHost) -- live OS integration", () => {
       "import Foundation",
       "import CoreGraphics",
       `let target = Int32(${pid})`,
-      "let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []",
+      "let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []",
       "for w in windows {",
       "  let owner = w[kCGWindowOwnerPID as String] as? Int ?? -1",
       "  if Int32(owner) != target { continue }",
@@ -122,34 +122,15 @@ test.describe("Overlay window (ThemeHost) -- live OS integration", () => {
     return path && existsSync(path) ? path : null;
   }
 
-  test("voice process is running with an overlay window at PILL_WIDTH x PILL_HEIGHT", async () => {
+  test("voice process is running and the overlay window is hidden at idle", async () => {
     const pid = await getVoicePid();
     expect(
       pid,
       "voice app must be running (start via `bun run tauri dev`)",
     ).not.toBeNull();
+    // Idle hides the real OS window; no 'Recording Overlay' may be on screen.
     const win = await findPillWindow(pid!);
-    expect(
-      win,
-      "expected 'Recording Overlay' window for the voice process",
-    ).not.toBeNull();
-    expect([172, 344]).toContain(win!.width);
-    expect([36, 72]).toContain(win!.height);
-  });
-
-  test("overlay position is on-screen (non-zero, within a real monitor)", async () => {
-    const pid = await getVoicePid();
-    expect(pid).not.toBeNull();
-    const win = await findPillWindow(pid!);
-    expect(win).not.toBeNull();
-    // Default-fallback position is (100, 100). A configured PositionConfig
-    // produces something further from origin (e.g. BottomCenter on a 4K
-    // monitor lands at (1834, 2094)).
-    expect(win!.x).toBeGreaterThanOrEqual(0);
-    expect(win!.y).toBeGreaterThanOrEqual(0);
-    // Some reasonable upper bound \u2014 monitors larger than 8K are still rare.
-    expect(win!.x).toBeLessThan(8000);
-    expect(win!.y).toBeLessThan(5000);
+    expect(win, "overlay window must not be on-screen at idle").toBeNull();
   });
 
   test("AltGr keypress flows through orchestrator to Stage::Recording", async () => {

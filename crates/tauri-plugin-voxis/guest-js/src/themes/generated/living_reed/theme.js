@@ -62,6 +62,14 @@ function buildRingPoints(width, height, bins, animationTime, speechEnergy, theme
   return out;
 }
 
+// src/theme-engine/motion.ts
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
+}
+
 // src/theme-engine/renderers/ring.ts
 function createRingRenderer(container, opts) {
   const { shape, motion, color, width, height } = opts;
@@ -100,6 +108,10 @@ function createRingRenderer(container, opts) {
           ctx.stroke();
         }
       }
+    }
+    if (prefersReducedMotion()) {
+      rafId = null;
+      return;
     }
     rafId = requestAnimationFrame(tick);
   };

@@ -1,3 +1,11 @@
+// src/theme-engine/motion.ts
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
+}
+
 // src/theme-engine/builtin/_shared/gl-theme.ts
 function createGlSurface(container, opts) {
   const renderScale = opts.renderScale ?? 2;
@@ -11,8 +19,7 @@ function createGlSurface(container, opts) {
   const bail = (reason) => {
     console.warn(`${opts.id}: WebGL unavailable (${reason}), skipping`);
     canvas.remove();
-    return { unmount() {
-    } };
+    return { unmount() {} };
   };
   const gl = canvas.getContext("webgl", {
     alpha: true,
@@ -69,6 +76,10 @@ function createGlSurface(container, opts) {
     gl.clear(gl.COLOR_BUFFER_BIT);
     frameCb(dt, elapsed);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (prefersReducedMotion()) {
+      raf = 0;
+      return;
+    }
     raf = requestAnimationFrame(tick);
   };
   const onVisibility = () => {

@@ -18,6 +18,7 @@
 // once), which is real anti-aliasing for a disc silhouette. At 3:1 it skips 5
 // of every 9 source pixels and the staircase survives.
 import type { ThemeInstance, ThemeSize } from "../../contract";
+import { prefersReducedMotion } from "../../motion";
 
 export interface GlSurfaceOptions {
   /** Theme id — every warning names it, so a host log is actionable. */
@@ -129,6 +130,13 @@ export function createGlSurface(
     // nothing after a refactor (three vertices vs six, and nobody draws).
     frameCb(dt, elapsed);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (prefersReducedMotion()) {
+      // Reduced motion: draw one static frame and stop the loop. State
+      // changes still update the host's text/icon surface; remounting the
+      // theme (theme/size/params change) redraws a fresh frame.
+      raf = 0;
+      return;
+    }
     raf = requestAnimationFrame(tick);
   };
 

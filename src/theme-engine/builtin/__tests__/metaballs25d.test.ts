@@ -80,6 +80,32 @@ describe("metaballs25d theme", () => {
     }
   });
 
+  it("renders one static frame and stops looping under prefers-reduced-motion", () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches: query.includes("prefers-reduced-motion"),
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    lastImage = null;
+    rafFrames = 0;
+    const container = document.createElement("div");
+    const inst = theme.mount(container, fakeApi());
+    expect(lastImage).not.toBeNull();
+    const data = (lastImage as unknown as { data: Uint8ClampedArray }).data;
+    expect(data.some((v) => v !== 0)).toBe(true);
+    expect(rafFrames).toBe(1);
+    inst.unmount();
+    expect(container.innerHTML).toBe("");
+  });
+
   it("honours custom params (blobCount clamped, colors parsed)", () => {
     const container = document.createElement("div");
     const inst = theme.mount(

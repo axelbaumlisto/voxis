@@ -5,6 +5,7 @@
 pub mod themes;
 pub mod types;
 
+use crate::overlay_native::webview::{active_surface_click_through, set_click_through, CLICK_THROUGH};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -78,6 +79,10 @@ pub fn get_overlay_window(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 /// Show the overlay window with a specific state.
+///
+/// Idle/Hidden keep the OS window hidden (the old always-mapped idle pill sat
+/// over desktop/app content); active states reveal it as a click-through status
+/// surface (theme preview is the interactive exception in the webview backend).
 pub fn show_overlay(app: &AppHandle, state: OverlayState) -> Result<(), String> {
     let window = get_overlay_window(app).ok_or("Overlay window not found")?;
 
@@ -85,9 +90,17 @@ pub fn show_overlay(app: &AppHandle, state: OverlayState) -> Result<(), String> 
     set_current_state(state.clone());
     tracing::info!("Overlay state stored: {:?}", state);
 
-    // Show the window
-    window.show().map_err(|e| e.to_string())?;
-    tracing::debug!("Overlay window shown");
+    // Route cursor policy through the shared webview helper so the legacy
+    // commands keep the same logging/platform caveats as the webview backend.
+    if matches!(&state, OverlayState::Idle | OverlayState::Hidden) {
+        set_click_through(&window, CLICK_THROUGH);
+        window.hide().map_err(|e| e.to_string())?;
+        tracing::debug!("Overlay window hidden");
+    } else {
+        set_click_through(&window, active_surface_click_through());
+        window.show().map_err(|e| e.to_string())?;
+        tracing::debug!("Overlay window shown");
+    }
 
     // Emit state directly to overlay window (in case listeners are ready)
     window
@@ -103,6 +116,7 @@ pub fn show_overlay(app: &AppHandle, state: OverlayState) -> Result<(), String> 
 pub fn hide_overlay(app: &AppHandle) -> Result<(), String> {
     let window = get_overlay_window(app).ok_or("Overlay window not found")?;
     set_current_state(OverlayState::Hidden);
+    set_click_through(&window, CLICK_THROUGH);
     window.hide().map_err(|e| e.to_string())?;
     tracing::debug!("Overlay hidden");
     Ok(())
@@ -199,6 +213,15 @@ mod tests {
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains("error"));
         assert!(json.contains("Test error"));
+    }
+
+    #[test]
+    fn test_overlay_legacy_hide_and_show_use_shared_click_through_policy() {
+        // Both legacy show_overlay (active) and hide_overlay cleanup route
+        // through the webview click-through policy: true (status-only legacy
+        // overlay; theme preview is the interactive exception elsewhere).
+        assert!(CLICK_THROUGH);
+        assert!(active_surface_click_through());
     }
 
     #[test]

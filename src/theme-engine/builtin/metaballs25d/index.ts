@@ -13,6 +13,7 @@
  * imports so it works verbatim when copied into the user themes folder.
  */
 import type { ThemeApi, ThemeInstance, ThemeState } from "../../contract";
+import { prefersReducedMotion } from "../../motion";
 
 interface RGB { r: number; g: number; b: number; }
 
@@ -246,11 +247,14 @@ export function mount(container: HTMLElement, api: ThemeApi): ThemeInstance {
   function step() {
     time += 1;
     const energy = modeEnergy();
+    // Reduced motion: render one static frame and stop looping (same contract as
+    // the shared GL surface). The first frame must paint, so skip the throttle.
+    const reduceMotion = prefersReducedMotion();
     // 30fps render throttle: skip the expensive per-pixel render() on odd frames
     // while physics keeps advancing every frame. The first frame (time=1) is
     // skipped too (buffer still transparent — harmless). The real battery win is
     // the visibility pause (rAF fully stops when the overlay is hidden).
-    const renderThrottled = (time % 2 !== 0);
+    const renderThrottled = !reduceMotion && (time % 2 !== 0);
     // Modest swell: the voice is felt as morph + jitter + sheen, not as the blob
     // ballooning to fill (and clip) the whole canvas.
     const swell = 1 + level * 0.4 + (mode === "recording" ? 0.1 : 0);
@@ -314,6 +318,10 @@ export function mount(container: HTMLElement, api: ThemeApi): ThemeInstance {
     }
 
     if (!renderThrottled) render(energy);
+    if (reduceMotion) {
+      raf = 0;
+      return;
+    }
     raf = requestAnimationFrame(step);
   }
 

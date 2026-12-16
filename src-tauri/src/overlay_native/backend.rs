@@ -6,7 +6,13 @@ use crate::audio::SPECTRUM_BARS;
 /// All methods are non-blocking. Implementations should handle
 /// communication with the overlay asynchronously.
 pub trait OverlayBackend: Send + Sync {
+    /// Reveal the overlay surface in `state`. Active states (Recording,
+    /// Transcribing, Queued) map/show the OS window as a click-through status
+    /// surface; Idle/Hidden keep it hidden (theme preview shows an interactive
+    /// Idle surface explicitly in the command layer).
     fn show(&self, state: OverlayState);
+    /// Hide the overlay surface for idle: emit Idle and actually hide the OS
+    /// window (not only a visual-state event).
     fn hide(&self);
     fn send_audio_level(&self, level: f32);
     fn send_spectrum_bins(&self, bins: [f32; SPECTRUM_BARS]);

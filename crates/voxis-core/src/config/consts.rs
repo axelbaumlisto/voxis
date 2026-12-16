@@ -240,7 +240,8 @@ pub const DEFAULT_AUTO: &str = "auto";
 /// Default VAD threshold.
 pub const DEFAULT_VAD_THRESHOLD: f32 = 0.5;
 
-/// Default overlay position.
+/// Default overlay position. Canonical placement for fresh profiles; legacy
+/// profiles that still store `bottom_left` remain valid.
 pub const DEFAULT_OVERLAY_POSITION: &str = "bottom_center";
 
 /// Default overlay size.
@@ -255,7 +256,8 @@ pub const DEFAULT_AUDIO_BOOST: f32 = 800.0;
 /// Default learning threshold for dictionary suggestions.
 pub const DEFAULT_LEARNING_THRESHOLD: u32 = 3;
 
-/// Default overlay theme.
+/// Default overlay theme. Canonical theme for fresh profiles; the legacy
+/// `default` (bars) theme remains valid and selectable.
 pub const DEFAULT_OVERLAY_THEME: &str = "metaballs3d";
 
 /// Valid overlay themes.

@@ -718,15 +718,15 @@ function interpProfileRadius(angle, pts) {
     a += TAU;
   const sorted = pts.map((p) => ({ ang: (p.ang % TAU + TAU) % TAU, rad: p.rad })).sort((u, v) => u.ang - v.ang);
   for (let i = 0;i < n; i++) {
-    const lo2 = sorted[i];
-    const hi2 = sorted[(i + 1) % n];
-    let hiAng = hi2.ang;
+    const lo = sorted[i];
+    const hi = sorted[(i + 1) % n];
+    let hiAng = hi.ang;
     if (i === n - 1)
       hiAng += TAU;
-    if (a >= lo2.ang && a <= hiAng) {
-      const span2 = hiAng - lo2.ang;
-      const f2 = span2 > 0 ? (a - lo2.ang) / span2 : 0;
-      return lo2.rad + (hi2.rad - lo2.rad) * f2;
+    if (a >= lo.ang && a <= hiAng) {
+      const span = hiAng - lo.ang;
+      const f = span > 0 ? (a - lo.ang) / span : 0;
+      return lo.rad + (hi.rad - lo.rad) * f;
     }
   }
   const lo = sorted[n - 1];
@@ -795,11 +795,11 @@ function profileCDFInv(xi, params) {
   us.push(-1);
   cdf.push(0);
   for (let k = 1;k <= M; k++) {
-    const u2 = -1 + 2 * k / M;
-    const w = bodyHalfWidth(u2, params);
+    const u = -1 + 2 * k / M;
+    const w = bodyHalfWidth(u, params);
     acc += (prevW + w) * 0.5 * (2 / M);
     prevW = w;
-    us.push(u2);
+    us.push(u);
     cdf.push(acc);
   }
   const Z = acc || 1;
@@ -1623,6 +1623,14 @@ var CELL_DEFAULTS = {
   cvPosteriorU: -0.55,
   cvPosteriorS: 0.62
 };
+// src/theme-engine/motion.ts
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
+}
+
 // src/theme-engine/renderers/cell/aquarium/util.ts
 var TAU2 = Math.PI * 2;
 function finiteOr(value, fallback) {
@@ -1914,7 +1922,7 @@ function updateDidinium(didinium, frame, view) {
   const act = modeView.motionMul * (1 + 0.7 * activityMix);
   const scale = view.didinium.scale;
   const t = finite(frame.t, 0);
-  const wrapPi2 = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
   return didinium.map((cell, _idx) => {
     const L = didiniumDisplayLength(finite(cell.size, 1), scale);
     const nseed = finiteOr(cell.noiseSeed, 0) | 0;
@@ -1958,10 +1966,10 @@ function updateDidinium(didinium, frame, view) {
     const side = finiteOr(cell.turnSide, 1) < 0 ? -1 : 1;
     const avoidTargetByDeflection = (from, inward, magnitude) => {
       let turnSign = side;
-      const towardInwardDelta = wrapPi2(inward - from);
+      const towardInwardDelta = wrapPi(inward - from);
       const before = Math.abs(towardInwardDelta);
       const inwardMagnitude = Math.min(AVOID_TURN_MAX, Math.max(magnitude, before * 0.68));
-      const fixedSideAfter = Math.abs(wrapPi2(inward - (from + turnSign * inwardMagnitude)));
+      const fixedSideAfter = Math.abs(wrapPi(inward - (from + turnSign * inwardMagnitude)));
       if (before < Math.PI - 0.001 && fixedSideAfter > before) {
         const towardInward = Math.sign(towardInwardDelta);
         if (towardInward !== 0)
@@ -2001,14 +2009,14 @@ function updateDidinium(didinium, frame, view) {
       }
       if (next > backupFrac) {
         const turnU = clamp01((next - backupFrac) / (1 - backupFrac));
-        heading = avoidFrom + wrapPi2(avoidTo - avoidFrom) * turnU;
+        heading = avoidFrom + wrapPi(avoidTo - avoidFrom) * turnU;
       }
       avoidProgress = next;
     } else if (wallPressure > 0.000001) {
       const inwardWeight = 1.7 + 2.6 * Math.min(1, wallPressure);
       const desired = Math.atan2(Math.sin(heading) + wallAwayY * inwardWeight, Math.cos(heading) + wallAwayX * inwardWeight);
       const turnK = 4.2 + 9 * Math.min(1, wallPressure);
-      heading += wrapPi2(desired - heading) * (1 - Math.exp(-turnK * dt));
+      heading += wrapPi(desired - heading) * (1 - Math.exp(-turnK * dt));
     }
     const field = frame.interaction;
     const prey = (field?.obstacles ?? []).find((obs) => obs.shape === "ellipse" && obs.social);
@@ -2083,7 +2091,7 @@ function updateDidinium(didinium, frame, view) {
     if (obstaclePressure > 0.0001 && avoidProgress >= 1) {
       const desired = Math.atan2(obstacleAwayY, obstacleAwayX);
       const turnK = 2.5 + 5 * Math.min(1, obstaclePressure);
-      heading += wrapPi2(desired - heading) * (1 - Math.exp(-turnK * dt));
+      heading += wrapPi(desired - heading) * (1 - Math.exp(-turnK * dt));
     } else if (avoidProgress >= 1 && wallPressure < 0.2 && contactTimer <= 0) {
       if (preyData) {
         const dx = preyData.surfaceX - px0;
@@ -2097,7 +2105,7 @@ function updateDidinium(didinium, frame, view) {
           huntWeight = hunt;
           const desired = Math.atan2(dy, dx);
           const turnK = 1.4 + 2.4 * hunt;
-          heading += wrapPi2(desired - heading) * (1 - Math.exp(-turnK * dt)) * hunt;
+          heading += wrapPi(desired - heading) * (1 - Math.exp(-turnK * dt)) * hunt;
         }
       }
     }
@@ -2193,7 +2201,7 @@ function updateDidinium(didinium, frame, view) {
     const previousPhase = finiteOr(cell.phase, targetPhase);
     const inSharpPhaseEvent = avoidProgress < 1 || contactTimer > 0 || clamped;
     const maxPhaseTurn = inSharpPhaseEvent ? 11.5 : 1.45;
-    const phase = previousPhase + clamp(wrapPi2(targetPhase - previousPhase), -maxPhaseTurn * dt, maxPhaseTurn * dt);
+    const phase = previousPhase + clamp(wrapPi(targetPhase - previousPhase), -maxPhaseTurn * dt, maxPhaseTurn * dt);
     const beatEff = Math.min(6, Math.max(0, finite(cell.beatRate, 0)) * act);
     return {
       ...cell,
@@ -2959,7 +2967,7 @@ function euglenaPose(rollPhase, metabolyPhase, options = {}) {
   const paramylon = [];
   let nucleus = null;
   let reservoir = null;
-  let contractileVacuole2 = null;
+  let contractileVacuole = null;
   const pellicleStrips = [];
   if (seed !== undefined) {
     const bodyPoint = (u, sFrac) => transform3(cx, cy, ux, uy, halfLength * u, sFrac * halfWidthAt(u));
@@ -3005,7 +3013,7 @@ function euglenaPose(rollPhase, metabolyPhase, options = {}) {
       const latMax = Math.max(0, halfWidthAt(0.6) - cvR);
       const lat = -0.5 * latMax * Math.cos(rollAng);
       const p = transform3(cx, cy, ux, uy, halfLength * 0.6, lat);
-      contractileVacuole2 = { x: p.x, y: p.y, r: cvR };
+      contractileVacuole = { x: p.x, y: p.y, r: cvR };
     }
     const stCount = Math.max(0, Math.floor(finiteOr(options.striaeCount, 0)));
     for (let j = 0;j < stCount; j++) {
@@ -3040,7 +3048,7 @@ function euglenaPose(rollPhase, metabolyPhase, options = {}) {
     nucleus,
     paramylon,
     reservoir,
-    contractileVacuole: contractileVacuole2,
+    contractileVacuole,
     pellicleStrips
   };
 }
@@ -3412,7 +3420,7 @@ function updateEuglena(euglena, frame, view) {
     const selfId = sourceId("euglena", idx);
     const L = euglenaDisplayLength(finite(cell.size, 1), scale);
     let heading = finite(cell.heading, 0);
-    const wrapPi3 = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+    const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
     const noiseSeed = finiteOr(cell.noiseSeed, 0) | 0;
     const px0 = finite(cell.x, 0);
     const py0 = finite(cell.y, 0);
@@ -3593,7 +3601,7 @@ function updateEuglena(euglena, frame, view) {
       if (!motorEnabled && pressure > 0.000001) {
         const desired = Math.atan2(sy, sx);
         const turnK = (1 + 2.5 * Math.min(1, pressure)) / drag;
-        heading += wrapPi3(desired - heading) * (1 - Math.exp(-turnK * dt));
+        heading += wrapPi(desired - heading) * (1 - Math.exp(-turnK * dt));
         ux = Math.cos(heading);
         uy = Math.sin(heading);
       }
@@ -3637,15 +3645,15 @@ function updateEuglena(euglena, frame, view) {
         safetyPressure
       });
       if (motorOutput.phase === "run") {
-        heading += wrapPi3(motorOutput.intentHeading - heading) * (1 - Math.exp(-0.85 * dt));
+        heading += wrapPi(motorOutput.intentHeading - heading) * (1 - Math.exp(-0.85 * dt));
       } else if (motorOutput.phase === "commitTurn") {
-        heading = motorOutput.turnFrom + wrapPi3(motorOutput.turnTo - motorOutput.turnFrom) * clamp01(motorOutput.turnProgress);
+        heading = motorOutput.turnFrom + wrapPi(motorOutput.turnTo - motorOutput.turnFrom) * clamp01(motorOutput.turnProgress);
       } else if (motorOutput.phase === "recover") {
         heading = motorOutput.intentHeading;
       }
       if (safetyPressure > 0.7) {
         const turnK = (0.55 + 1.05 * Math.min(1, safetyPressure)) / drag;
-        heading += wrapPi3(safetyHeading - heading) * (1 - Math.exp(-turnK * dt));
+        heading += wrapPi(safetyHeading - heading) * (1 - Math.exp(-turnK * dt));
       }
       ux = Math.cos(heading);
       uy = Math.sin(heading);
@@ -3730,7 +3738,7 @@ function updateEuglena(euglena, frame, view) {
       const nextProgress = Math.min(1, tumbleProgress + dt / TUMBLE_SECONDS);
       if (safetyPressure < 0.9) {
         const turnK = 5 / drag;
-        heading += wrapPi3(tumbleTo - heading) * (1 - Math.exp(-turnK * dt));
+        heading += wrapPi(tumbleTo - heading) * (1 - Math.exp(-turnK * dt));
         if (nextProgress >= 1)
           heading = tumbleTo;
       }
@@ -5002,8 +5010,7 @@ function createCellRenderer(container, opts) {
         driftPhaseOffset = seed.driftPhaseOffset;
         restoredPose = wanderPoseFromState(saved, width, height, resolveBaseRadius(width, height, params, growth), params);
       }
-    } catch {
-    }
+    } catch {}
   }
   let rafId = null;
   const tick = () => {
@@ -5419,9 +5426,9 @@ function createCellRenderer(container, opts) {
               const ch = Math.cos(bodyHeading);
               const sh = Math.sin(bodyHeading);
               for (let ki = 0;ki <= kSteps; ki++) {
-                const t2 = ki / kSteps * TAU;
-                const ct = Math.cos(t2);
-                const st = Math.sin(t2);
+                const t = ki / kSteps * TAU;
+                const ct = Math.cos(t);
+                const st = Math.sin(t);
                 const kidFrac = st > 0 ? 1 - nIndent * st * st : 1;
                 const ex = ct * nr * nAspect;
                 const ey = st * nr * kidFrac;
@@ -5463,9 +5470,9 @@ function createCellRenderer(container, opts) {
               const dist = Math.hypot(ddx, ddy);
               const maxDist = Math.max(0, minMembraneR - mn.r);
               if (dist > maxDist && dist > 0) {
-                const s2 = maxDist / dist;
-                mcx = cx + ddx * s2;
-                mcy = cy + ddy * s2;
+                const s = maxDist / dist;
+                mcx = cx + ddx * s;
+                mcy = cy + ddy * s;
               }
               ctx.fillStyle = hsla(baseHue - 6, 0.82, 0.42, params.nucleusAlpha);
               ctx.beginPath();
@@ -5651,8 +5658,11 @@ function createCellRenderer(container, opts) {
           ...wander ? { fx: wander.x / width, fy: wander.y / height, heading: wander.heading } : {}
         }));
         lastPersist = now;
-      } catch {
-      }
+      } catch {}
+    }
+    if (prefersReducedMotion()) {
+      rafId = null;
+      return;
     }
     rafId = requestAnimationFrame(tick);
   };

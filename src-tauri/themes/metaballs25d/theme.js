@@ -1,3 +1,11 @@
+// src/theme-engine/motion.ts
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
+}
+
 // src/theme-engine/builtin/metaballs25d/index.ts
 function hexToRgb(hex) {
   const h = hex.replace("#", "");
@@ -120,7 +128,8 @@ function mount(container, api) {
   function step() {
     time += 1;
     const energy = modeEnergy();
-    const renderThrottled = time % 2 !== 0;
+    const reduceMotion = prefersReducedMotion();
+    const renderThrottled = !reduceMotion && time % 2 !== 0;
     const swell = 1 + level * 0.4 + (mode === "recording" ? 0.1 : 0);
     const cx = CW / 2;
     const cy = CH / 2;
@@ -175,6 +184,10 @@ function mount(container, api) {
     }
     if (!renderThrottled)
       render(energy);
+    if (reduceMotion) {
+      raf = 0;
+      return;
+    }
     raf = requestAnimationFrame(step);
   }
   function render(energy) {

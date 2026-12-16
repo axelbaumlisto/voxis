@@ -8,6 +8,7 @@
 import { buildRingPoints, ringStrokeWidth } from "./ringGeometry";
 import type { OrganicRingMotion, OrganicRingShape } from "./ringGeometry";
 import type { ThemeState } from "../contract";
+import { prefersReducedMotion } from "../motion";
 import type { Renderer } from "./types";
 
 export interface RingOptions {
@@ -75,6 +76,10 @@ export function createRingRenderer(container: HTMLElement, opts: RingOptions): R
       }
     }
 
+    if (prefersReducedMotion()) {
+      rafId = null;
+      return;
+    }
     rafId = requestAnimationFrame(tick);
   };
 

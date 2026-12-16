@@ -30,6 +30,91 @@ export interface ThemeHostProps {
 
 type Listener = (s: ThemeState) => void;
 
+type ActiveMode = Exclude<ThemeState["mode"], "idle">;
+
+const STATE_LABELS: Record<ActiveMode, string> = {
+  recording: "Recording",
+  transcribing: "Transcribing…",
+  error: "Error",
+};
+
+const STATE_ICONS: Record<ActiveMode, string> = {
+  recording: "●",
+  transcribing: "…",
+  error: "!",
+};
+
+// One shared surface for every theme (DRY): canvas/GL themes only encode state
+// via color/motion, so the host adds a readable text + icon + color badge while
+// active. The reduced-motion query also disables the overlay chrome's CSS
+// animations/transitions (grips/frame live outside ThemeHost in overlay.html).
+const HOST_CSS = `
+[data-testid="theme-host"] {
+  position: relative;
+}
+[data-testid="theme-host"] .theme-host-content {
+  width: 100%;
+  height: 100%;
+}
+.overlay-state-surface {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(10, 10, 14, 0.72);
+  color: #ffffff;
+  font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.5);
+}
+.overlay-state-surface .overlay-state-icon {
+  font-size: 10px;
+  line-height: 1;
+}
+.overlay-state-surface[data-mode="recording"] {
+  border-color: #ff5c6c;
+}
+.overlay-state-surface[data-mode="recording"] .overlay-state-icon {
+  color: #ff5c6c;
+  animation: overlay-state-pulse 1200ms ease-in-out infinite;
+}
+.overlay-state-surface[data-mode="transcribing"] {
+  border-color: #ffd166;
+}
+.overlay-state-surface[data-mode="transcribing"] .overlay-state-icon {
+  color: #ffd166;
+}
+.overlay-state-surface[data-mode="error"] {
+  border-color: #ff6b6b;
+}
+.overlay-state-surface[data-mode="error"] .overlay-state-icon {
+  color: #ff6b6b;
+}
+@keyframes overlay-state-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="theme-host"],
+  [data-testid="theme-host"] *,
+  .drag-grip,
+  .resize-grip,
+  .resize-frame {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+`;
+
 export default function ThemeHost({
   themeId,
   state,
@@ -125,5 +210,29 @@ export default function ThemeHost({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [themeId, paramsKey, width, height]);
 
-  return <div ref={containerRef} style={{ width, height }} data-testid="theme-host" />;
+  const mode = state.mode;
+  return (
+    <div
+      style={{ width, height }}
+      data-testid="theme-host"
+      data-mode={mode}
+    >
+      <style>{HOST_CSS}</style>
+      <div ref={containerRef} className="theme-host-content" />
+      {mode !== "idle" && (
+        <div
+          className="overlay-state-surface"
+          data-testid="overlay-state-surface"
+          data-mode={mode}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="overlay-state-icon" aria-hidden="true">
+            {STATE_ICONS[mode]}
+          </span>
+          <span className="overlay-state-label">{STATE_LABELS[mode]}</span>
+        </div>
+      )}
+    </div>
+  );
 }

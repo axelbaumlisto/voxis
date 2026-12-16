@@ -1,5 +1,6 @@
 // src/theme-engine/renderers/cell/renderer.ts
 import type { ThemeState } from "../../contract";
+import { prefersReducedMotion } from "../../motion";
 import type { Renderer } from "../types";
 import {
   noise2D, catmullRom, catmullRomOpen, hsla, TAU, growthLevel,
@@ -1229,6 +1230,10 @@ export function createCellRenderer(
       }
     }
 
+    if (prefersReducedMotion()) {
+      rafId = null;
+      return;
+    }
     rafId = requestAnimationFrame(tick);
   };
 

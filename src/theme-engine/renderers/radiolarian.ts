@@ -10,6 +10,7 @@
  */
 import { fbm, growthLevel, hsla, integrateDeformation, noise2D, TAU } from "./shared";
 import type { ThemeMode, ThemeState } from "../contract";
+import { prefersReducedMotion } from "../motion";
 import type { Renderer } from "./types";
 
 export interface RadiolarianParams {
@@ -321,6 +322,10 @@ export function createRadiolarianRenderer(
         ctx.fillStyle = hsla(baseHue + 6, 0.7, 0.8, 0.5 + 0.4 * energy);
         ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
       }
+    }
+    if (prefersReducedMotion()) {
+      rafId = null;
+      return;
     }
     rafId = requestAnimationFrame(tick);
   };

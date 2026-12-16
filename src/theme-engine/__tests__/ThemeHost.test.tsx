@@ -172,4 +172,55 @@ describe("ThemeHost", () => {
     );
     expect(log.filter((l) => l === "mount").length).toBe(mounts); // no remount
   });
+
+  it("renders a visible state surface (text + icon + color) for REC/Transcribing, not idle", async () => {
+    const mod = makeModule([]);
+    const { container, rerender } = render(
+      <ThemeHost themeId="a" state={state} fetchModule={async () => mod}
+        fallbackModule={mod} onCancel={() => {}} />,
+    );
+    expect(container.querySelector("[data-testid='overlay-state-surface']")).toBeNull();
+
+    rerender(
+      <ThemeHost themeId="a" state={{ ...state, mode: "recording" }}
+        fetchModule={async () => mod} fallbackModule={mod} onCancel={() => {}} />,
+    );
+    const rec = container.querySelector(
+      "[data-testid='overlay-state-surface']",
+    ) as HTMLElement;
+    expect(rec).toBeTruthy();
+    expect(rec.dataset.mode).toBe("recording");
+    expect(rec.textContent).toContain("Recording");
+    expect(rec.querySelector(".overlay-state-icon")?.textContent).toBeTruthy();
+
+    rerender(
+      <ThemeHost themeId="a" state={{ ...state, mode: "transcribing" }}
+        fetchModule={async () => mod} fallbackModule={mod} onCancel={() => {}} />,
+    );
+    const tr = container.querySelector(
+      "[data-testid='overlay-state-surface']",
+    ) as HTMLElement;
+    expect(tr.dataset.mode).toBe("transcribing");
+    expect(tr.textContent).toContain("Transcribing");
+    expect(tr.querySelector(".overlay-state-icon")?.textContent).toBeTruthy();
+
+    // Back to idle: no surface (and preview idles stay visible via the theme).
+    rerender(
+      <ThemeHost themeId="a" state={state} fetchModule={async () => mod}
+        fallbackModule={mod} onCancel={() => {}} />,
+    );
+    expect(container.querySelector("[data-testid='overlay-state-surface']")).toBeNull();
+  });
+
+  it("includes prefers-reduced-motion CSS disabling overlay animations", async () => {
+    const mod = makeModule([]);
+    const { container } = render(
+      <ThemeHost themeId="a" state={{ ...state, mode: "recording" }}
+        fetchModule={async () => mod} fallbackModule={mod} onCancel={() => {}} />,
+    );
+    const css = container.querySelector("style")?.textContent ?? "";
+    expect(css).toContain("prefers-reduced-motion: reduce");
+    expect(css).toContain("animation: none !important");
+    expect(css).toContain(".drag-grip");
+  });
 });

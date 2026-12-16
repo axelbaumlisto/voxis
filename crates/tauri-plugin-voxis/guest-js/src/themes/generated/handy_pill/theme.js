@@ -20,6 +20,14 @@ function createSmoother({ size, alpha, peakDecay }) {
   };
 }
 
+// src/theme-engine/motion.ts
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
+}
+
 // src/theme-engine/renderers/pill.ts
 var MAX_HEIGHT = 20;
 var BAR_WIDTH = 6;
@@ -156,7 +164,7 @@ function createPillRenderer(container, opts) {
     }
   }
   function startSettle() {
-    if (settleRaf === null) {
+    if (settleRaf === null && !prefersReducedMotion()) {
       lastSettleTime = performance.now();
       settleRaf = requestAnimationFrame(settleStep);
     }

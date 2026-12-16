@@ -318,6 +318,14 @@ function growthLevel(prevGrowth, audioLevel, mode, attack, release) {
   return Math.max(0, Math.min(1, raw));
 }
 
+// src/theme-engine/motion.ts
+function prefersReducedMotion() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true;
+}
+
 // src/theme-engine/renderers/radiolarian.ts
 var RADIOLARIAN_DEFAULTS = {
   symmetry: 6,
@@ -483,6 +491,10 @@ function createRadiolarianRenderer(container, opts) {
         ctx.arc(p.x, p.y, p.r, 0, TAU);
         ctx.fill();
       }
+    }
+    if (prefersReducedMotion()) {
+      rafId = null;
+      return;
     }
     rafId = requestAnimationFrame(tick);
   };

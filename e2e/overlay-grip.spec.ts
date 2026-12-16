@@ -9,7 +9,9 @@ import { expect, test } from "@playwright/test";
  * CursorEntered/CursorLeft events, which toggle `body.pointer-inside` (the Dock
  * webview doesn't deliver DOM pointerleave / keep :hover in sync). In the
  * browser there is no Tauri event, so the test toggles that class directly to
- * verify the CSS wiring.
+ * verify the CSS wiring. The idle OS window is hidden; Recording/Transcribing
+ * status surfaces are click-through, so the grips are interactive/operable in
+ * the theme preview (the one interactive visible surface).
  *
  * Runs in a 72×72 viewport (the orb overlay footprint) with a real WebGL orb.
  */

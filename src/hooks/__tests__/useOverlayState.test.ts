@@ -58,9 +58,8 @@ describe("useOverlayState", () => {
     expect(result.current.audioLevel).toBe(0);
     expect(result.current.spectrumBins).toHaveLength(32);
     expect(result.current.spectrumBins.every((v) => v === 0)).toBe(true);
-    // transitional: all bars themes are manifest v2; DEFAULT_THEME is "default"
-    // matching Rust DEFAULT_OVERLAY_THEME. Dies in Phase 6.
-    expect(result.current.themeId).toBe("default");
+    // DEFAULT_THEME matches the canonical Rust DEFAULT_OVERLAY_THEME.
+    expect(result.current.themeId).toBe("metaballs3d");
   });
 
   it("subscribes to all four overlay events", async () => {
@@ -151,6 +150,19 @@ describe("useOverlayState", () => {
     emit("overlay://state", "recording");
     emit("overlay://state", "nonsense");
     expect(result.current.mode).toBe("recording");
+  });
+
+  it("maps queued/error/hidden backend variants to surface modes", async () => {
+    const { result } = renderHook(() => useOverlayState());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    emit("overlay://state", { queued: 2 });
+    expect(result.current.mode).toBe("transcribing");
+    emit("overlay://state", { error: "boom" });
+    expect(result.current.mode).toBe("error");
+    emit("overlay://state", "hidden");
+    expect(result.current.mode).toBe("idle");
   });
 
   it("calls all unlisten functions on unmount", async () => {

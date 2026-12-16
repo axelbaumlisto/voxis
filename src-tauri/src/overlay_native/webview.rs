@@ -131,13 +131,12 @@ pub struct WebviewOverlay {
 
 impl WebviewOverlay {
     /// Build the overlay window from `overlay.html` and place it according
-    /// to `position` + `margin`. The window is created **invisible** so
-    /// the WebKit/WebView2 content can finish loading before the user
-    /// sees a flash of un-styled content; we re-show it via
-    /// [`OverlayBackend::show`] once orchestrator transitions to recording
-    /// — except we also call `window.show()` once eagerly after creation
-    /// because, as the user requirement says, the pill must be visible
-    /// at idle too (only the icon, transparent background).
+    /// to `position` + `margin`. The window is created **invisible** and
+    /// stays hidden while idle: the orchestrator only reveals it through
+    /// [`OverlayBackend::show`] for active states (Recording/Transcribing)
+    /// and the theme-preview path reveals it explicitly. Keeping the window
+    /// unmapped at idle removes the old always-on-screen idle strip and its
+    /// opaque/transparent footprint over the desktop.
     pub fn new(
         app: AppHandle,
         position: OverlayPositionConfig,
@@ -158,7 +157,9 @@ impl WebviewOverlay {
             if window_logical_size_matches(&win, w, h) {
                 let (x, y) = resolve_initial_position(&app, position, margin, custom_pos);
                 let _ = win.set_position(LogicalPosition::new(x, y));
-                let _ = win.show();
+                // Do not show here: visibility is driven by show()/hide(), and
+                // a reused window must stay hidden until an active state or a
+                // theme preview asks for it.
                 return Ok(Self {
                     running: Arc::new(AtomicBool::new(true)),
                     app,
@@ -281,9 +282,8 @@ fn build_overlay_window(
     .transparent(true)
     .visible(false);
 
-    // On Linux click-through is provided by GTK; on Windows by WS_EX_LAYERED.
-    // Tauri exposes the cross-platform shim through `WebviewWindowBuilder`
-    // method `accept_first_mouse(false)` on macOS — irrelevant for Linux/Win.
+    // Click-through / interaction policy is applied by the show()/hide()
+    // helpers below (see `set_click_through` for the cross-platform caveats).
     #[cfg(debug_assertions)]
     {
         builder = builder.devtools(true);
@@ -342,9 +342,11 @@ fn build_overlay_window(
         let _ = window.set_size(LogicalSize::new(w as f64, h as f64));
     }
 
-    // Now that the GTK focus policy has been applied (before show),
-    // make the pill visible on all platforms.
-    let _ = window.show();
+    // The window starts hidden and click-through. Visibility is driven by
+    // `show()` (active states) and `hide()` (idle); theme preview reveals it
+    // via `show_idle_preview_window`. Do NOT `show()` eagerly here — an idle
+    // overlay must not be mapped on screen.
+    set_click_through(&window, true);
 
     // macOS: apply the thin AppKit tuning (status level + all-Spaces /
     // over-fullscreen) for parity with the old NSPanel backend. Already on the
@@ -353,6 +355,73 @@ fn build_overlay_window(
     apply_macos_overlay_window_tuning(&window);
 
     Ok(())
+}
+
+/// Best-effort OS-level click-through.
+///
+/// Tauri forwards this to `tao::Window::set_ignore_cursor_events`: macOS sets
+/// `ignoresMouseEvents`, Windows uses `WS_EX_TRANSPARENT`, and Linux clears the
+/// GDK input shape (`input_shape_combine_region`). Caveats:
+/// - Wayland has no per-surface input shape, so GTK's call is effectively a
+///   no-op there;
+/// - some X11/XWayland compositors ignore it or only honour it after the next
+///   map/configure;
+/// - failures are logged and treated as a no-op so overlay visibility never
+///   depends on compositor support (verify on a composited desktop — T16).
+///
+/// Policy:
+/// - hidden/idle AND the visible Recording/Transcribing/Queued status surfaces
+///   are click-through (`true`): they show status only, so clicks must reach
+///   the app underneath instead of being swallowed by the overlay window;
+/// - the theme preview is the ONE interactive visible surface (`false`): it is
+///   the draggable-grip mode, where the drag/resize handles must receive
+///   pointer input (see [`show_idle_preview_window`]).
+pub(crate) const CLICK_THROUGH: bool = true;
+/// Theme preview stays interactive so the drag/resize grips receive input.
+pub(crate) const PREVIEW_INTERACTIVE: bool = false;
+
+/// Cursor policy for a visible active status surface: click-through.
+pub(crate) fn active_surface_click_through() -> bool {
+    CLICK_THROUGH
+}
+
+/// Cursor policy for the interactive theme-preview Idle surface.
+pub(crate) fn preview_surface_click_through() -> bool {
+    PREVIEW_INTERACTIVE
+}
+
+pub(crate) fn set_click_through(window: &tauri::WebviewWindow, ignore: bool) {
+    if let Err(e) = window.set_ignore_cursor_events(ignore) {
+        tracing::warn!(
+            "webview: set_ignore_cursor_events({ignore}) failed or unsupported: {e}"
+        );
+    }
+}
+
+/// True for states that must reveal the overlay surface.
+///
+/// `Idle`/`Hidden` keep the OS window hidden: normal idle goes through `hide()`
+/// and the one visible-Idle case (theme preview) is shown explicitly by
+/// [`show_idle_preview_window`].
+fn state_shows_window(state: &OverlayState) -> bool {
+    !matches!(state, OverlayState::Idle | OverlayState::Hidden)
+}
+
+/// Reveal the overlay window for an Idle theme preview.
+///
+/// Theme preview is the deliberate special case of both the idle-hide rule and
+/// the active-surface click-through policy: the settings theme picker needs the
+/// Idle surface on screen AND pointer-interactive (drag/resize grips) while the
+/// user browses themes. Ordinary Idle transitions keep the OS window hidden and
+/// active Recording/Transcribing surfaces are click-through.
+/// `OverlayManager::preview_theme` still runs the regular backend lifecycle
+/// (which emits the Idle state but hides the window), so the command calls this
+/// helper afterwards to show the window without re-emitting state.
+pub(crate) fn show_idle_preview_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(OVERLAY_PANEL_LABEL) {
+        set_click_through(&w, preview_surface_click_through());
+        let _ = w.show();
+    }
 }
 
 /// macOS-only: tune the overlay's native `NSWindow` so it floats above other
@@ -638,12 +707,20 @@ impl OverlayBackend for WebviewOverlay {
         if !self.running.load(Ordering::SeqCst) {
             return;
         }
+        if !state_shows_window(&state) {
+            // Idle/Hidden never map the OS window; preview re-shows it
+            // explicitly via `show_idle_preview_window` after the Idle event.
+            self.hide();
+            return;
+        }
         crate::diagnostics::breadcrumbs::sites::overlay_state_transition();
         tracing::info!("webview: emit overlay state -> {state:?}");
         self.emit(events::STATE, &state);
-        // Ensure the OS window is actually shown — Tauri may have kept it
-        // hidden until the WebKit page settled.
+        // Active states reveal the OS window as a click-through status surface:
+        // clicks must reach the app underneath (theme preview is the separate
+        // interactive/draggable-grip exception, see show_idle_preview_window).
         if let Some(w) = self.app.get_webview_window(&self.label) {
+            set_click_through(&w, active_surface_click_through());
             let _ = w.show();
         }
     }
@@ -652,12 +729,15 @@ impl OverlayBackend for WebviewOverlay {
         if !self.running.load(Ordering::SeqCst) {
             return;
         }
-        // We don't actually hide the OS window — the pill must remain
-        // visible at idle (only the small icon shows). Just emit Idle
-        // so the React app transitions to the idle state.
         crate::diagnostics::breadcrumbs::sites::overlay_state_transition();
         tracing::info!("webview: emit overlay state -> Idle (hide)");
         self.emit(events::STATE, &OverlayState::Idle);
+        // Idle hides the real OS window (not only the Idle event): the old
+        // always-mapped idle strip sat on top of the desktop/app footer.
+        if let Some(w) = self.app.get_webview_window(&self.label) {
+            set_click_through(&w, CLICK_THROUGH);
+            let _ = w.hide();
+        }
     }
 
     fn send_audio_level(&self, level: f32) {
@@ -770,5 +850,75 @@ mod tests {
         assert_eq!(events::AUDIO_LEVEL, "overlay://audio-level");
         assert_eq!(events::SPECTRUM_BINS, "overlay://spectrum-bins");
         assert_eq!(events::THEME, "overlay://theme");
+        assert_eq!(events::POINTER_INSIDE, "overlay://pointer-inside");
+    }
+
+    #[test]
+    fn test_overlay_idle_and_hidden_states_keep_os_window_hidden() {
+        assert!(!state_shows_window(&OverlayState::Idle));
+        assert!(!state_shows_window(&OverlayState::Hidden));
+    }
+
+    #[test]
+    fn test_overlay_active_states_show_os_window() {
+        assert!(state_shows_window(&OverlayState::Recording));
+        assert!(state_shows_window(&OverlayState::Transcribing));
+        assert!(state_shows_window(&OverlayState::Queued(2)));
+    }
+
+    #[test]
+    fn test_overlay_click_through_policy_visible_vs_preview() {
+        // Visible REC/Transcribing/Queued status surfaces are click-through:
+        // clicks pass to the application underneath.
+        assert!(active_surface_click_through());
+        assert!(CLICK_THROUGH);
+        for state in [
+            OverlayState::Recording,
+            OverlayState::Transcribing,
+            OverlayState::Queued(1),
+        ] {
+            assert!(state_shows_window(&state));
+        }
+        // Theme preview is the one interactive visible surface so the
+        // drag/resize grips can receive pointer input.
+        assert!(!preview_surface_click_through());
+        assert!(!PREVIEW_INTERACTIVE);
+    }
+
+    #[test]
+    fn test_overlay_defaults_are_canonical_and_legacy_profile_stays_valid() {
+        // Canonical defaults live in voxis-core consts; Task 1 owns the
+        // fresh-profile==AppConfig::default regression, here we freeze the
+        // overlay-side constants and the legacy profile compatibility.
+        assert_eq!(crate::config::DEFAULT_OVERLAY_POSITION, "bottom_center");
+        assert_eq!(crate::config::DEFAULT_OVERLAY_THEME, "metaballs3d");
+        assert!(matches!(
+            OverlayPositionConfig::parse("bottom_center"),
+            OverlayPositionConfig::BottomCenter
+        ));
+        // Old profiles stored `bottom_left`; it remains a valid placement.
+        assert!(matches!(
+            OverlayPositionConfig::parse("bottom_left"),
+            OverlayPositionConfig::BottomLeft
+        ));
+
+        // Old profiles could also select the `default` (bars) theme; it must
+        // remain a valid builtin alongside the canonical metaballs3d.
+        let user = tempfile::tempdir().unwrap();
+        let builtin_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("themes");
+        let loader = crate::theme_engine::ThemeEngineLoader::with_builtin(
+            Box::new(crate::theme_engine::DirSource::new(builtin_dir)),
+            user.path().to_path_buf(),
+        );
+        let manifests = loader.scan().unwrap();
+        let ids: Vec<&str> = manifests.iter().map(|m| m.id.as_str()).collect();
+        assert!(
+            ids.contains(&"default"),
+            "legacy 'default' overlay theme must stay valid, got: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"metaballs3d"),
+            "canonical 'metaballs3d' overlay theme must stay valid, got: {ids:?}"
+        );
     }
 }
