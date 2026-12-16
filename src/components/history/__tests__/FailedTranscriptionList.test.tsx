@@ -14,6 +14,7 @@ const mockHook = {
   dismiss: vi.fn(),
   retrying: null as string | null,
   error: null as string | null,
+  errorId: null as string | null,
 };
 
 vi.mock("../../../hooks/useFailedTranscriptions", () => ({
@@ -34,6 +35,7 @@ describe("FailedTranscriptionList", () => {
     mockHook.items = [];
     mockHook.retrying = null;
     mockHook.error = null;
+    mockHook.errorId = null;
   });
 
   it("renders nothing when there are no items and no error", () => {
@@ -41,12 +43,16 @@ describe("FailedTranscriptionList", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders a failed card for each item", () => {
+  it("renders a failed card with the real metadata fields (timestamp/provider)", () => {
     mockHook.items = [sampleItem];
     render(<FailedTranscriptionList />);
 
     expect(screen.getByText("API key not configured")).toBeInTheDocument();
     expect(screen.getByText("raw whisper text")).toBeInTheDocument();
+    expect(screen.getByText("groq")).toBeInTheDocument();
+    const timestamp = screen.getByText(/2024/);
+    expect(timestamp.textContent).not.toMatch(/\b(AM|PM)\b/i);
+    expect(timestamp.textContent).toMatch(/10:00/);
   });
 
   it("calls retry when the retry button is clicked", () => {
@@ -65,13 +71,33 @@ describe("FailedTranscriptionList", () => {
     expect(mockHook.dismiss).toHaveBeenCalledWith("f1");
   });
 
-  it("surfaces a hook error", async () => {
+  it("surfaces a load error inside a card", async () => {
     mockHook.error = "Retry failed: boom";
     render(<FailedTranscriptionList />);
 
     await waitFor(() => {
-      expect(screen.getByText("Retry failed: boom")).toBeInTheDocument();
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("Retry failed: boom");
+      expect(alert).toHaveClass("failed-transcription-card");
     });
+  });
+
+  it("renders a retry failure inside the affected card without a stray line", () => {
+    mockHook.items = [sampleItem];
+    mockHook.error = "Transcription failed: API key not configured";
+    mockHook.errorId = "f1";
+
+    render(<FailedTranscriptionList />);
+
+    const errors = screen.getAllByText(
+      "Transcription failed: API key not configured"
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toHaveClass("error-text");
+    expect(errors[0].closest(".failed-transcription-card")).toBeInTheDocument();
+    expect(
+      screen.queryByText("API key not configured")
+    ).not.toBeInTheDocument();
   });
 
   it("disables the retry button while retrying", () => {

@@ -13,7 +13,16 @@ import "../styles/history.css";
 
 function HistoryPage() {
   const { t } = useTranslation();
-  const { entries, loading, error, reload, clear } = useHistory(100);
+  const {
+    entries,
+    loading,
+    error,
+    reload,
+    clear,
+    deleteEntry,
+    deletingId,
+    deleteErrors,
+  } = useHistory(100);
   const [search, setSearch] = useState("");
   const [setupNeeded, setSetupNeeded] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -56,11 +65,13 @@ function HistoryPage() {
     };
   }, []);
 
+  const trimmedSearch = search.trim();
+  const isSearching = trimmedSearch.length > 0;
   const filteredEntries = useMemo(() => {
-    if (!search.trim()) return entries;
-    const query = search.toLowerCase();
+    if (!trimmedSearch) return entries;
+    const query = trimmedSearch.toLowerCase();
     return entries.filter((e) => e.text.toLowerCase().includes(query));
-  }, [entries, search]);
+  }, [entries, trimmedSearch]);
 
   const handleClear = async () => {
     setConfirmingClear(false);
@@ -74,7 +85,12 @@ function HistoryPage() {
           <div>
             <h1 className="page-title">{t("history.title")}</h1>
             <p className="page-description">
-              {t("history.description", { count: entries.length })}
+              {isSearching
+                ? t("history.filteredDescription", {
+                    shown: filteredEntries.length,
+                    count: entries.length,
+                  })
+                : t("history.description", { count: entries.length })}
             </p>
           </div>
           <div className="page-header-actions">
@@ -93,8 +109,8 @@ function HistoryPage() {
         </div>
       </header>
 
-      <FailedTranscriptionList />
-
+      {/* Known env caveat: intermittent History-search focus blackout on
+          WebKitGTK/X11 is not addressed here; verify on a composited desktop. */}
       <div className="history-search">
         <input
           type="text"
@@ -105,8 +121,10 @@ function HistoryPage() {
         />
       </div>
 
-      <AsyncContent loading={loading} error={error}>
-        {entries.length === 0 && !search.trim() && setupNeeded ? (
+      <FailedTranscriptionList />
+
+      <AsyncContent loading={loading} error={error} loadingText={t("common.loading")}>
+        {entries.length === 0 && !isSearching && setupNeeded ? (
           <div className="history-empty" data-testid="history-setup-guidance">
             <p>{t("history.setupEmpty")}</p>
             <p className="empty-hint">{t("history.setupEmptyHint")}</p>
@@ -119,7 +137,14 @@ function HistoryPage() {
             </Link>
           </div>
         ) : (
-          <HistoryList entries={filteredEntries} onCopy={copy} />
+          <HistoryList
+            entries={filteredEntries}
+            onCopy={copy}
+            onDelete={deleteEntry}
+            searchQuery={search}
+            deletingId={deletingId}
+            deleteErrors={deleteErrors}
+          />
         )}
       </AsyncContent>
 

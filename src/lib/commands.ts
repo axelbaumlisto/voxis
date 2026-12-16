@@ -244,6 +244,10 @@ export async function clearHistory(): Promise<void> {
   return invoke("clear_history");
 }
 
+export async function deleteHistoryEntry(id: number): Promise<void> {
+  return invoke("delete_history_entry", { id });
+}
+
 // =============================================================================
 // Dictionary Commands
 // =============================================================================

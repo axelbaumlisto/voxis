@@ -90,7 +90,11 @@ test.describe("History Page", () => {
     const searchInput = page.locator('input[placeholder*="Search"]');
     await searchInput.fill("xyz123nonexistent");
 
-    await expect(page.locator("text=No transcriptions yet.")).toBeVisible();
+    await expect(
+      page.locator('text=No results for "xyz123nonexistent"')
+    ).toBeVisible();
+    await expect(page.locator("text=No transcriptions yet.")).toBeHidden();
+    await expect(page.locator("text=Showing 0 of 3 entries")).toBeVisible();
   });
 
   test("has copy button for each entry", async ({ page }) => {

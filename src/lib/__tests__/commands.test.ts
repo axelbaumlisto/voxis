@@ -16,6 +16,7 @@ import {
   getHistory,
   addHistoryEntry,
   clearHistory,
+  deleteHistoryEntry,
   // Dictionary
   getDictionary,
   addDictionaryEntry,
@@ -208,6 +209,19 @@ describe("commands.ts", () => {
       it("handles errors", async () => {
         mockInvoke.mockRejectedValueOnce(new Error("Permission denied"));
         await expect(clearHistory()).rejects.toThrow("Permission denied");
+      });
+    });
+
+    describe("deleteHistoryEntry", () => {
+      it("calls invoke with id", async () => {
+        mockInvoke.mockResolvedValueOnce(undefined);
+        await deleteHistoryEntry(42);
+        expect(mockInvoke).toHaveBeenCalledWith("delete_history_entry", { id: 42 });
+      });
+
+      it("handles errors", async () => {
+        mockInvoke.mockRejectedValueOnce(new Error("Entry not found"));
+        await expect(deleteHistoryEntry(999)).rejects.toThrow("Entry not found");
       });
     });
   });

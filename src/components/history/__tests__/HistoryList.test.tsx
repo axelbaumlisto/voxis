@@ -27,9 +27,13 @@ const mockEntries: HistoryEntry[] = [
   },
 ];
 
+const noop = () => {};
+
 describe("HistoryList", () => {
   it("renders all entries", () => {
-    render(<HistoryList entries={mockEntries} onCopy={() => {}} />);
+    render(
+      <HistoryList entries={mockEntries} onCopy={noop} onDelete={noop} />
+    );
 
     expect(screen.getByText("First transcription")).toBeInTheDocument();
     expect(screen.getByText("Second transcription")).toBeInTheDocument();
@@ -37,7 +41,7 @@ describe("HistoryList", () => {
   });
 
   it("shows empty state when no entries", () => {
-    render(<HistoryList entries={[]} onCopy={() => {}} />);
+    render(<HistoryList entries={[]} onCopy={noop} onDelete={noop} />);
 
     expect(screen.getByText("No transcriptions yet.")).toBeInTheDocument();
     expect(
@@ -45,9 +49,27 @@ describe("HistoryList", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows a distinct no-results state when filtering yields nothing", () => {
+    render(
+      <HistoryList
+        entries={[]}
+        onCopy={noop}
+        onDelete={noop}
+        searchQuery="zzz"
+      />
+    );
+
+    expect(screen.getByTestId("history-no-results")).toHaveTextContent(
+      'No results for "zzz"'
+    );
+    expect(screen.queryByText("No transcriptions yet.")).not.toBeInTheDocument();
+  });
+
   it("calls onCopy with correct text when copy is clicked", () => {
     const handleCopy = vi.fn();
-    render(<HistoryList entries={mockEntries} onCopy={handleCopy} />);
+    render(
+      <HistoryList entries={mockEntries} onCopy={handleCopy} onDelete={noop} />
+    );
 
     const copyButtons = screen.getAllByRole("button", { name: /copy/i });
 
@@ -61,7 +83,9 @@ describe("HistoryList", () => {
   });
 
   it("renders entries in order", () => {
-    render(<HistoryList entries={mockEntries} onCopy={() => {}} />);
+    render(
+      <HistoryList entries={mockEntries} onCopy={noop} onDelete={noop} />
+    );
 
     const texts = screen.getAllByText(/transcription/i);
     expect(texts[0]).toHaveTextContent("First transcription");
@@ -71,7 +95,7 @@ describe("HistoryList", () => {
 
   it("has correct css class for list container", () => {
     const { container } = render(
-      <HistoryList entries={mockEntries} onCopy={() => {}} />
+      <HistoryList entries={mockEntries} onCopy={noop} onDelete={noop} />
     );
 
     expect(container.querySelector(".history-list")).toBeInTheDocument();
@@ -79,14 +103,20 @@ describe("HistoryList", () => {
 
   it("has correct css class for empty state", () => {
     const { container } = render(
-      <HistoryList entries={[]} onCopy={() => {}} />
+      <HistoryList entries={[]} onCopy={noop} onDelete={noop} />
     );
 
     expect(container.querySelector(".history-empty")).toBeInTheDocument();
   });
 
   it("renders single entry correctly", () => {
-    render(<HistoryList entries={[mockEntries[0]]} onCopy={() => {}} />);
+    render(
+      <HistoryList
+        entries={[mockEntries[0]]}
+        onCopy={noop}
+        onDelete={noop}
+      />
+    );
 
     expect(screen.getByText("First transcription")).toBeInTheDocument();
     expect(screen.queryByText("Second transcription")).not.toBeInTheDocument();

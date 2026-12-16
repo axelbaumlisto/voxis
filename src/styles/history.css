@@ -71,7 +71,7 @@
 
 .history-entry-language,
 .history-entry-duration {
-  font-size: var(--font-xs);
+  font-size: var(--font-sm);
   padding: 1px 4px;
   background: var(--bg-panel);
   color: var(--fg-muted);
@@ -112,6 +112,17 @@
   background: var(--bg-panel);
 }
 
+.history-entry-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.history-entry-delete-error {
+  margin-top: var(--spacing-xs);
+  color: var(--error);
+  font-size: var(--font-sm);
+}
+
 .history-entry.selected .history-entry-actions button {
   background: rgba(0, 0, 0, 0.2);
   border-color: rgba(0, 0, 0, 0.3);
@@ -147,7 +158,6 @@
   margin-bottom: 8px;
 }
 
-.failed-transcription-list .error-text,
 .failed-transcription-card .error-text {
   color: var(--error);
   margin: 0 0 8px 0;

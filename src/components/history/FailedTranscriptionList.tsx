@@ -1,16 +1,19 @@
 import { useTranslation } from "react-i18next";
 import { useFailedTranscriptions } from "../../hooks/useFailedTranscriptions";
+import { formatTimestamp } from "./HistoryEntry";
 
 /**
  * SRP: renders the list of failed transcriptions with retry/dismiss actions.
  *
  * Relocated from the (deleted) home page so the failed-transcription recovery
- * flow lives alongside History. HistoryPage renders this above its list.
- * Surfaces hook errors (retry/dismiss failures) instead of swallowing them.
+ * flow lives alongside History. HistoryPage renders this below the search field.
+ * Action errors (retry/dismiss) are shown inside the affected card so there is
+ * no stray red line outside/above the cards; load errors render in a card too.
  */
 function FailedTranscriptionList() {
   const { t } = useTranslation();
-  const { items, retry, dismiss, retrying, error } = useFailedTranscriptions();
+  const { items, retry, dismiss, retrying, error, errorId } =
+    useFailedTranscriptions();
 
   if (!items || (items.length === 0 && !error)) {
     return null;
@@ -18,10 +21,26 @@ function FailedTranscriptionList() {
 
   return (
     <div className="failed-transcription-list">
-      {error && <p className="error-text">{error}</p>}
+      {error && !errorId && (
+        <div className="failed-transcription-card" role="alert">
+          <p className="error-text">{error}</p>
+        </div>
+      )}
       {items.map((item) => (
         <div className="failed-transcription-card" key={item.id}>
-          <p className="error-text">{item.error}</p>
+          <div className="history-entry-header">
+            <span className="history-entry-timestamp">
+              {formatTimestamp(item.timestamp)}
+            </span>
+            <div className="history-entry-meta">
+              {item.provider && (
+                <span className="history-entry-language">{item.provider}</span>
+              )}
+            </div>
+          </div>
+          <p className="error-text">
+            {errorId === item.id && error ? error : item.error}
+          </p>
           {item.whisper_text && (
             <p className="whisper-text">{item.whisper_text}</p>
           )}
