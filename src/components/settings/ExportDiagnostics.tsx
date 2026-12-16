@@ -8,8 +8,10 @@
  * and secret values (api_key, LLM provider keys) are never included.
  */
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import FieldWrapper from "./FieldWrapper";
 import { exportDiagnostics } from "../../lib/commands";
+import { describeError } from "../../lib/errors";
 
 export interface ExportDiagnosticsProps {
   label: string;
@@ -20,6 +22,7 @@ export default function ExportDiagnostics({
   label,
   description,
 }: ExportDiagnosticsProps) {
+  const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [path, setPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +35,7 @@ export default function ExportDiagnostics({
       const out = await exportDiagnostics();
       setPath(out);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(describeError(t, e).text);
     } finally {
       setBusy(false);
     }

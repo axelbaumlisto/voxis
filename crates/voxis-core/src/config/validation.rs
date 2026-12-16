@@ -144,6 +144,14 @@ pub struct ValidationError {
     pub message: String,
 }
 
+impl ValidationError {
+    /// Internal-safe wire detail (`field: message`) for the structured error
+    /// payload. Validation messages are authored by us (never raw serde/OS).
+    pub fn wire_detail(&self) -> String {
+        format!("{}: {}", self.field, self.message)
+    }
+}
+
 impl std::fmt::Display for ValidationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.field, self.message)
@@ -694,5 +702,15 @@ mod tests {
         let display = format!("{}", err);
         assert!(display.contains("test_field"));
         assert!(display.contains("test message"));
+    }
+
+    #[test]
+    fn test_error_validation_error_wire_detail_mapping() {
+        let err = ValidationError {
+            field: "retention_limit".into(),
+            message: "retention_limit must be at least 1 when retention_period is preserve_limit"
+                .into(),
+        };
+        assert_eq!(err.wire_detail(), format!("{}: {}", err.field, err.message));
     }
 }

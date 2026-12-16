@@ -1,7 +1,7 @@
 //! Recording and transcription-related Tauri commands.
 
 use crate::audio::AudioDevice;
-use crate::error::IntoCommandError;
+use crate::error::{ErrorPayload, IntoCommandError};
 use crate::permissions::{create_permission_checker, Permission, PermissionChecker};
 use crate::transcription::{TranscriptionClient, TranscriptionResult};
 use crate::{AudioState, OrchestratorState, OutputState};
@@ -15,7 +15,13 @@ use crate::permissions::PermissionStatus;
 /// platform-specific `PermissionChecker`.
 fn permission_blocks(status: PermissionStatus) -> Option<String> {
     if status.blocks_start() {
-        Some("Microphone permission required. Please grant access in System Settings.".to_string())
+        Some(
+            ErrorPayload::new(
+                "microphone_permission",
+                "Microphone permission is required",
+            )
+            .to_command_error(),
+        )
     } else {
         None
     }
@@ -141,7 +147,10 @@ pub async fn transcribe_audio(
         pending.take()
     };
 
-    let audio_data = audio_data.ok_or("No audio data to transcribe")?;
+    let audio_data = audio_data.ok_or_else(|| {
+        ErrorPayload::new("transcription_failed", "No audio data to transcribe")
+            .to_command_error()
+    })?;
 
     let client =
         TranscriptionClient::new(&api_key, model.as_deref(), language.as_deref()).cmd_err()?;

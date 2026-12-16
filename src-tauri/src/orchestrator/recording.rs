@@ -8,6 +8,7 @@ use super::{
     TranscriptionQueue,
 };
 use crate::audio::vad::build_vad;
+use crate::error::ErrorPayload;
 use crate::audio::{AudioError, AudioRecorder};
 use crate::config::VadConfig;
 use crate::overlay_native::{OverlayBackend, OverlayState};
@@ -833,7 +834,8 @@ impl RecordingCoordinator {
     }
 
     fn emit_error(&self, error: &str) {
-        if let Err(e) = self.app.emit("error", error) {
+        let payload = ErrorPayload::from_message(error);
+        if let Err(e) = self.app.emit("error", payload) {
             tracing::error!("Failed to emit error: {}", e);
         }
     }

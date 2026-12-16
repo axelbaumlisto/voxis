@@ -434,13 +434,13 @@
 }
 
 button.danger {
-  background-color: var(--error);
-  border-color: var(--error);
-  color: #fff;
+  background-color: var(--error-bg);
+  border-color: var(--error-bg);
+  color: var(--error-on-bg);
 }
 
 button.danger:hover:not(:disabled) {
-  background-color: var(--error);
-  border-color: var(--error);
+  background-color: var(--error-bg);
+  border-color: var(--error-bg);
   opacity: 0.85;
 }

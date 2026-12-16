@@ -122,10 +122,13 @@ pub struct LocalModelError {
 
 impl LocalModelError {
     /// Build an error from a stable code and human-readable fallback message.
+    /// The fallback is sanitized so OS paths/secrets never leak if an unknown
+    /// code reaches the UI's fallback text path.
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        let message = message.into();
         Self {
             code: code.into(),
-            message: message.into(),
+            message: crate::error::sanitize_detail(&message),
         }
     }
 }
@@ -647,11 +650,16 @@ pub(crate) fn run_remove(
 #[specta::specta]
 pub fn local_model_remove(
     id: String,
+    app: AppHandle,
     paths: State<'_, AppPaths>,
     host: State<'_, Arc<LocalModelHost>>,
 ) -> Result<(), LocalModelError> {
     let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
-    run_remove(paths.inner(), &id, unloader)
+    let result = run_remove(paths.inner(), &id, unloader);
+    if result.is_ok() {
+        let _ = app.emit("config-changed", ());
+    }
+    result
 }
 
 /// Core set-active routine, decoupled from Tauri state so it can be
@@ -706,9 +714,14 @@ pub(crate) async fn run_set_active(paths: &AppPaths, id: &str) -> Result<(), Loc
 #[specta::specta]
 pub async fn local_model_set_active(
     id: String,
+    app: AppHandle,
     paths: State<'_, AppPaths>,
 ) -> Result<(), LocalModelError> {
-    run_set_active(paths.inner(), &id).await
+    let result = run_set_active(paths.inner(), &id).await;
+    if result.is_ok() {
+        let _ = app.emit("config-changed", ());
+    }
+    result
 }
 
 #[cfg(test)]
@@ -787,6 +800,17 @@ mod tests {
             LocalModelStatus::Installed { verified: true, .. }
         ));
         assert!(imported.capabilities.translate);
+    }
+
+    #[test]
+    fn test_error_local_model_message_sanitizes_absolute_paths() {
+        let err = LocalModelError::new(
+            "io",
+            "failed to read /Users/alice/.config/voxis/models/foo/manifest.json",
+        );
+        assert_eq!(err.code, "io");
+        assert!(!err.message.contains("/Users/alice"));
+        assert!(err.message.contains("[path]"));
     }
 
     #[test]

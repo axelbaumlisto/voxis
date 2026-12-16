@@ -29,7 +29,7 @@ use crate::diagnostics::{
         ReportedUncleanInput,
     },
 };
-use crate::error::{BoxedIntoCommandError, IntoCommandError};
+use crate::error::ErrorPayload;
 use crate::storage::AppPaths;
 use serde::Deserialize;
 use serde_json::Value;
@@ -44,9 +44,17 @@ use tauri::State;
 #[tauri::command]
 #[specta::specta]
 pub fn export_diagnostics(paths: State<AppPaths>) -> Result<String, String> {
-    let config = super::get_factory(&paths).config().load().cmd_err()?;
+    let config = super::get_factory(&paths)
+        .config()
+        .load()
+        .map_err(|e| diagnostics_error(&e))?;
     let config_dir = paths.config_dir().clone();
-    export_diagnostics_into(&config_dir, &config).cmd_err()
+    export_diagnostics_into(&config_dir, &config).map_err(|e| diagnostics_error(&e))
+}
+
+/// Typed diagnostics-export rejection: never exposes raw OS paths.
+fn diagnostics_error(err: impl std::fmt::Display) -> String {
+    ErrorPayload::new("diagnostics_export", err.to_string()).to_command_error()
 }
 
 /// Return the current local crash-diagnostics evidence without requiring an export.
@@ -472,6 +480,15 @@ mod tests {
         assert!(details.contains("malformed/corrupt"), "{details}");
         assert!(details.contains("heartbeat.json corrupt"), "{details}");
         assert!(details.contains("heartbeat.crashed.json corrupt"), "{details}");
+    }
+
+    #[test]
+    fn test_error_diagnostics_export_maps_code_and_sanitizes() {
+        let raw = diagnostics_error("No such file or directory: /Users/alice/config/diagnostics-export-1");
+        let payload: ErrorPayload = serde_json::from_str(&raw).unwrap();
+        assert_eq!(payload.code, "diagnostics_export");
+        assert!(!payload.detail.contains("/Users/alice"));
+        assert!(payload.detail.contains("[path]"));
     }
 
     #[test]

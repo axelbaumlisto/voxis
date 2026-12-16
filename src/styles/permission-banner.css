@@ -12,9 +12,9 @@
   gap: var(--spacing-sm);
   width: 100%;
   padding: var(--spacing-sm) var(--spacing-md);
-  background: var(--error);
-  border: 1px solid var(--error);
-  color: #fff;
+  background: var(--error-bg);
+  border: 1px solid var(--error-bg);
+  color: var(--error-on-bg);
   font-size: var(--font-md);
   text-align: left;
 }

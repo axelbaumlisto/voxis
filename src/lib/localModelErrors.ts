@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import { sanitizeErrorDetail } from "./errors";
 
 /**
  * Stable error codes returned by `local_model_*` Tauri commands
@@ -52,15 +53,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * Resolve a local-model error to a user-facing, localized string.
  *
- * Backend commands reject with `LocalModelError { code, message }`. When the
- * code has a translation under `settings.localModels.errors.<code>` that
- * phrase is returned; otherwise (unknown code, plain `Error`, string, or any
- * other rejection value) we fall back to the backend message / `String(err)`.
+ * Backend commands reject with `LocalModelError { code, message }` (or the
+ * unified `{ code, detail }` shape). When the code has a translation under
+ * `settings.localModels.errors.<code>` that phrase is returned; otherwise
+ * (unknown code, plain `Error`, string, or any other rejection value) we fall
+ * back to the sanitized backend detail/message.
  */
 export function localModelErrorText(t: TFunction, err: unknown): string {
   if (isRecord(err)) {
     const code = err.code;
-    const message = err.message;
+    const detail =
+      typeof err.detail === "string"
+        ? err.detail
+        : typeof err.message === "string"
+          ? err.message
+          : undefined;
     if (typeof code === "string" && code.length > 0) {
       const key = `settings.localModels.errors.${code}`;
       const translated = t(key);
@@ -68,11 +75,11 @@ export function localModelErrorText(t: TFunction, err: unknown): string {
         return translated;
       }
     }
-    if (typeof message === "string" && message.length > 0) {
-      return message;
+    if (typeof detail === "string" && detail.length > 0) {
+      return sanitizeErrorDetail(detail);
     }
   }
-  if (err instanceof Error) return err.message;
-  if (typeof err === "string") return err;
-  return String(err);
+  if (err instanceof Error) return sanitizeErrorDetail(err.message);
+  if (typeof err === "string") return sanitizeErrorDetail(err);
+  return sanitizeErrorDetail(String(err));
 }

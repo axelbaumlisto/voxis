@@ -1,7 +1,7 @@
 //! Config-related Tauri commands.
 
 use crate::config::AppConfig;
-use crate::error::BoxedIntoCommandError;
+use crate::error::{command_error_from_message, BoxedIntoCommandError, ErrorPayload};
 use crate::storage::AppPaths;
 use crate::{HotkeyState, OrchestratorState};
 use tauri::{AppHandle, Emitter, State};
@@ -46,8 +46,8 @@ pub async fn save_config(
     // Validate before saving
     let errors = crate::config::validate_config(&config);
     if !errors.is_empty() {
-        let error_messages: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
-        return Err(error_messages.join("; "));
+        let detail: Vec<String> = errors.iter().map(|e| e.wire_detail()).collect();
+        return Err(ErrorPayload::new("config_validation", detail.join("; ")).to_command_error());
     }
 
     factory.config().save(&config).cmd_err()?;
@@ -63,7 +63,8 @@ pub async fn save_config(
         &old_config,
         &config,
     )
-    .await?;
+    .await
+    .map_err(|e| command_error_from_message(&e))?;
 
     // Emit config-changed event for UI updates
     if let Err(e) = app.emit("config-changed", ()) {

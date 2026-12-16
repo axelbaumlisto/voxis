@@ -2,6 +2,7 @@
 //!
 //! SRP: This module handles recording state and transitions only.
 
+use crate::error::ErrorPayload;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex;
@@ -145,9 +146,10 @@ impl StateManager {
         }
     }
 
-    /// Emit error to frontend.
+    /// Emit structured error to frontend.
     fn emit_error(&self, error: &str) {
-        if let Err(e) = self.app.emit("error", error) {
+        let payload = ErrorPayload::from_message(error);
+        if let Err(e) = self.app.emit("error", payload) {
             tracing::error!("Failed to emit error: {}", e);
         }
     }

@@ -1,18 +1,22 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getAudioLevel } from "../lib/commands";
+import { normalizeError, type AppErrorPayload } from "../lib/errors";
 import { useTauriEvent } from "./useTauriEvent";
 
 export type RecordingState = "idle" | "recording" | "transcribing" | "error";
+
+export type RecordingError = string | AppErrorPayload | null;
 
 export interface UseRecordingResult {
   state: RecordingState;
   audioLevel: number;
   lastTranscription: string | null;
-  error: string | null;
+  error: RecordingError;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   toggle: () => Promise<void>;
+  clearError: () => void;
 }
 
 /**
@@ -27,7 +31,7 @@ export function useRecording(): UseRecordingResult {
   const [lastTranscription, setLastTranscription] = useState<string | null>(
     null
   );
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<RecordingError>(null);
 
   // Audio level polling interval
   const levelIntervalRef = useRef<number | null>(null);
@@ -56,11 +60,15 @@ export function useRecording(): UseRecordingResult {
   }, []);
 
   // DRY: Use useTauriEvent for cleaner event handling
+  const clearError = useCallback(() => setError(null), []);
+
   useTauriEvent<RecordingState>("state-changed", (newState) => {
     setState(newState);
 
-    // Start/stop level polling based on state
+    // Start/stop level polling based on state. Starting a new recording
+    // clears any stale error from a previous attempt.
     if (newState === "recording") {
+      setError(null);
       startLevelPolling();
     } else {
       stopLevelPolling();
@@ -72,9 +80,32 @@ export function useRecording(): UseRecordingResult {
     setError(null); // Clear error on successful transcription
   });
 
-  useTauriEvent<string>("error", (errorMessage) => {
-    setError(errorMessage);
+  useTauriEvent<unknown>("error", (errorPayload) => {
+    setError(normalizeError(errorPayload));
   });
+
+  // Stale error clearing: provider/model switches save config and emit
+  // `config-changed` (plus the local `config-saved` event from Settings).
+  useTauriEvent<unknown>("config-changed", () => {
+    setError(null);
+  });
+
+  useEffect(() => {
+    const clear = () => setError(null);
+    const clearWhenVisible = () => {
+      if (document.visibilityState === "visible") setError(null);
+    };
+    window.addEventListener("config-saved", clear);
+    // Reopening/showing the window (tray, second launch) focuses or reveals
+    // it; clear errors left over from the previous interaction.
+    window.addEventListener("focus", clear);
+    document.addEventListener("visibilitychange", clearWhenVisible);
+    return () => {
+      window.removeEventListener("config-saved", clear);
+      window.removeEventListener("focus", clear);
+      document.removeEventListener("visibilitychange", clearWhenVisible);
+    };
+  }, []);
 
   // Manual start via command (delegates to orchestrator)
   const start = useCallback(async () => {
@@ -82,7 +113,7 @@ export function useRecording(): UseRecordingResult {
       setError(null);
       await invoke("manual_start_recording");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(normalizeError(err));
     }
   }, []);
 
@@ -91,7 +122,7 @@ export function useRecording(): UseRecordingResult {
     try {
       await invoke("manual_stop_recording");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(normalizeError(err));
     }
   }, []);
 
@@ -113,5 +144,6 @@ export function useRecording(): UseRecordingResult {
     start,
     stop,
     toggle,
+    clearError,
   };
 }

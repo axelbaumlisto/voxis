@@ -1,21 +1,27 @@
 /**
  * Status utilities for recording state display.
  *
- * DRY: Shared by Layout.tsx (status bar)
+ * DRY: Shared by Layout.tsx (status bar). Stale errors never override an
+ * active Recording/Transcribing status; the single error surface strips
+ * prefixes and sanitizes details so the UI never shows `! !` or raw paths.
  */
+
+import { getErrorMessage } from "./errors";
 
 export type RecordingState = "idle" | "recording" | "transcribing";
 
 export interface StatusInfo {
   state: RecordingState;
-  error: string | null;
+  error: unknown;
   hotkey: string;
 }
 
 /**
  * Get CSS class for status bar based on state/error.
+ * Priority: Recording/Transcribing > error > idle.
  */
-export function getStatusClass(state: RecordingState, error: string | null): string {
+export function getStatusClass(state: RecordingState, error: unknown): string {
+  if (state === "recording" || state === "transcribing") return state;
   if (error) return "error";
   return state;
 }
@@ -23,48 +29,36 @@ export function getStatusClass(state: RecordingState, error: string | null): str
 /**
  * Get status text to display.
  * Accepts optional t() function for i18n; falls back to English.
+ * Priority: Recording/Transcribing > error > ready.
  */
 export function getStatusText(info: StatusInfo, t?: (key: string, opts?: Record<string, unknown>) => string): string {
   const { state, error, hotkey } = info;
 
+  if (state === "recording") {
+    return t ? t("status.recording", { hotkey }) : `REC  Recording...  Release ${hotkey} to stop`;
+  }
+
+  if (state === "transcribing") {
+    return t ? t("status.transcribing") : "Transcribing...  Please wait";
+  }
+
   if (error) {
-    return `! ${error}`;
+    return getErrorMessage(error);
   }
 
-  if (t) {
-    switch (state) {
-      case "recording":
-        return t("status.recording", { hotkey });
-      case "transcribing":
-        return t("status.transcribing");
-      default:
-        return t("status.ready", { hotkey });
-    }
-  }
-
-  switch (state) {
-    case "recording":
-      return `REC  Recording...  Release ${hotkey} to stop`;
-    case "transcribing":
-      return "Transcribing...  Please wait";
-    default:
-      return `Ready  Press ${hotkey} to record`;
-  }
+  return t ? t("status.ready", { hotkey }) : `Ready  Press ${hotkey} to record`;
 }
 
 /**
  * Get status icon character.
+ * Priority: Recording/Transcribing > error > idle. Error uses a distinct
+ * cross glyph (never `!`) so the text is not double-prefixed.
  */
-export function getStatusIcon(state: RecordingState, error: string | null): string {
-  if (error) return "!";
-  switch (state) {
-    case "recording":
-      return "\u25CF"; // filled circle
-    case "transcribing":
-      return "\u25D0"; // half circle
-    default:
-      return "\u25CB"; // empty circle
-  }
+export function getStatusIcon(state: RecordingState, error: unknown): string {
+  if (state === "recording") return "\u25CF"; // filled circle
+  if (state === "transcribing") return "\u25D0"; // half circle
+  if (error) return "\u2715"; // multiplication x
+  return "\u25CB"; // empty circle
 }
 
 /**

@@ -14,10 +14,13 @@ describe("status.ts", () => {
   // getStatusClass Tests
   // ===========================================================================
   describe("getStatusClass", () => {
-    it("returns 'error' when error is present", () => {
+    it("returns 'error' when idle with error", () => {
       expect(getStatusClass("idle", "Something went wrong")).toBe("error");
-      expect(getStatusClass("recording", "Error message")).toBe("error");
-      expect(getStatusClass("transcribing", "Failed")).toBe("error");
+    });
+
+    it("prioritizes recording/transcribing over a stale error", () => {
+      expect(getStatusClass("recording", "Error message")).toBe("recording");
+      expect(getStatusClass("transcribing", "Failed")).toBe("transcribing");
     });
 
     it("returns state when no error", () => {
@@ -31,9 +34,28 @@ describe("status.ts", () => {
   // getStatusText Tests
   // ===========================================================================
   describe("getStatusText", () => {
-    it("shows error message when error is present", () => {
-      const info: StatusInfo = { state: "idle", error: "API Error", hotkey: "Ctrl (Right)" };
-      expect(getStatusText(info)).toBe("! API Error");
+    it("shows sanitized error message without '! ' prefix", () => {
+      const info: StatusInfo = { state: "idle", error: "! API Error", hotkey: "Ctrl (Right)" };
+      expect(getStatusText(info)).toBe("API Error");
+    });
+
+    it("sanitizes paths in error detail", () => {
+      const info: StatusInfo = {
+        state: "idle",
+        error: "failed to open /Users/alice/config.db",
+        hotkey: "Ctrl",
+      };
+      expect(getStatusText(info)).not.toContain("/Users/alice");
+      expect(getStatusText(info)).toContain("[path]");
+    });
+
+    it("localizes structured error details", () => {
+      const info: StatusInfo = {
+        state: "idle",
+        error: { code: "cloud_401", detail: "Cloud API rejected the API key" },
+        hotkey: "Ctrl",
+      };
+      expect(getStatusText(info)).toBe("Cloud API rejected the API key");
     });
 
     it("shows recording message with hotkey", () => {
@@ -51,10 +73,14 @@ describe("status.ts", () => {
       expect(getStatusText(info)).toBe("Ready  Press Alt (Right) to record");
     });
 
-    it("error takes precedence over state", () => {
-      const info: StatusInfo = { state: "recording", error: "Connection lost", hotkey: "F12" };
-      expect(getStatusText(info)).toContain("Connection lost");
-      expect(getStatusText(info)).not.toContain("Recording");
+    it("recording/transcribing take precedence over error", () => {
+      const recording: StatusInfo = { state: "recording", error: "Connection lost", hotkey: "F12" };
+      expect(getStatusText(recording)).toContain("Recording");
+      expect(getStatusText(recording)).not.toContain("Connection lost");
+
+      const transcribing: StatusInfo = { state: "transcribing", error: "Connection lost", hotkey: "F12" };
+      expect(getStatusText(transcribing)).toContain("Transcribing");
+      expect(getStatusText(transcribing)).not.toContain("Connection lost");
     });
   });
 
@@ -62,9 +88,14 @@ describe("status.ts", () => {
   // getStatusIcon Tests
   // ===========================================================================
   describe("getStatusIcon", () => {
-    it("returns ! for error", () => {
-      expect(getStatusIcon("idle", "error")).toBe("!");
-      expect(getStatusIcon("recording", "error")).toBe("!");
+    it("returns a distinct cross for error (never '!')", () => {
+      expect(getStatusIcon("idle", "error")).toBe("\u2715");
+      expect(getStatusIcon("idle", "error")).not.toBe("!");
+    });
+
+    it("prioritizes recording/transcribing icons over error", () => {
+      expect(getStatusIcon("recording", "error")).toBe("\u25CF");
+      expect(getStatusIcon("transcribing", "error")).toBe("\u25D0");
     });
 
     it("returns filled circle for recording", () => {

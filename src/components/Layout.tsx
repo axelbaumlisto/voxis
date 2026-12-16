@@ -1,4 +1,4 @@
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useEffect, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useRecordingContext } from "../contexts/RecordingContext";
@@ -11,6 +11,7 @@ import {
   getStatusIcon,
   RecordingState,
 } from "../lib/status";
+import { describeError, errorAction } from "../lib/errors";
 import { getFooterShortcuts } from "../lib/keyboardShortcuts";
 import { useClock } from "../hooks/useClock";
 import { useHotkeyDisplay } from "../hooks/useHotkeyDisplay";
@@ -34,7 +35,8 @@ const navKeys = [
 function Layout() {
   const { t } = useTranslation();
   const location = useLocation();
-  const { state, error, lastTranscription } = useRecordingContext();
+  const navigate = useNavigate();
+  const { state, error, lastTranscription, clearError } = useRecordingContext();
 
   // Use extracted hooks (SRP)
   const currentTime = useClock();
@@ -116,29 +118,78 @@ function Layout() {
     openPermissionSettings(permission);
   }, []);
 
-  // Computed status values using shared utilities
+  // Clear stale errors whenever navigation leaves the current route.
+  useEffect(() => {
+    clearError?.();
+  }, [location.pathname, clearError]);
+
+  // Computed status values using shared utilities. Priority:
+  // Recording/Transcribing > error > idle, shared with SpectrumVisualizer.
   const statusClass = getStatusClass(state as RecordingState, error);
-  const statusText = getStatusText({ state: state as RecordingState, error, hotkey }, t);
+  const errorInfo = error ? describeError(t, error) : null;
+  const statusText =
+    statusClass === "error"
+      ? errorInfo?.text ?? t("errors.unknown")
+      : getStatusText(
+          { state: state as RecordingState, error: null, hotkey },
+          t
+        );
   const statusIcon = getStatusIcon(state as RecordingState, error);
+  const showOpenSettings =
+    statusClass === "error" &&
+    errorInfo !== null &&
+    errorAction(errorInfo.code) === "open_settings";
+  const handleOpenSettings = useCallback(() => {
+    clearError?.();
+    navigate("/settings");
+  }, [clearError, navigate]);
 
   // History is the home page; keep the History tab active on `/` too.
   const isHome = location.pathname === "/";
 
   return (
     <div className="layout">
-      {/* Header - Textual style */}
+      {/* Header - Textual style; single no-reflow error surface lives in the
+          status bar row (one surface, never duplicated in the title row). */}
       <header className="header">
-        <span className="header-title">{t("common.appTitle")}</span>
-        {error && <span className="header-error">{error}</span>}
-        <span className="header-time">{currentTime}</span>
+        <div className="header-row">
+          <span className="header-title">{t("common.appTitle")}</span>
+          <span className="header-time">{currentTime}</span>
+        </div>
+        <div
+          className={`status-bar ${statusClass}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            className={
+              statusClass === "error"
+                ? "status-bar-text header-error"
+                : "status-bar-text"
+            }
+            title={
+              statusClass === "error"
+                ? errorInfo?.detail || statusText
+                : undefined
+            }
+          >
+            <span className="status-bar-icon" aria-hidden="true">
+              {statusIcon}
+            </span>{" "}
+            {statusText}
+          </span>
+          {showOpenSettings && (
+            <button
+              type="button"
+              className="status-bar-action"
+              data-testid="error-open-settings"
+              onClick={handleOpenSettings}
+            >
+              {t("errors.openSettings")}
+            </button>
+          )}
+        </div>
       </header>
-
-      {/* Status Bar */}
-      <div className={`status-bar ${statusClass}`}>
-        <span>
-          {statusIcon} {statusText}
-        </span>
-      </div>
 
       {/* Permission Banner */}
       <PermissionBanner
@@ -171,7 +222,10 @@ function Layout() {
       </main>
 
       {/* Spectrum Visualizer */}
-      <SpectrumVisualizer mode={error ? "error" : state} useGradient={useGradient} />
+      <SpectrumVisualizer
+        mode={statusClass as "idle" | "recording" | "transcribing" | "error"}
+        useGradient={useGradient}
+      />
 
       {/* Footer - Generated from shortcuts registry (OCP) */}
       <footer className="footer">

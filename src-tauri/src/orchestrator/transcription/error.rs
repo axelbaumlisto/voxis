@@ -1,3 +1,4 @@
+use crate::error::ErrorPayload;
 use crate::orchestrator::state::RecordingState;
 use crate::overlay_native::{OverlayBackend, OverlayState};
 use std::sync::Arc;
@@ -18,7 +19,8 @@ pub async fn handle_transcription_error(
     reset_to_idle: bool,
 ) {
     tracing::error!("{}", message);
-    let _ = ctx.app.emit("error", message);
+    let payload = ErrorPayload::from_message(message);
+    let _ = ctx.app.emit("error", payload);
     let mut s = ctx.state.lock().await;
     *s = RecordingState::Error;
     let _ = ctx.app.emit("state-changed", RecordingState::Error);
