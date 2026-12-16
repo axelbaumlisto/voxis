@@ -158,6 +158,18 @@ for local models:
 
 ---
 
+
+### Linux standalone binary note
+
+The bare `voxis-linux-x64-gui` release asset is a single executable: it looks
+for its bundled resources (`resources/silero_vad_v4.onnx`,
+`resources/THIRD_PARTY_NOTICES.md`) next to itself or in the installed
+`/usr/lib/Voxis/resources/` layout. Run standalone without a `resources/`
+folder, the app still works (local transcription via GigaAM/Whisper is
+unaffected) but Silero VAD logs a warning and falls back to no VAD. The
+`.deb` and `.rpm` packages (and the macOS/Windows installers) ship the
+resources directory automatically.
+
 ## Bundled model catalog
 
 The catalog is embedded in `voxis-core` (`transcription/local/catalog.json`,
