@@ -1,3 +1,14 @@
+## v0.2.1 (Voxis desktop)
+
+### Fixed
+- **macOS build / Homebrew tap restored for 0.2.0's local-ASR release.** The
+  v0.2.0 tag shipped without the signed macOS DMG and bare arm64 binary (and
+  therefore without the Homebrew formula bump) because `tauri build` refused
+  the mismatched `tauri-plugin-dialog` Rust crate 2.8.4 vs npm
+  `@tauri-apps/plugin-dialog` 2.9.0. The JS package is pinned to **2.8.4** to
+  match the crate; the full release (Linux, Windows, signed/notarized macOS
+  DMG + tar.gz, Homebrew tap 0.2.1) is published from this tag.
+
 ## v0.2.0 (Voxis desktop)
 
 ### Added
