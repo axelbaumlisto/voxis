@@ -1,5 +1,7 @@
 # План исправлений v2 — Voxis Settings redesign + UI/UX audit (после areview r2)
 
+> Уточнения и решённые противоречия v3 (areview round 3) — в `FIX_PLAN_TASKS.md` / `.pi/plans/settings-ui-fixes.md`; при расхождениях приоритет у v3.
+
 Источники: `research/settings-redesign/SYNTHESIS.md`, `research/ui-audit/UI_AUDIT_SYNTHESIS.md`,
 Arch-аудит A/B/C, **areview round 2 с реальными кликами в контейнерах**:
 `research/ui-audit/reviews/round1/critic_{ux,code,product}.md` (+ их скриншоты).
