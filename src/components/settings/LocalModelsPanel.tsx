@@ -747,7 +747,7 @@ function LocalModelsPanelWithService({
           >
             {t("settings.localModels.importLabel")}
           </label>
-          <div style={{ display: "flex", gap: "0.5rem" }}>
+          <div className="local-models-import-row">
             <input
               id={importInputId}
               type="text"
@@ -756,7 +756,6 @@ function LocalModelsPanelWithService({
               onChange={(e) => setImportSource(e.target.value)}
               placeholder={t("settings.localModels.importPlaceholder")}
               data-testid="local-models-import-input"
-              style={{ flex: 1 }}
             />
             <button
               type="button"
@@ -777,6 +776,12 @@ function LocalModelsPanelWithService({
                 : t("settings.localModels.import")}
             </button>
           </div>
+          <p
+            className="settings-field-description"
+            data-testid="local-models-import-hint"
+          >
+            {t("settings.localModels.importHint")}
+          </p>
           {importError && (
             <p
               role="alert"

@@ -18,6 +18,7 @@ function SwitchField({
       label={label}
       description={description}
       className="settings-field-switch"
+      clickableRow
     >
       <SwitchControl label={label} checked={checked} onChange={onChange} />
     </FieldWrapper>
@@ -31,7 +32,7 @@ function SwitchControl({
 }: Pick<SwitchFieldProps, "label" | "checked" | "onChange">) {
   const id = useFieldControlId();
   return (
-    <label className="switch">
+    <span className="switch">
       <input
         id={id}
         type="checkbox"
@@ -40,7 +41,7 @@ function SwitchControl({
         onChange={(e) => onChange(e.target.checked)}
       />
       <span className="switch-slider" />
-    </label>
+    </span>
   );
 }
 

@@ -823,6 +823,31 @@ describe("LocalModelsPanel", () => {
     });
   });
 
+  it("documents the folder-picker Ctrl+L workaround and imports a pasted path", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [];
+      if (cmd === "local_model_import") return undefined;
+      return undefined;
+    });
+
+    renderPanel();
+    const input = await screen.findByTestId("local-models-import-input");
+    expect(screen.getByTestId("local-models-import-hint")).toHaveTextContent(
+      en.settings.localModels.importHint
+    );
+
+    // Native GTK Ctrl+L can leave the dialog with Open disabled; the import
+    // field is the documented keyboard/paste workaround.
+    fireEvent.change(input, { target: { value: "/root/demo-import" } });
+    fireEvent.click(screen.getByTestId("local-models-import-button"));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_import", {
+        source: "/root/demo-import",
+      });
+    });
+  });
+
   it("import shows the localized error for a known code (unsupported architecture)", async () => {
     const backendError =
       "unknown model layout: expected nemo_transducer (encoder*.onnx, decoder*.onnx, joiner*.onnx, tokens.txt) or whisper (*encoder*.onnx, *decoder*.onnx, *tokens*.txt); found: foo.bin";

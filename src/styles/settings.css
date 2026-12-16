@@ -8,6 +8,10 @@
   height: 100%;
   min-height: 0;
   overflow: hidden;
+  /* Metadata/error helper copy must never fall below 12px. The global
+     --font-xs token is 11px; scope the accessible floor to Settings so the
+     rest of the app's type scale stays untouched. */
+  --font-xs: 12px;
 }
 
 .settings-page-header {
@@ -110,6 +114,8 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: var(--spacing-md);
+  /* Cards keep their intrinsic height — no stretched empty borders. */
+  align-items: start;
 }
 
 /* Settings Section - TUI box style */
@@ -153,7 +159,12 @@
   padding: var(--spacing-sm);
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  gap: var(--spacing-xs);
+}
+
+/* Compact provider/model/key rows inside the LLM post-processing card. */
+.settings-llm-card .settings-field {
+  gap: 2px;
 }
 
 .llm-prompt-row {
@@ -164,8 +175,15 @@
 }
 
 .llm-prompt-row select {
-  flex: 1;
-  min-width: 140px;
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.llm-prompt-row button,
+.llm-prompt-manager__toolbar button,
+.llm-prompt-manager__row button {
+  flex: none;
+  white-space: nowrap;
 }
 
 .llm-prompt-manager__toolbar {
@@ -176,8 +194,8 @@
 }
 
 .llm-prompt-manager__toolbar select {
-  flex: 1;
-  min-width: 160px;
+  flex: 1 1 160px;
+  min-width: 0;
 }
 
 .llm-prompt-manager__list {
@@ -223,6 +241,19 @@
   flex-direction: row;
   justify-content: space-between;
   align-items: center;
+  /* Full-row hit target (>=44px tall); the whole row is a <label>. */
+  min-height: 44px;
+  gap: var(--spacing-sm);
+  cursor: pointer;
+}
+
+.settings-field-switch .settings-field-header {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-field-switch .settings-field-label {
+  cursor: pointer;
 }
 
 .settings-field-header {
@@ -237,7 +268,7 @@
 }
 
 .settings-field-description {
-  font-size: var(--font-xs);
+  font-size: var(--font-sm);
   color: var(--fg-muted);
 }
 
@@ -254,6 +285,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 32px;
   font-size: var(--font-sm);
   color: var(--fg);
   cursor: pointer;
@@ -261,8 +293,12 @@
 
 .checkbox-label input[type="checkbox"] {
   margin: 0;
+  padding: 0;
+  width: 20px;
+  height: 20px;
   flex: none;
   cursor: pointer;
+  accent-color: var(--accent);
 }
 
 .settings-field-input {
@@ -279,12 +315,34 @@
   outline: none;
 }
 
+/* Keyboard focus ring (global :focus-visible already exists; these qualified
+   rules prevent element/class :focus resets from suppressing it). */
+.settings-field-input:focus-visible,
+.settings-field select:focus-visible,
+.language-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Read-only display inputs (e.g. LLM API URL) must not look editable. */
+.settings-field-input[readonly] {
+  background: var(--bg-panel);
+  border-style: dashed;
+  color: var(--fg-muted);
+  cursor: default;
+}
+
+.settings-field-input[readonly]:hover,
+.settings-field-input[readonly]:focus {
+  border-color: var(--border);
+}
+
 /* Switch - terminal style toggle */
 .switch {
   position: relative;
   display: inline-block;
-  width: 32px;
-  height: 16px;
+  width: 44px;
+  height: 24px;
   flex-shrink: 0;
 }
 
@@ -309,10 +367,10 @@
 .switch-slider::before {
   position: absolute;
   content: "";
-  height: 10px;
-  width: 10px;
-  left: 2px;
-  bottom: 2px;
+  height: 16px;
+  width: 16px;
+  left: 3px;
+  bottom: 3px;
   background: var(--fg-muted);
   transition: 0.1s;
 }
@@ -323,8 +381,13 @@
 }
 
 .switch input:checked + .switch-slider::before {
-  transform: translateX(16px);
+  transform: translateX(20px);
   background: #000;
+}
+
+.switch input:focus-visible + .switch-slider {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* Password Field */
@@ -342,6 +405,7 @@
   border: 1px solid var(--border);
   color: var(--fg-muted);
   padding: var(--spacing-xs) var(--spacing-sm);
+  min-height: 32px;
   font-size: var(--font-sm);
 }
 
@@ -366,27 +430,38 @@
   outline: none;
 }
 
+.settings-field select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Provider Select */
 .provider-select-wrapper {
   display: flex;
+  align-items: center;
   gap: var(--spacing-xs);
 }
 
 .provider-select-wrapper select {
   flex: 1;
+  min-width: 0;
 }
 
 .provider-action-btn {
   background: var(--bg);
   border: 1px solid var(--border);
   color: var(--fg);
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
   font-size: var(--font-lg);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: none;
 }
 
 .provider-action-btn:hover {
@@ -410,6 +485,7 @@
   color: var(--fg);
   font-size: var(--font-sm);
   padding: 4px 8px;
+  min-height: 32px;
   cursor: pointer;
 }
 
@@ -467,7 +543,12 @@
   color: var(--fg-muted);
   font-size: var(--font-lg);
   cursor: pointer;
-  padding: 0 4px;
+  padding: 0;
+  min-width: 32px;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .modal-close:hover {
@@ -507,6 +588,7 @@
 /* Language selector */
 .language-select {
   padding: 4px 8px;
+  min-height: 32px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
@@ -520,6 +602,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  --font-xs: 12px;
 }
 
 .local-models-list {
@@ -541,7 +624,7 @@
 
 .local-models-disk-usage {
   margin: 0;
-  font-size: var(--font-xs);
+  font-size: var(--font-sm);
   color: var(--fg-muted);
 }
 
@@ -556,7 +639,7 @@
 .local-models-error {
   margin: 0;
   color: var(--error);
-  font-size: var(--font-xs);
+  font-size: var(--font-sm);
 }
 
 .local-models-badge-verified {
@@ -564,14 +647,14 @@
   padding: 0 0.4rem;
   border: 1px solid var(--success, var(--accent));
   color: var(--success, var(--accent));
-  font-size: var(--font-xs);
+  font-size: var(--font-sm);
 }
 
 .local-models-progress {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  font-size: var(--font-xs);
+  font-size: var(--font-sm);
 }
 
 .local-models-progress-track {
@@ -585,6 +668,51 @@
   width: 0;
   height: 100%;
   background: var(--accent);
+}
+
+/* Import row: the path/URL input gets a full row so its placeholder/URL is
+   never squeezed by the two action buttons. */
+.local-models-import-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.local-models-import-row input {
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Every Settings action meets a 32px minimum height (icon buttons also get
+   32px width via their own rules above). */
+.settings-page button {
+  min-height: 32px;
+}
+
+/* Metadata/error helper text floor (>=12px) for inline-styled status lines. */
+.settings-field-error,
+.settings-error,
+.settings-save-reason,
+.settings-validation-summary,
+.local-models-notice,
+.local-models-progress,
+.settings-field-description {
+  font-size: var(--font-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-page *,
+  .settings-page *::before,
+  .settings-page *::after,
+  .settings-field-input,
+  .switch-slider,
+  .switch-slider::before {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 button.danger {

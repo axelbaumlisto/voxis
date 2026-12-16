@@ -75,6 +75,21 @@ export default function LlmPromptManager({
     void refresh();
   }, [refresh]);
 
+  // Modal Escape closes the manager; stop propagation so app-level Escape
+  // shortcuts (close/hide window) do not fire while the modal is open.
+  useEffect(() => {
+    if (!managerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setManagerOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [managerOpen]);
+
   const onSelectActive = async (id: string | null) => {
     try {
       unwrapResult(await commands.setActiveLlmPromptId(id));

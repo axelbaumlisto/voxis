@@ -59,9 +59,9 @@ function ProviderSelect({
   if (loading) {
     return (
       <div className="settings-field">
-        <label className="settings-field-label">
+        <span className="settings-field-label">
           {t("settings.loadingProviders")}
-        </label>
+        </span>
       </div>
     );
   }

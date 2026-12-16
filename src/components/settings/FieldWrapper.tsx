@@ -4,6 +4,8 @@ interface FieldWrapperProps {
   label: string;
   description?: string;
   className?: string;
+  /** Render the whole field as a single clickable <label> row (switches). */
+  clickableRow?: boolean;
   children: React.ReactNode;
 }
 
@@ -30,23 +32,40 @@ function FieldWrapper({
   label,
   description,
   className,
+  clickableRow = false,
   children,
 }: FieldWrapperProps) {
   const id = useId();
-  return (
-    <div className={`settings-field ${className ?? ""}`}>
-      <div className="settings-field-header">
-        <label className="settings-field-label" htmlFor={id}>
-          {label}
-        </label>
+  const wrapperClass = `settings-field ${className ?? ""}`;
+  // Inside a clickable-row <label>, keep header content phrasing-safe (span)
+  // so the whole row remains valid label content.
+  const HeaderTag = clickableRow ? "span" : "div";
+  const content = (
+    <>
+      <HeaderTag className="settings-field-header">
+        {clickableRow ? (
+          <span className="settings-field-label">{label}</span>
+        ) : (
+          <label className="settings-field-label" htmlFor={id}>
+            {label}
+          </label>
+        )}
         {description && (
           <span className="settings-field-description">{description}</span>
         )}
-      </div>
+      </HeaderTag>
       <FieldControlIdContext.Provider value={id}>
         {children}
       </FieldControlIdContext.Provider>
-    </div>
+    </>
+  );
+  // Clickable rows wrap the whole field in a <label> so the label, description
+  // and switch share one large hit target. Inner switch controls must not be
+  // nested <label> elements.
+  return clickableRow ? (
+    <label className={wrapperClass}>{content}</label>
+  ) : (
+    <div className={wrapperClass}>{content}</div>
   );
 }
 

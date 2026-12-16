@@ -150,6 +150,20 @@ for local models:
   and only fills the field (it does not start the import); cancelling
   leaves the field unchanged, and picker errors surface in the import
   error line.
+- **Folder picker caveat (Linux/GTK).** The directory picker is the OS-native
+  GTK dialog, so it keeps the system theme (it does not follow Voxis' dark
+  theme). On some minimal GTK setups (observed in the audit container), using
+  the location bar (`Ctrl+L`) and typing a path can leave the listing empty and
+  the **Open** button disabled. This is a known native-dialog limitation; Voxis
+  does not replace it with a custom picker. **Workaround:** paste the absolute
+  folder path directly into the import field (it accepts a folder path or an
+  `https://` manifest URL) and press **Import**, or click **Home** in the
+  picker sidebar and navigate to the folder.
+- **Native controls caveat.** Settings uses native `<select>` elements (for
+  example provider, model, language, position and retention dropdowns). Their
+  popup menus are rendered by the OS/webview and stay OS-themed; they are not
+  custom-styled comboboxes. This is intentional (keyboard/accessibility
+  behaviour and platform integration come for free).
 - **Capability display and gating.** Each card lists the model's languages
   and whether `translate_to_english` is supported; the Settings page uses
   the refreshed model list to gate the language and translate controls to

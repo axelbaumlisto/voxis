@@ -76,7 +76,7 @@ function AlwaysOnMicCheckbox({
 }) {
   const controlId = useFieldControlId();
   return (
-    <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+    <label className="checkbox-label">
       <input
         id={controlId}
         type="checkbox"

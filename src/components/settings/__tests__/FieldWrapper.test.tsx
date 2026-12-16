@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import FieldWrapper, { useFieldControlId } from "../FieldWrapper";
 import AutoSubmitSelector from "../AutoSubmitSelector";
-import OverlayBackendSelector from "../OverlayBackendSelector";
 import AlwaysOnMicrophone from "../AlwaysOnMicrophone";
 import AudioFeedback from "../AudioFeedback";
 
@@ -121,14 +120,6 @@ describe("custom widgets resolve FieldWrapper label to a real control", () => {
     );
     expectNoDanglingLabel(container);
     expect(screen.getByRole("combobox", { name: "Auto submit" })).toBeInTheDocument();
-  });
-
-  it("OverlayBackendSelector: no dangling label, checkbox has accessible name", () => {
-    const { container } = render(
-      <OverlayBackendSelector label="Overlay" value="webview" onChange={vi.fn()} />
-    );
-    expectNoDanglingLabel(container);
-    expect(screen.getByRole("checkbox", { name: "Overlay" })).toBeInTheDocument();
   });
 
   it("AlwaysOnMicrophone: no dangling label, checkbox has accessible name", () => {

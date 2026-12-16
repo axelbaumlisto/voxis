@@ -32,12 +32,8 @@ export default function AudioFeedback({
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <AudioFeedbackToggle label={label} safe={safe} onChange={onChange} />
         <label
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            opacity: safe.enabled ? 1 : 0.5,
-          }}
+          className="checkbox-label"
+          style={{ opacity: safe.enabled ? 1 : 0.5 }}
         >
           <VolumeLabel />
           <input
@@ -85,7 +81,7 @@ function AudioFeedbackToggle({
   const controlId = useFieldControlId();
   return (
     <label
-      style={{ display: "flex", alignItems: "center", gap: 8 }}
+      className="checkbox-label"
       data-testid="audio-feedback-toggle-wrapper"
     >
       <input

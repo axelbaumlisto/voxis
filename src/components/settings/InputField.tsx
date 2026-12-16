@@ -23,10 +23,10 @@ function InputControl(props: {
       onBlur={props.onBlur}
       placeholder={props.placeholder}
       readOnly={props.readonly}
+      aria-readonly={props.readonly || undefined}
       aria-invalid={props.ariaInvalid}
       aria-describedby={props.ariaDescribedBy}
       inputMode={props.inputMode}
-      style={props.readonly ? { opacity: 0.7, cursor: "default" } : undefined}
     />
   );
 }

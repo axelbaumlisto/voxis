@@ -406,7 +406,7 @@ test.describe("Local models settings", () => {
     await gotoSettings(page);
 
     await expect(
-      page.locator(".settings-section-title", { hasText: "Provider" })
+      page.locator(".settings-section-title", { hasText: "Transcription" })
     ).toBeVisible();
     await expect(
       page.locator("label.settings-field-label", {
@@ -477,7 +477,7 @@ test.describe("Local models settings", () => {
     ).toContainText("Languages: ru, en");
     await expect(
       page.getByTestId("local-model-translate-gigaam-v4-rnnt-int8")
-    ).toContainText("Translate to English: not supported");
+    ).toContainText("English translation: not supported");
 
     await expect(
       page.getByTestId("local-model-status-whisper-large-v3-turbo")
