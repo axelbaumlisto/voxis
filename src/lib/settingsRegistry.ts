@@ -38,6 +38,23 @@ export interface SettingsGatingContext {
   activeLocalModel: LocalModelInfo | null;
 }
 
+/**
+ * Whether transcription can actually run with the current config:
+ * cloud requires a non-blank API key; local requires the configured model to
+ * be installed (passed as `activeLocalModel` by the settings/History callers).
+ *
+ * Single source of truth for the first-run setup card, History guidance and
+ * onboarding outcome (DRY: cloud/local semantics live in one place).
+ */
+export function isTranscriptionConfigured(
+  ctx: Pick<SettingsGatingContext, "config" | "activeLocalModel">
+): boolean {
+  if (ctx.config.active_provider === "local") {
+    return ctx.activeLocalModel !== null;
+  }
+  return ctx.config.api_key.trim().length > 0;
+}
+
 export interface SettingDefinition {
   key: string;
   label: string;
@@ -185,7 +202,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     numeric: { min: 0, max: 1000 },
     placeholder: "300",
     description:
-      "Minimum hold time before recording starts. Short presses are treated as key combinations (e.g. AltGr+R).",
+      "Minimum hold time before recording starts. Short presses are treated as key combinations (e.g. Ctrl (Right) + R).",
     descriptionKey: "settings.hotkeyHoldMsDesc",
   },
   {

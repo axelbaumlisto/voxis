@@ -69,6 +69,37 @@ pub(crate) fn stage_to_state(stage: Stage) -> RecordingState {
     }
 }
 
+/// Return the typed unconfigured-provider error for a hotkey press, if any.
+///
+/// Pure decision (device/app free) so the exact code mapping is unit-testable:
+/// - cloud (`active_provider != "local"`) with a blank/whitespace API key →
+///   `missing_api_key`
+/// - local provider whose active model is not installed → `missing_local_model`
+///
+/// Both codes are mapped by T2 to the "Open Settings" action in the single
+/// error surface, so emitting this payload is the whole onboarding outcome.
+pub(crate) fn unconfigured_provider_error(
+    config: &crate::config::AppConfig,
+    local_model_installed: bool,
+) -> Option<ErrorPayload> {
+    if config.active_provider == "local" {
+        if !local_model_installed {
+            return Some(ErrorPayload::new(
+                "missing_local_model",
+                "Local model is not installed",
+            ));
+        }
+        return None;
+    }
+    if config.api_key.trim().is_empty() {
+        return Some(ErrorPayload::new(
+            "missing_api_key",
+            "API key not configured",
+        ));
+    }
+    None
+}
+
 // `StopReason`, `StopDecision`, `PressAction` moved to `voxis_core::guard`
 // in Task 1b (pure enums, no dependencies at all — see that module's doc
 // comment for the full split rationale). The FUNCTIONS below
@@ -262,6 +293,33 @@ impl RecordingCoordinator {
                 return;
             }
             PressAction::Start => {}
+        }
+
+        // Unconfigured first-run outcome: hotkey without a Cloud API key or an
+        // installed Local model emits the typed error (with the T2 "Open
+        // Settings" action) instead of recording audio that could never be
+        // transcribed. Decided before press_enter so it never occupies the
+        // in-flight press/release slot.
+        let local_model_installed = early_config.active_provider == "local"
+            && self
+                .app
+                .try_state::<Arc<crate::transcription::LocalModelHost>>()
+                .map(|host| {
+                    host.model_capabilities(&early_config.local_backend)
+                        .is_ok()
+                })
+                .unwrap_or(false);
+        if let Some(payload) =
+            unconfigured_provider_error(&early_config, local_model_installed)
+        {
+            tracing::info!(
+                "on_hotkey_pressed: transcription not configured ({})",
+                payload.code
+            );
+            if let Err(e) = self.app.emit("error", payload) {
+                tracing::error!("Failed to emit error: {}", e);
+            }
+            return;
         }
 
         // ---- Layer 0(a): single-flight admission, as early as possible
@@ -1314,5 +1372,57 @@ mod stop_decision_tests {
         // isn't left mid-cycle (harmless either way, but tidy).
         coord.notify_processing_finished();
         wait_for_coord_stage(&coord, Stage::Idle, "after finish");
+    }
+}
+
+#[cfg(test)]
+mod onboarding_unconfigured_tests {
+    use super::*;
+    use crate::config::AppConfig;
+
+    #[test]
+    fn test_onboarding_unconfigured_hotkey_cloud_missing_api_key() {
+        let config = AppConfig {
+            active_provider: "groq".into(),
+            api_key: "   ".into(),
+            ..AppConfig::default()
+        };
+        let payload = unconfigured_provider_error(&config, false)
+            .expect("blank cloud API key must emit missing_api_key");
+        assert_eq!(payload.code, "missing_api_key");
+        assert_eq!(payload.detail, "API key not configured");
+    }
+
+    #[test]
+    fn test_onboarding_unconfigured_hotkey_cloud_configured() {
+        let config = AppConfig {
+            active_provider: "groq".into(),
+            api_key: "test-key".into(),
+            ..AppConfig::default()
+        };
+        assert!(unconfigured_provider_error(&config, false).is_none());
+    }
+
+    #[test]
+    fn test_onboarding_unconfigured_hotkey_local_missing_model() {
+        let config = AppConfig {
+            active_provider: "local".into(),
+            local_backend: "gigaam-v4-rnnt-int8".into(),
+            ..AppConfig::default()
+        };
+        let payload = unconfigured_provider_error(&config, false)
+            .expect("local provider without installed model must emit missing_local_model");
+        assert_eq!(payload.code, "missing_local_model");
+        assert_eq!(payload.detail, "Local model is not installed");
+    }
+
+    #[test]
+    fn test_onboarding_unconfigured_hotkey_local_installed() {
+        let config = AppConfig {
+            active_provider: "local".into(),
+            local_backend: "gigaam-v4-rnnt-int8".into(),
+            ..AppConfig::default()
+        };
+        assert!(unconfigured_provider_error(&config, true).is_none());
     }
 }

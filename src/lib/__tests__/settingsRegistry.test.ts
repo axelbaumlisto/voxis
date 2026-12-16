@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   SETTINGS_REGISTRY,
   SECTION_KEY_MAP,
+  isTranscriptionConfigured,
   getSections,
   getSettingsBySection,
   SettingDefinition,
@@ -30,6 +31,41 @@ function resolveI18nKey(
 }
 
 describe("settingsRegistry.ts", () => {
+  describe("isTranscriptionConfigured", () => {
+    const cfg = (over: Partial<AppConfig>): AppConfig =>
+      ({ ...mockConfigBase, ...over }) as AppConfig;
+    const mockConfigBase = {
+      active_provider: "groq",
+      api_key: "test-key",
+      local_backend: "gigaam-v4-rnnt-int8",
+    };
+
+    it("cloud is configured only with a non-blank API key", () => {
+      expect(
+        isTranscriptionConfigured({ config: cfg({ api_key: "gsk" }), activeLocalModel: null })
+      ).toBe(true);
+      expect(
+        isTranscriptionConfigured({ config: cfg({ api_key: "" }), activeLocalModel: null })
+      ).toBe(false);
+      expect(
+        isTranscriptionConfigured({ config: cfg({ api_key: "   " }), activeLocalModel: null })
+      ).toBe(false);
+    });
+
+    it("local is configured only when the active model is installed", () => {
+      const local = cfg({ active_provider: "local" });
+      expect(
+        isTranscriptionConfigured({ config: local, activeLocalModel: null })
+      ).toBe(false);
+      expect(
+        isTranscriptionConfigured({
+          config: local,
+          activeLocalModel: { id: "gigaam-v4-rnnt-int8" } as LocalModelInfo,
+        })
+      ).toBe(true);
+    });
+  });
+
   // ===========================================================================
   // Registry Structure Tests
   // ===========================================================================

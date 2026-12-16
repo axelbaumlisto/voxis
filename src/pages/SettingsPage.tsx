@@ -4,11 +4,14 @@ import i18n from "../i18n";
 import { useSettings, useUnsavedChangesGuard } from "../hooks/useSettings";
 import { useAudioDevices } from "../hooks/useAudioDevices";
 import { getConfigValue } from "../lib/config";
-import { LocalModelInfo, listLocalModels } from "../lib/commands";
+import { LocalModelInfo, listLocalModels, saveConfig } from "../lib/commands";
 import type { AppConfig } from "../lib/commands";
+import { describeError } from "../lib/errors";
+import { formatHotkey } from "../lib/status";
 import {
   getSections,
   getSettingsBySection,
+  isTranscriptionConfigured,
   SettingDefinition,
   SettingOption,
   SettingsGatingContext,
@@ -52,6 +55,20 @@ interface FieldError {
   focusable: boolean;
 }
 
+/**
+ * "Run onboarding again" action logic (the visible entry button is added to
+ * Advanced/About by T10). Persists the full config unchanged except
+ * `first_run_completed = false`, then opens the onboarding route.
+ */
+export async function runOnboardingAgain(
+  config: AppConfig,
+  navigate: (path: string) => void
+): Promise<void> {
+  await saveConfig({ ...config, first_run_completed: false });
+  window.dispatchEvent(new CustomEvent("config-saved"));
+  navigate("/onboarding");
+}
+
 function SettingsPage() {
   const { t } = useTranslation();
   const {
@@ -68,6 +85,9 @@ function SettingsPage() {
 
   const { options: audioDeviceOptions, error: audioDeviceError } =
     useAudioDevices(config?.audio_device);
+  const audioDeviceErrorText = audioDeviceError
+    ? describeError(t, audioDeviceError).text
+    : null;
 
   // Raw text drafts for numeric inputs. Valid integers update config as
   // numbers; blank / lone "-" stay transient drafts only (never in AppConfig).
@@ -214,7 +234,12 @@ function SettingsPage() {
   }
 
   // Resolve an i18n key when present, otherwise fall back to the raw string.
-  const resolveLabel = (raw: string, key?: string) => (key ? t(key) : raw);
+  const hotkeyDisplay = formatHotkey(config.hotkey);
+  const resolveLabel = (
+    raw: string,
+    key?: string,
+    vars?: Record<string, unknown>
+  ) => (key ? t(key, vars) : raw);
   // Resolve option labels through t() when an option carries a labelKey.
   const resolveOptions = (options: SettingOption[]): SettingOption[] =>
     options.map((opt) =>
@@ -363,7 +388,9 @@ function SettingsPage() {
     const label = resolveLabel(setting.label, setting.labelKey);
     const description =
       setting.description !== undefined || setting.descriptionKey !== undefined
-        ? resolveLabel(setting.description ?? "", setting.descriptionKey)
+        ? resolveLabel(setting.description ?? "", setting.descriptionKey, {
+            hotkey: hotkeyDisplay,
+          })
         : undefined;
 
     // Handle custom widgets via registry (OCP)
@@ -468,14 +495,14 @@ function SettingsPage() {
             {numericError.message}
           </p>
         )}
-        {setting.key === "audio_device" && audioDeviceError && (
+        {setting.key === "audio_device" && audioDeviceErrorText && (
           <p
             className="settings-field-error"
             role="alert"
             data-testid="audio-device-error"
             style={{ color: "var(--error)" }}
           >
-            {t("settings.audioDevicesUnavailable")}
+            {audioDeviceErrorText}
           </p>
         )}
         {setting.key === "api_url_override" && (
@@ -556,6 +583,19 @@ function SettingsPage() {
         <div className="settings-grid">
           {getSections().map((section) => (
             <Section key={section} sectionKey={section} title={section}>
+              {section === "Provider" &&
+                !isTranscriptionConfigured(gatingCtx) && (
+                  <div
+                    className="settings-setup-card"
+                    role="status"
+                    data-testid="settings-setup-card"
+                  >
+                    <p>{t("settings.setupCardTitle")}</p>
+                    <p className="settings-setup-card-body">
+                      {t("settings.setupCardBody")}
+                    </p>
+                  </div>
+                )}
               {getSettingsBySection(section).map(renderSettingField)}
             </Section>
           ))}

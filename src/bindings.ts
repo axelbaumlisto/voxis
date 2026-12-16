@@ -616,6 +616,22 @@ async markFirstRunComplete() : Promise<Result<null, string>> {
 }
 },
 /**
+ * Real capture probe for the onboarding "Test microphone" button.
+ * 
+ * Opens the system default input device (via cpal) and confirms it exposes a
+ * default input configuration. Returns the same structured `{ code, detail }`
+ * error as every other command (T2): no device / unusable device maps to
+ * `no_audio_device`, denied permission to `microphone_permission`.
+ */
+async onboardingProbeCapture() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("onboarding_probe_capture") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Show the overlay window with the given state.
  */
 async showOverlay(state: OverlayState) : Promise<Result<null, string>> {
@@ -1484,6 +1500,13 @@ onset_frames?: number;
 hangover_frames?: number; 
 /**
  * Past frames included when speech starts (captures word beginning).
+ * 
+ * Default `6` (180 ms at 30 ms/frame): Silero's first-window detection
+ * lags the true acoustic onset by ~4 frames and `SmoothedVad` adds
+ * `onset_frames - 1` = 2 more before triggering, so 2 frames of prefill
+ * clipped the first 120–150 ms of speech. 6 frames covers window lag +
+ * onset with margin (measured lost-leading-speech: 0 frames on the
+ * speech fixture, was 4).
  */
 prefill_frames?: number }
 

@@ -37,7 +37,7 @@ fn permission_blocks(status: PermissionStatus) -> Option<String> {
 /// on first use and lets cpal report the actual denial if the user
 /// declines — rather than this pre-check blocking on a status the
 /// platform hasn't determined yet.
-fn check_microphone_permission() -> Result<(), String> {
+pub(crate) fn check_microphone_permission() -> Result<(), String> {
     let checker = create_permission_checker();
     match permission_blocks(checker.check(Permission::Microphone)) {
         Some(msg) => Err(msg),

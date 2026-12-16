@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
-import SettingsPage, { isApiUrlOverrideValid } from "../SettingsPage";
+import SettingsPage, { isApiUrlOverrideValid, runOnboardingAgain } from "../SettingsPage";
 import { mockInvoke, mockConfig } from "../../test/mocks/tauri";
 
 /** Locate the Custom Endpoint URL input via its rendered label. */
@@ -231,7 +231,13 @@ describe("SettingsPage", () => {
   it("surfaces an error hint when audio device enumeration fails", async () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_config") return mockConfig;
-      if (cmd === "list_audio_devices") throw new Error("Permission denied");
+      if (cmd === "list_audio_devices")
+        throw new Error(
+          JSON.stringify({
+            code: "no_audio_device",
+            detail: "Could not list audio devices",
+          })
+        );
       if (cmd === "get_llm_providers") return [];
       if (cmd === "get_visualization_themes") return [];
       return undefined;
@@ -245,7 +251,8 @@ describe("SettingsPage", () => {
 
     const alert = await screen.findByTestId("audio-device-error");
     expect(alert).toHaveAttribute("role", "alert");
-    expect(alert).toHaveTextContent(/audio devices/i);
+    expect(alert).toHaveTextContent(/Could not list audio devices/i);
+    expect(alert).not.toHaveTextContent(/check microphone permission/i);
   });
 
   it("updates nested config value (overlay.enabled)", async () => {
@@ -932,6 +939,72 @@ describe("SettingsPage", () => {
       });
       expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
       expect(screen.getByTestId("settings-dirty")).toBeInTheDocument();
+    });
+  });
+
+  describe("Task 4: first-run setup card + run onboarding again", () => {
+    it("shows the non-modal setup card when cloud API key is missing and hides it once configured", async () => {
+      await renderWithConfig({ ...mockConfig, api_key: "" });
+
+      expect(screen.getByTestId("settings-setup-card")).toHaveTextContent(
+        /Choose how Voxis transcribes/i
+      );
+      expect(screen.getByTestId("settings-setup-card")).toHaveTextContent(
+        /Cloud API key/i
+      );
+      expect(screen.getByTestId("settings-setup-card")).toHaveTextContent(
+        /Local model/i
+      );
+
+      fireEvent.change(getFieldInput("API Key"), {
+        target: { value: "gsk-new-key" },
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("settings-setup-card")).not.toBeInTheDocument();
+      });
+    });
+
+    it("does not show the setup card for a configured cloud profile", async () => {
+      await renderWithConfig({ ...mockConfig, api_key: "gsk-existing" });
+      expect(screen.queryByTestId("settings-setup-card")).not.toBeInTheDocument();
+    });
+
+    it("shows the setup card for a local profile without an installed model", async () => {
+      await renderWithConfig({
+        ...mockConfig,
+        active_provider: "local",
+        local_backend: "gigaam-v4-rnnt-int8",
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("settings-setup-card")).toBeInTheDocument();
+      });
+    });
+
+    it("Hold Threshold copy uses the current configured hotkey (not AltGr)", async () => {
+      await renderWithConfig({ ...mockConfig, hotkey: "alt_r" });
+      await waitFor(() => {
+        expect(screen.getByText(/Hold Threshold/i)).toBeInTheDocument();
+      });
+      expect(screen.getByText(/Alt \(Right\) \+ R/)).toBeInTheDocument();
+      expect(document.body.textContent).not.toMatch(/AltGr/);
+    });
+
+    it("runOnboardingAgain persists the same config with first_run_completed=false and opens onboarding", async () => {
+      const config = {
+        ...mockConfig,
+        first_run_completed: true,
+        api_key: "keep-me",
+      };
+      const navigate = vi.fn();
+      await runOnboardingAgain(config as never, navigate);
+
+      expect(mockInvoke).toHaveBeenCalledWith("save_config", {
+        config: expect.objectContaining({
+          api_key: "keep-me",
+          first_run_completed: false,
+        }),
+      });
+      expect(navigate).toHaveBeenCalledWith("/onboarding");
     });
   });
 

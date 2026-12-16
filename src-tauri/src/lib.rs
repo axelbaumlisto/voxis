@@ -169,6 +169,7 @@ pub fn specta_bindings_builder() -> tauri_specta::Builder<tauri::Wry> {
         crate::commands::local_models::local_model_verify,
         crate::commands::onboarding::is_first_run,
         crate::commands::onboarding::mark_first_run_complete,
+        crate::commands::onboarding::onboarding_probe_capture,
         // overlay
         crate::commands::overlay::show_overlay,
         crate::commands::overlay::hide_overlay,

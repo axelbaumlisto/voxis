@@ -199,6 +199,7 @@ pub fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 
         commands::shortcut_bindings::reset_shortcut_binding,
         commands::onboarding::is_first_run,
         commands::onboarding::mark_first_run_complete,
+        commands::onboarding::onboarding_probe_capture,
         commands::permissions::check_permissions,
         commands::permissions::check_secure_input,
         commands::permissions::open_permission_settings,

@@ -44,7 +44,7 @@ describe("useHotkeyDisplay", () => {
 
     const { result } = renderHook(() => useHotkeyDisplay());
 
-    expect(result.current.hotkey).toBe("Ctrl+R");
+    expect(result.current.hotkey).toBe("Formatted-ctrl_r");
   });
 
   it("returns default on config error", async () => {
@@ -57,8 +57,8 @@ describe("useHotkeyDisplay", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
 
-    // Should still have default hotkey
-    expect(result.current.hotkey).toBe("Ctrl+R");
+    // Should still have default hotkey (formatted through status.formatHotkey)
+    expect(result.current.hotkey).toBe("Formatted-ctrl_r");
   });
 
   it("provides reload function", async () => {

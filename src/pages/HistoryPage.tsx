@@ -1,6 +1,9 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { useHistory } from "../hooks/useHistory";
+import { getConfig, listLocalModels, LocalModelInfo } from "../lib/commands";
+import { isTranscriptionConfigured } from "../lib/settingsRegistry";
 import { useCopyToClipboard } from "../lib/clipboard";
 import AsyncContent from "../components/AsyncContent";
 import HistoryList from "../components/history/HistoryList";
@@ -11,7 +14,45 @@ function HistoryPage() {
   const { t } = useTranslation();
   const { entries, loading, error, reload, clear } = useHistory(100);
   const [search, setSearch] = useState("");
+  const [setupNeeded, setSetupNeeded] = useState(false);
   const { copied, copy } = useCopyToClipboard();
+
+  // First-run guidance: only when there are no transcriptions at all and
+  // transcription is not configured yet (cloud key missing or local model not
+  // installed). Shares the exact same predicate as Settings' setup card.
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const config = await getConfig();
+        let activeLocalModel: LocalModelInfo | null = null;
+        if (config.active_provider === "local") {
+          const models = await listLocalModels();
+          activeLocalModel = Array.isArray(models)
+            ? models.find(
+                (m) =>
+                  m.id === config.local_backend &&
+                  m.status.status === "installed"
+              ) ?? null
+            : null;
+        }
+        if (!cancelled) {
+          setSetupNeeded(
+            !isTranscriptionConfigured({ config, activeLocalModel })
+          );
+        }
+      } catch {
+        if (!cancelled) setSetupNeeded(false);
+      }
+    };
+    void load();
+    const onSaved = () => void load();
+    window.addEventListener("config-saved", onSaved);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("config-saved", onSaved);
+    };
+  }, []);
 
   const filteredEntries = useMemo(() => {
     if (!search.trim()) return entries;
@@ -64,7 +105,21 @@ function HistoryPage() {
       </div>
 
       <AsyncContent loading={loading} error={error}>
-        <HistoryList entries={filteredEntries} onCopy={copy} />
+        {entries.length === 0 && !search.trim() && setupNeeded ? (
+          <div className="history-empty" data-testid="history-setup-guidance">
+            <p>{t("history.setupEmpty")}</p>
+            <p className="empty-hint">{t("history.setupEmptyHint")}</p>
+            <Link
+              to="/settings"
+              className="history-setup-link"
+              data-testid="history-open-settings"
+            >
+              {t("history.openSettings")}
+            </Link>
+          </div>
+        ) : (
+          <HistoryList entries={filteredEntries} onCopy={copy} />
+        )}
       </AsyncContent>
     </div>
   );

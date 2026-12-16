@@ -11,7 +11,8 @@ import { withRetry } from "../lib/retry";
  * @returns Object with hotkey string and reload function
  */
 export function useHotkeyDisplay(): { hotkey: string; reload: () => void } {
-  const [hotkey, setHotkey] = useState("Ctrl+R");
+  // Match the backend default (`ctrl_r`) through the shared formatter.
+  const [hotkey, setHotkey] = useState(() => formatHotkey("ctrl_r"));
 
   const reload = useCallback(async () => {
     try {

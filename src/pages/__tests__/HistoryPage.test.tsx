@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import HistoryPage from "../HistoryPage";
-import { mockInvoke, mockHistoryEntries } from "../../test/mocks/tauri";
+import { mockInvoke, mockHistoryEntries, mockConfig } from "../../test/mocks/tauri";
 
 describe("HistoryPage", () => {
   beforeEach(() => {
@@ -186,6 +187,50 @@ describe("HistoryPage", () => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
     });
 
+    expect(screen.getByText("No transcriptions yet.")).toBeInTheDocument();
+  });
+
+  it("shows first-run setup guidance with a Settings link when unconfigured and empty", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_history") return [];
+      if (cmd === "get_failed_transcriptions") return [];
+      if (cmd === "get_config") return { ...mockConfig, api_key: "" };
+      return undefined;
+    });
+
+    render(
+      <MemoryRouter>
+        <HistoryPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("history-setup-guidance")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("history-setup-guidance")).toHaveTextContent(
+      /No transcriptions yet — finish setup/i,
+    );
+    expect(screen.getByTestId("history-open-settings")).toHaveAttribute(
+      "href",
+      "/settings",
+    );
+    expect(screen.queryByText("No transcriptions yet.")).not.toBeInTheDocument();
+  });
+
+  it("keeps the normal empty state when cloud transcription is configured", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_history") return [];
+      if (cmd === "get_failed_transcriptions") return [];
+      if (cmd === "get_config") return { ...mockConfig, api_key: "gsk-test" };
+      return undefined;
+    });
+
+    render(<HistoryPage />);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("history-setup-guidance")).not.toBeInTheDocument();
     expect(screen.getByText("No transcriptions yet.")).toBeInTheDocument();
   });
 
