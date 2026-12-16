@@ -1323,6 +1323,11 @@ export type LocalModelError = { code: string; message: string }
  */
 export type LocalModelInfo = { id: string; name: string; size_bytes: number; license: string; languages: string[]; capabilities: LocalModelCapabilities; status: LocalModelStatus; is_active: boolean; is_builtin: boolean; 
 /**
+ * True when this id exists in the merged catalog (builtin or cached
+ * remote); optional in TS for compatibility with older fixtures.
+ */
+in_catalog?: boolean; 
+/**
  * True when the merged catalog has a newer remote manifest for this id
  * than the installed version (or the builtin catalog when not installed).
  */

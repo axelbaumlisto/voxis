@@ -183,6 +183,8 @@ export interface LocalModelInfo {
   status: LocalModelStatus;
   is_active: boolean;
   is_builtin: boolean;
+  /** True when the id exists in the merged catalog (builtin or remote). */
+  in_catalog?: boolean;
   update_available: boolean;
 }
 

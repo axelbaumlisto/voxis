@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { useState } from "react";
 import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import { listen } from "@tauri-apps/api/event";
@@ -50,6 +52,7 @@ const gigaamNotInstalled: LocalModelInfo = {
   status: { status: "not_installed" },
   is_active: false,
   is_builtin: true,
+  in_catalog: true,
   update_available: false,
 };
 
@@ -101,6 +104,7 @@ const brokenModel: LocalModelInfo = {
   status: { status: "broken", reason: "sha256 mismatch for 'encoder.onnx'" },
   is_active: false,
   is_builtin: false,
+  in_catalog: false,
   update_available: false,
 };
 
@@ -169,7 +173,7 @@ describe("LocalModelsPanel", () => {
     ).toHaveTextContent("Broken");
     expect(
       screen.getByTestId("local-model-broken-reason-custom-broken")
-    ).toHaveTextContent("sha256 mismatch for 'encoder.onnx'");
+    ).toHaveTextContent(en.settings.localModels.errors.sha_mismatch);
 
     expect(
       screen.getByTestId("local-model-gigaam-v4-rnnt-int8")
@@ -219,7 +223,8 @@ describe("LocalModelsPanel", () => {
     expect(onChange).toHaveBeenCalledWith("active_provider", "groq");
   });
 
-  it("shows a choose-model banner when local is active but no installed model matches", async () => {
+  it("shows a choose-model banner that reflects installed models", async () => {
+    // Nothing installed: tell the user to download one (nothing to choose).
     mockListOnly([gigaamNotInstalled]);
     const first = renderPanel({
       active_provider: "local",
@@ -227,8 +232,28 @@ describe("LocalModelsPanel", () => {
     });
 
     const banner = await screen.findByTestId("local-models-choose-banner");
-    expect(banner).toHaveTextContent(/choose a model/i);
+    expect(banner).toHaveTextContent(
+      en.settings.localModels.chooseModelBannerNoneInstalled
+    );
+    expect(banner).not.toHaveTextContent(/choose a model/i);
     first.unmount();
+
+    // An installed model exists: point at Select, not at downloading again.
+    resetMocks();
+    mockListOnly([gigaamInstalled]);
+    const second = renderPanel({
+      active_provider: "local",
+      local_backend: "legacy-backend",
+    });
+    const installedBanner = await screen.findByTestId(
+      "local-models-choose-banner"
+    );
+    expect(installedBanner).toHaveTextContent(
+      en.settings.localModels.chooseModelBanner
+    );
+    expect(installedBanner).toHaveTextContent(/select an installed model/i);
+    expect(installedBanner).not.toHaveTextContent(/download/i);
+    second.unmount();
 
     // No banner when the active backend is actually installed.
     resetMocks();
@@ -1455,7 +1480,7 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     expect(screen.queryByTestId("local-models-catalog-error")).toBeNull();
   });
 
-  it("localizes catalog refresh failures (catalog_unavailable / catalog_sha_mismatch)", async () => {
+  it("localizes catalog refresh failures without network-blaming copy", async () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "local_models_list") return [gigaamNotInstalled];
       if (cmd === "local_catalog_refresh") {
@@ -1468,13 +1493,588 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     await screen.findByTestId("local-models-list");
     fireEvent.click(screen.getByTestId("local-models-catalog-refresh"));
     const alert = await screen.findByTestId("local-models-catalog-error");
-    expect(alert).toHaveTextContent(/Could not fetch the remote catalog/);
+    expect(alert).toHaveTextContent(
+      en.settings.localModels.errors.catalog_unavailable
+    );
+    expect(alert).not.toHaveTextContent(/internet/i);
     expect(
       screen.queryByTestId("local-models-catalog-notice")
     ).toBeNull();
   });
 });
 
+
+describe("LocalModelsPanel micro-UX (Task 12)", () => {
+  const brokenCatalog: LocalModelInfo = {
+    ...gigaamNotInstalled,
+    status: {
+      status: "broken",
+      reason: "missing file 'encoder.int8.onnx'",
+    },
+  };
+
+  beforeEach(() => {
+    resetMocks();
+    vi.clearAllMocks();
+    setupListen();
+    vi.mocked(open).mockReset();
+    vi.mocked(open).mockResolvedValue(null);
+  });
+
+  it("offers Re-download + Delete on a broken catalog card, Delete only on an imported one, and one primary", async () => {
+    mockListOnly([brokenCatalog, brokenModel]);
+    renderPanel();
+
+    await screen.findByTestId("local-models-list");
+
+    const catalogCard = screen.getByTestId("local-model-gigaam-v4-rnnt-int8");
+    const redownload = within(catalogCard).getByTestId(
+      "local-model-redownload-gigaam-v4-rnnt-int8"
+    );
+    expect(redownload).toHaveTextContent(en.settings.localModels.redownload);
+    expect(
+      within(catalogCard).getByTestId(
+        "local-model-delete-gigaam-v4-rnnt-int8"
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(catalogCard).queryByTestId(
+        "local-model-download-gigaam-v4-rnnt-int8"
+      )
+    ).toBeNull();
+    expect(
+      catalogCard.querySelectorAll("button.primary")
+    ).toHaveLength(1);
+    // Broken reason is localized, not a raw verifier string.
+    expect(
+      screen.getByTestId("local-model-broken-reason-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent(en.settings.localModels.errors.missing_file);
+
+    // Imported/custom broken model: Delete only, no dead Re-download.
+    const customCard = screen.getByTestId("local-model-custom-broken");
+    expect(
+      within(customCard).getByTestId("local-model-delete-custom-broken")
+    ).toBeInTheDocument();
+    expect(
+      within(customCard).queryByTestId("local-model-redownload-custom-broken")
+    ).toBeNull();
+    expect(customCard.querySelectorAll("button.primary")).toHaveLength(0);
+
+    fireEvent.click(redownload);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install", {
+        id: "gigaam-v4-rnnt-int8",
+      });
+    });
+  });
+
+  it("does not show the Broken state next to download progress", async () => {
+    let resolveInstall!: (outcome: LocalModelInstallOutcome) => void;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [brokenCatalog];
+      if (cmd === "local_model_install") {
+        return new Promise<LocalModelInstallOutcome>((resolve) => {
+          resolveInstall = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    fireEvent.click(
+      await screen.findByTestId("local-model-redownload-gigaam-v4-rnnt-int8")
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-progress-gigaam-v4-rnnt-int8")
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId("local-model-status-gigaam-v4-rnnt-int8")
+    ).toHaveTextContent("Downloading");
+    expect(
+      screen.queryByTestId("local-model-broken-reason-gigaam-v4-rnnt-int8")
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("local-model-delete-gigaam-v4-rnnt-int8")
+    ).toBeNull();
+
+    await act(async () => {
+      resolveInstall({ outcome: "cancelled", id: "gigaam-v4-rnnt-int8" });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-broken-reason-gigaam-v4-rnnt-int8")
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("maps raw manifest JSON broken reasons to human localized copy", async () => {
+    mockListOnly([
+      {
+        ...brokenModel,
+        id: "broken-json",
+        name: "broken-json",
+        status: {
+          status: "broken",
+          reason: "invalid manifest JSON: key must be a string at line 1 column 3",
+        },
+      },
+    ]);
+    renderPanel();
+
+    const reason = await screen.findByTestId(
+      "local-model-broken-reason-broken-json"
+    );
+    expect(reason).toHaveTextContent(
+      en.settings.localModels.errors.invalid_manifest
+    );
+    expect(reason).not.toHaveTextContent(/line 1 column/i);
+    expect(reason).not.toHaveTextContent(/serde|JSON/i);
+  });
+
+  it("collapses long language lists to the first three plus +N", async () => {
+    mockListOnly([
+      {
+        ...whisperInstalled,
+        languages: ["ru", "en", "de", "fr", "es", "it"],
+      },
+    ]);
+    renderPanel();
+
+    const languages = await screen.findByTestId(
+      "local-model-languages-whisper-large-v3-turbo-int8"
+    );
+    expect(languages).toHaveTextContent("Languages: ru, en, de +3");
+    expect(languages).not.toHaveTextContent(/fr/);
+    expect(languages).toHaveAttribute("title", "ru, en, de, fr, es, it");
+  });
+
+  it("shows an empty state when no models are available", async () => {
+    mockListOnly([]);
+    renderPanel();
+
+    expect(await screen.findByTestId("local-models-empty")).toHaveTextContent(
+      en.settings.localModels.emptyState
+    );
+  });
+
+  it("computes On disk from Installed.size, not the catalog size_bytes", async () => {
+    mockListOnly([
+      {
+        ...gigaamInstalled,
+        size_bytes: 999_000_000,
+        status: {
+          status: "installed",
+          path: "/tmp/models/gigaam-v4-rnnt-int8",
+          size: 200_000_000,
+          verified: true,
+        },
+      },
+      brokenModel,
+    ]);
+    renderPanel();
+
+    expect(
+      await screen.findByTestId("local-models-disk-usage")
+    ).toHaveTextContent("On disk: 200.0 MB");
+  });
+
+  it("reports an unconfigured catalog honestly and hides the refresh button", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [gigaamNotInstalled];
+      if (cmd === "local_catalog_refresh") {
+        throw mockLocalModelError(
+          "catalog_not_configured",
+          "remote catalog is not configured"
+        );
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    await screen.findByTestId("local-models-list");
+    fireEvent.click(screen.getByTestId("local-models-catalog-refresh"));
+
+    const notice = await screen.findByTestId("local-models-catalog-notice");
+    expect(notice).toHaveTextContent(
+      en.settings.localModels.catalogNotConfigured
+    );
+    expect(notice).toHaveTextContent(/not configured in this build/i);
+    expect(notice).not.toHaveTextContent(/internet/i);
+    expect(screen.queryByTestId("local-models-catalog-refresh")).toBeNull();
+    expect(screen.queryByTestId("local-models-catalog-error")).toBeNull();
+
+    // Sticky not-configured state resets on mode switch like other notices.
+    fireEvent.click(screen.getByTestId("local-models-mode-cloud"));
+    expect(
+      screen.getByTestId("local-models-catalog-refresh")
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("local-models-catalog-notice")).toBeNull();
+  });
+
+  it("shows Importing… without a global 0% progress bar for folder imports", async () => {
+    const importedModel: LocalModelInfo = {
+      ...brokenModel,
+      id: "folder-imported-model",
+      status: {
+        status: "installed",
+        path: "/tmp/models/folder-imported-model",
+        size: 10,
+        verified: true,
+      },
+    };
+    let resolveImport!: (info: LocalModelInfo) => void;
+    let imported = false;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return imported ? [importedModel] : [];
+      if (cmd === "local_model_import") {
+        return new Promise<LocalModelInfo>((resolve) => {
+          resolveImport = (info) => {
+            imported = true;
+            resolve(info);
+          };
+        });
+      }
+      return undefined;
+    });
+
+    render(
+      <LocalModelsProvider>
+        <LocalModelsIndicator />
+        <LocalModelsPanel
+          config={makeConfig()}
+          onChange={vi.fn()}
+          onPersistedConfigChange={vi.fn()}
+        />
+      </LocalModelsProvider>
+    );
+
+    const input = await screen.findByTestId("local-models-import-input");
+    fireEvent.change(input, { target: { value: "/tmp/local-folder-model" } });
+    fireEvent.click(screen.getByTestId("local-models-import-button"));
+
+    const importButton = screen.getByTestId("local-models-import-button");
+    await waitFor(() => {
+      expect(importButton).toBeDisabled();
+      expect(importButton).toHaveTextContent("Importing…");
+    });
+    expect(screen.queryByTestId("local-models-indicator")).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.queryByText(/0%/)).toBeNull();
+
+    await act(async () => {
+      resolveImport(importedModel);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-folder-imported-model")
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("local-models-indicator")).toBeNull();
+  });
+
+  it("disables Verify/Delete while a verification is running", async () => {
+    let resolveVerify!: () => void;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return [gigaamInstalled, whisperInstalled];
+      }
+      if (cmd === "local_model_verify") {
+        return new Promise<void>((resolve) => {
+          resolveVerify = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    renderPanel({
+      active_provider: "local",
+      local_backend: "another-model",
+    });
+    fireEvent.click(
+      await screen.findByTestId(
+        "local-model-verify-whisper-large-v3-turbo-int8"
+      )
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-verify-whisper-large-v3-turbo-int8")
+      ).toBeDisabled();
+    });
+    expect(
+      screen.getByTestId("local-model-delete-whisper-large-v3-turbo-int8")
+    ).toBeDisabled();
+    expect(
+      screen.getByTestId("local-model-delete-gigaam-v4-rnnt-int8")
+    ).toBeDisabled();
+    expect(
+      screen.getByTestId("local-model-select-gigaam-v4-rnnt-int8")
+    ).toBeDisabled();
+
+    await act(async () => {
+      resolveVerify();
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-model-delete-whisper-large-v3-turbo-int8")
+      ).not.toBeDisabled();
+    });
+  });
+
+  it("keeps one primary action per installed card (Select over Update)", async () => {
+    mockListOnly([
+      { ...gigaamInstalled, update_available: true },
+    ]);
+    renderPanel({
+      active_provider: "local",
+      local_backend: "another-model",
+    });
+
+    const card = await screen.findByTestId(
+      "local-model-gigaam-v4-rnnt-int8"
+    );
+    const primaries = card.querySelectorAll("button.primary");
+    expect(primaries).toHaveLength(1);
+    expect(
+      screen.getByTestId("local-model-select-gigaam-v4-rnnt-int8")
+    ).toHaveClass("primary");
+    expect(
+      screen.getByTestId("local-model-update-gigaam-v4-rnnt-int8")
+    ).toHaveClass("secondary");
+  });
+
+  it("localizes import failures for catalog-id collisions, missing paths and raw JSON manifests", async () => {
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "local_models_list") return [];
+      if (cmd === "local_model_import") {
+        const source = (args as { source?: string } | undefined)?.source ?? "";
+        if (source.includes("catalog")) {
+          throw mockLocalModelError(
+            "catalog_id_reserved",
+            "model id belongs to catalog"
+          );
+        }
+        if (source.includes("missing")) {
+          throw mockLocalModelError("path_not_found", "import folder not found");
+        }
+        throw mockLocalModelError(
+          "invalid_manifest",
+          "invalid manifest JSON: key must be a string at line 1 column 3"
+        );
+      }
+      return undefined;
+    });
+
+    renderPanel();
+    const input = await screen.findByTestId("local-models-import-input");
+    const submit = async (source: string, expected: string) => {
+      fireEvent.change(input, { target: { value: source } });
+      fireEvent.click(screen.getByTestId("local-models-import-button"));
+      await waitFor(() => {
+        expect(screen.getByTestId("local-models-import-error")).toHaveTextContent(
+          expected
+        );
+      });
+    };
+
+    await submit("/tmp/catalog-model", en.settings.localModels.errors.catalog_id_reserved);
+    await submit("missing-folder", en.settings.localModels.errors.path_not_found);
+    await submit(
+      "/tmp/bad-json",
+      en.settings.localModels.errors.invalid_manifest
+    );
+    expect(screen.getByTestId("local-models-import-error")).not.toHaveTextContent(
+      /line 1 column/i
+    );
+  });
+
+  it("offers Re-download on a broken remote-only catalog entry (in_catalog, not bundled)", async () => {
+    const remoteCatalogBroken: LocalModelInfo = {
+      ...gigaamNotInstalled,
+      id: "remote-only-model",
+      name: "Remote Only Model",
+      is_builtin: false,
+      in_catalog: true,
+      status: { status: "broken", reason: "missing file 'encoder.onnx'" },
+    };
+    mockListOnly([remoteCatalogBroken]);
+    renderPanel();
+
+    const card = await screen.findByTestId("local-model-remote-only-model");
+    const redownload = within(card).getByTestId(
+      "local-model-redownload-remote-only-model"
+    );
+    expect(redownload).toHaveTextContent(en.settings.localModels.redownload);
+    expect(
+      within(card).getByTestId("local-model-delete-remote-only-model")
+    ).toBeInTheDocument();
+
+    fireEvent.click(redownload);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install", {
+        id: "remote-only-model",
+      });
+    });
+  });
+
+  it("maps unsupported architecture, runtime.provider and non-regular-file broken reasons", async () => {
+    const makeBroken = (id: string, reason: string): LocalModelInfo => ({
+      ...brokenModel,
+      id,
+      name: id,
+      status: { status: "broken", reason },
+    });
+    mockListOnly([
+      makeBroken(
+        "bad-arch",
+        "unsupported architecture 'ctc' (expected one of: nemo_transducer, whisper)"
+      ),
+      makeBroken(
+        "bad-provider",
+        "unsupported runtime.provider 'cuda' (expected 'cpu' or 'coreml')"
+      ),
+      makeBroken("not-file", "file 'encoder.onnx' is not a regular file"),
+    ]);
+    renderPanel();
+
+    expect(
+      await screen.findByTestId("local-model-broken-reason-bad-arch")
+    ).toHaveTextContent(en.settings.localModels.errors.unsupported_architecture);
+    expect(
+      screen.getByTestId("local-model-broken-reason-bad-provider")
+    ).toHaveTextContent(en.settings.localModels.errors.invalid_manifest);
+    expect(
+      screen.getByTestId("local-model-broken-reason-not-file")
+    ).toHaveTextContent(en.settings.localModels.errors.missing_file);
+  });
+
+  it("keeps the global indicator and Cancel visible for a URL import concurrent with a card download", async () => {
+    const importedModel: LocalModelInfo = {
+      ...brokenModel,
+      id: "url-imported-model",
+      name: "URL Imported Model",
+      status: {
+        status: "installed",
+        path: "/tmp/models/url-imported-model",
+        size: 10,
+        verified: true,
+      },
+    };
+    let resolveInstall!: (outcome: LocalModelInstallOutcome) => void;
+    let resolveImport!: (info: LocalModelInfo) => void;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") return [gigaamNotInstalled];
+      if (cmd === "local_model_install") {
+        return new Promise<LocalModelInstallOutcome>((resolve) => {
+          resolveInstall = resolve;
+        });
+      }
+      if (cmd === "local_model_import") {
+        return new Promise<LocalModelInfo>((resolve) => {
+          resolveImport = resolve;
+        });
+      }
+      return undefined;
+    });
+
+    render(
+      <LocalModelsProvider>
+        <LocalModelsIndicator />
+        <LocalModelsPanel
+          config={makeConfig()}
+          onChange={vi.fn()}
+          onPersistedConfigChange={vi.fn()}
+        />
+      </LocalModelsProvider>
+    );
+
+    fireEvent.click(
+      await screen.findByTestId("local-model-download-gigaam-v4-rnnt-int8")
+    );
+    await waitFor(() => {
+      expect(document.body).toHaveClass("local-models-inline-progress");
+    });
+
+    // Start a URL import while the card download is still running.
+    fireEvent.change(screen.getByTestId("local-models-import-input"), {
+      target: { value: "https://example.com/model/manifest.json" },
+    });
+    fireEvent.click(screen.getByTestId("local-models-import-button"));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("local-models-indicator-url-import")
+      ).toBeInTheDocument();
+    });
+    // Both downloads are listed in the global indicator, and because the URL
+    // import has no card row the global indicator must NOT be hidden.
+    expect(
+      screen.getByTestId("local-models-indicator-gigaam-v4-rnnt-int8")
+    ).toBeInTheDocument();
+    expect(document.body).not.toHaveClass("local-models-inline-progress");
+    const cancel = screen.getByTestId(
+      "local-models-indicator-cancel-url-import"
+    );
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("local_model_install_cancel", {
+        id: "url-import",
+      });
+    });
+
+    await act(async () => {
+      resolveInstall({ outcome: "cancelled", id: "gigaam-v4-rnnt-int8" });
+      resolveImport(importedModel);
+    });
+  });
+
+  it("hides the duplicate global bar while card progress is visible and keeps indicator/layout CSS non-shifting", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "local_models_list") {
+        return [
+          {
+            ...gigaamNotInstalled,
+            status: {
+              status: "downloading" as const,
+              bytes: 10,
+              total: 100,
+            },
+          },
+        ];
+      }
+      return undefined;
+    });
+
+    const { unmount } = renderPanel();
+    await screen.findByTestId("local-model-progress-gigaam-v4-rnnt-int8");
+    await waitFor(() => {
+      expect(document.body).toHaveClass("local-models-inline-progress");
+    });
+    unmount();
+    expect(document.body).not.toHaveClass("local-models-inline-progress");
+
+    const css = readFileSync(
+      resolve(process.cwd(), "src/styles/settings.css"),
+      "utf8"
+    );
+    const indicator = css.match(/\.local-models-indicator\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(indicator).toMatch(/position:\s*fixed/);
+    expect(css).toMatch(
+      /body\.local-models-inline-progress \.local-models-indicator\s*\{[^}]*display:\s*none/
+    );
+    const card = css.match(/\.local-models-card\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(card).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(card).toMatch(/height:\s*auto/);
+    expect(card).not.toMatch(/overflow:\s*hidden/);
+    expect(css).toMatch(
+      /\.local-models-languages\s*\{[^}]*white-space:\s*normal/
+    );
+  });
+});
 
 describe("LocalModelsProvider service + global indicator", () => {
   function IndicatorHarness() {
@@ -1755,8 +2355,12 @@ describe("LocalModelsProvider service + global indicator", () => {
     });
 
     // Even with an empty model list, the seeded URL-import placeholder makes
-    // the provider subscribe to progress events.
+    // the provider subscribe to progress events. URL imports have no card row,
+    // so the global indicator must stay visible on Settings (inline-progress
+    // body class must NOT hide it).
     await waitFor(() => expect(progressHandler).not.toBeNull());
+    expect(document.body).not.toHaveClass("local-models-inline-progress");
+    expect(screen.getByTestId("local-models-indicator")).toBeInTheDocument();
     act(() => {
       progressHandler!({
         payload: { id: "url-imported-model", bytes: 250, total: 1_000 },
@@ -1768,6 +2372,7 @@ describe("LocalModelsProvider service + global indicator", () => {
         screen.getByTestId("local-models-indicator-url-imported-model")
       ).toHaveTextContent("Downloading url-imported-model 25%");
     });
+    expect(document.body).not.toHaveClass("local-models-inline-progress");
     // The placeholder row is replaced by the manifest id (no duplicate row).
     expect(
       screen.queryByTestId("local-models-indicator-url-import")

@@ -2,7 +2,11 @@ import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AppConfig, LocalModelInfo } from "../../lib/commands";
-import { localModelErrorText } from "../../lib/localModelErrors";
+import {
+  brokenReasonText,
+  localModelErrorText,
+} from "../../lib/localModelErrors";
+import { parseAppError } from "../../lib/errors";
 import {
   LocalModelsProvider,
   useLocalModelsService,
@@ -34,6 +38,13 @@ function progressPercent(progress: { bytes: number; total: number }): number {
     return 0;
   }
   return Math.min(100, Math.floor((progress.bytes / progress.total) * 100));
+}
+
+/** Collapse long catalog language lists to the first three + "+N". */
+function summarizeLanguages(languages: string[]): string {
+  const visible = languages.slice(0, 3).join(", ");
+  const hidden = languages.length - 3;
+  return hidden > 0 ? `${visible} +${hidden}` : visible;
 }
 
 function withoutKey<T>(record: Record<string, T>, id: string): Record<string, T> {
@@ -75,6 +86,7 @@ function LocalModelsPanelWithService({
   const [catalogChecking, setCatalogChecking] = useState(false);
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogNotConfigured, setCatalogNotConfigured] = useState(false);
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -104,6 +116,9 @@ function LocalModelsPanelWithService({
   const activeModelInstalled = models.some(
     (m) => m.id === activeBackend && m.status.status === "installed"
   );
+  const hasInstalledModels = models.some(
+    (m) => m.status.status === "installed"
+  );
 
   // Revalidate the on-disk model list whenever Settings mounts/remounts or the
   // window regains focus, so external deletions/repairs are reflected without
@@ -127,7 +142,40 @@ function LocalModelsPanelWithService({
 
   const anyInstalling =
     anyDownloading || models.some((m) => m.status.status === "downloading");
+  const anyVerifying = Object.values(verifying).some(Boolean);
+  const anyBusy = anyInstalling || anyVerifying;
 
+  // Only hide the app-wide indicator when EVERY active download has a visible
+  // model card showing that same inline progress. URL imports (and any other
+  // download without a card row, e.g. concurrent with a card download) have no
+  // inline surface, so they keep the global indicator + Cancel visible.
+  const activeDownloadIds = Array.from(
+    new Set([
+      ...Object.keys(downloads),
+      ...models
+        .filter((m) => m.status.status === "downloading")
+        .map((m) => m.id),
+    ])
+  );
+  const visibleCardIds = new Set(models.map((m) => m.id));
+  const hasInlineProgress =
+    isLocalActive &&
+    activeDownloadIds.length > 0 &&
+    activeDownloadIds.every((id) => visibleCardIds.has(id));
+  useEffect(() => {
+    const className = "local-models-inline-progress";
+    if (hasInlineProgress) {
+      document.body.classList.add(className);
+    } else {
+      document.body.classList.remove(className);
+    }
+    return () => {
+      document.body.classList.remove(className);
+    };
+  }, [hasInlineProgress]);
+
+  // "On disk" uses the verified on-disk size reported by Installed { size },
+  // never the catalog's declared size_bytes.
   const installedSize = models.reduce(
     (sum, m) => sum + (m.status.status === "installed" ? m.status.size : 0),
     0
@@ -140,6 +188,7 @@ function LocalModelsPanelWithService({
     setImportError(null);
     setCatalogError(null);
     setCatalogNotice(null);
+    setCatalogNotConfigured(false);
     setConfirmDeleteId(null);
     onChange("active_provider", mode === "local" ? "local" : "groq");
   };
@@ -162,11 +211,12 @@ function LocalModelsPanelWithService({
       }
     } catch (err) {
       if (mounted.current) {
-        setCatalogError(
-          t("settings.localModels.catalogRefreshFailed", {
-            error: localModelErrorText(t, err),
-          })
-        );
+        if (parseAppError(err).code === "catalog_not_configured") {
+          setCatalogNotConfigured(true);
+          setCatalogError(null);
+        } else {
+          setCatalogError(localModelErrorText(t, err));
+        }
       }
     } finally {
       if (mounted.current) {
@@ -353,7 +403,9 @@ function LocalModelsPanelWithService({
             fontSize: "var(--font-sm)",
           }}
         >
-          {t("settings.localModels.chooseModelBanner")}
+          {hasInstalledModels
+            ? t("settings.localModels.chooseModelBanner")
+            : t("settings.localModels.chooseModelBannerNoneInstalled")}
         </p>
       )}
 
@@ -391,6 +443,12 @@ function LocalModelsPanelWithService({
           </p>
         )}
 
+        {!loading && models.length === 0 && !loadError && (
+          <p className="local-models-empty" data-testid="local-models-empty">
+            {t("settings.localModels.emptyState")}
+          </p>
+        )}
+
         <div
           style={{
             display: "flex",
@@ -399,7 +457,7 @@ function LocalModelsPanelWithService({
             flexWrap: "wrap",
           }}
         >
-          {!loading && models.length > 0 && (
+          {!loading && installedSize > 0 && (
             <p
               className="local-models-disk-usage"
               data-testid="local-models-disk-usage"
@@ -409,17 +467,27 @@ function LocalModelsPanelWithService({
               })}
             </p>
           )}
-          <button
-            type="button"
-            className="secondary"
-            data-testid="local-models-catalog-refresh"
-            disabled={catalogChecking || anyInstalling}
-            onClick={() => void handleCheckCatalog()}
-          >
-            {catalogChecking
-              ? t("settings.localModels.catalogChecking")
-              : t("settings.localModels.checkCatalogUpdates")}
-          </button>
+          {catalogNotConfigured ? (
+            <p
+              role="status"
+              className="local-models-notice"
+              data-testid="local-models-catalog-notice"
+            >
+              {t("settings.localModels.catalogNotConfigured")}
+            </p>
+          ) : (
+            <button
+              type="button"
+              className="secondary"
+              data-testid="local-models-catalog-refresh"
+              disabled={catalogChecking || anyBusy}
+              onClick={() => void handleCheckCatalog()}
+            >
+              {catalogChecking
+                ? t("settings.localModels.catalogChecking")
+                : t("settings.localModels.checkCatalogUpdates")}
+            </button>
+          )}
         </div>
 
         {catalogNotice && (
@@ -453,6 +521,8 @@ function LocalModelsPanelWithService({
               const isVerifying = Boolean(verifying[model.id]);
               const isVerified =
                 status.status === "installed" && status.verified;
+              const isBroken = status.status === "broken";
+              const inCatalog = model.in_catalog ?? model.is_builtin;
               const currentProgress =
                 downloads[model.id] ??
                 (isDownloading
@@ -471,7 +541,7 @@ function LocalModelsPanelWithService({
               const isSelected = isLocalActive && activeBackend === model.id;
               const languagesLabel =
                 model.languages.length > 0
-                  ? model.languages.join(", ")
+                  ? summarizeLanguages(model.languages)
                   : t("settings.localModels.noLanguages");
 
               return (
@@ -494,16 +564,17 @@ function LocalModelsPanelWithService({
                       data-testid={`local-model-status-${model.id}`}
                       style={{ fontSize: "var(--font-xs)" }}
                     >
-                      {status.status === "not_installed" &&
-                        t("settings.localModels.statusNotInstalled")}
-                      {status.status === "installed" &&
-                        t("settings.localModels.statusInstalled")}
-                      {status.status === "broken" &&
-                        t("settings.localModels.statusBroken")}
-                      {status.status === "downloading" &&
-                        t("settings.localModels.statusDownloading")}
+                      {isInstalling
+                        ? t("settings.localModels.statusDownloading")
+                        : status.status === "not_installed"
+                          ? t("settings.localModels.statusNotInstalled")
+                          : status.status === "installed"
+                            ? t("settings.localModels.statusInstalled")
+                            : status.status === "broken"
+                              ? t("settings.localModels.statusBroken")
+                              : t("settings.localModels.statusDownloading")}
                     </span>
-                    {isVerified && (
+                    {isVerified && !isInstalling && (
                       <span
                         className="local-models-badge-verified"
                         data-testid={`local-model-verified-${model.id}`}
@@ -511,7 +582,7 @@ function LocalModelsPanelWithService({
                         {t("settings.localModels.verified")}
                       </span>
                     )}
-                    {model.update_available && (
+                    {model.update_available && !isInstalling && (
                       <span
                         className="local-models-badge-update"
                         data-testid={`local-model-update-badge-${model.id}`}
@@ -521,15 +592,18 @@ function LocalModelsPanelWithService({
                     )}
                   </div>
 
-                  {status.status === "broken" && (
+                  {/* A broken card must not show the stale Broken state next
+                      to active download progress: progress supersedes it. */}
+                  {isBroken && !isInstalling && (
                     <span
+                      className="local-models-languages"
                       data-testid={`local-model-broken-reason-${model.id}`}
                       style={{
                         color: "var(--error)",
                         fontSize: "var(--font-xs)",
                       }}
                     >
-                      {status.reason}
+                      {brokenReasonText(t, status.reason)}
                     </span>
                   )}
 
@@ -580,7 +654,13 @@ function LocalModelsPanelWithService({
                     }}
                   >
                     <span
+                      className="local-models-languages"
                       data-testid={`local-model-languages-${model.id}`}
+                      title={
+                        model.languages.length > 0
+                          ? model.languages.join(", ")
+                          : undefined
+                      }
                       style={{
                         color: "var(--fg-muted)",
                         opacity: model.languages.length > 0 ? 1 : 0.5,
@@ -591,6 +671,7 @@ function LocalModelsPanelWithService({
                       })}
                     </span>
                     <span
+                      className="local-models-languages"
                       data-testid={`local-model-translate-${model.id}`}
                       style={{
                         color: "var(--fg-muted)",
@@ -642,36 +723,36 @@ function LocalModelsPanelWithService({
                   )}
 
                   {!isInstalling && (
-                    <div
-                      style={{
-                        display: "flex",
-                        gap: "0.5rem",
-                        flexWrap: "wrap",
-                        marginTop: "0.25rem",
-                      }}
-                    >
-                      {status.status !== "installed" &&
-                        (model.is_builtin ||
-                          status.status === "not_installed") && (
-                          <button
-                            type="button"
-                            className="primary"
-                            data-testid={`local-model-download-${model.id}`}
-                            disabled={anyInstalling}
-                            onClick={() => handleDownload(model)}
-                          >
-                            {model.update_available
-                              ? t("settings.localModels.update")
-                              : t("settings.localModels.download")}
-                          </button>
-                        )}
+                    <div className="local-models-actions">
+                      {status.status === "not_installed" && (
+                        <button
+                          type="button"
+                          className="primary"
+                          data-testid={`local-model-download-${model.id}`}
+                          disabled={anyBusy}
+                          onClick={() => handleDownload(model)}
+                        >
+                          {t("settings.localModels.download")}
+                        </button>
+                      )}
+                      {isBroken && inCatalog && (
+                        <button
+                          type="button"
+                          className="primary"
+                          data-testid={`local-model-redownload-${model.id}`}
+                          disabled={anyBusy}
+                          onClick={() => handleDownload(model)}
+                        >
+                          {t("settings.localModels.redownload")}
+                        </button>
+                      )}
                       {status.status === "installed" &&
                         model.update_available && (
                           <button
                             type="button"
-                            className="primary"
+                            className={isSelected ? "primary" : "secondary"}
                             data-testid={`local-model-update-${model.id}`}
-                            disabled={anyInstalling}
+                            disabled={anyBusy}
                             onClick={() => handleDownload(model)}
                           >
                             {t("settings.localModels.update")}
@@ -690,7 +771,7 @@ function LocalModelsPanelWithService({
                             type="button"
                             className="primary"
                             data-testid={`local-model-select-${model.id}`}
-                            disabled={anyInstalling}
+                            disabled={anyBusy}
                             onClick={() => handleSelect(model.id)}
                           >
                             {t("settings.localModels.select")}
@@ -701,7 +782,7 @@ function LocalModelsPanelWithService({
                           type="button"
                           className="secondary"
                           data-testid={`local-model-verify-${model.id}`}
-                          disabled={anyInstalling || isVerifying}
+                          disabled={anyBusy || isVerifying}
                           onClick={() => handleVerify(model.id)}
                         >
                           {isVerifying
@@ -714,7 +795,7 @@ function LocalModelsPanelWithService({
                           type="button"
                           className="danger"
                           data-testid={`local-model-delete-${model.id}`}
-                          disabled={anyInstalling}
+                          disabled={anyBusy}
                           onClick={() => {
                             clearCardError(model.id);
                             setConfirmDeleteId(model.id);
@@ -805,7 +886,7 @@ function LocalModelsPanelWithService({
           cancelLabel={t("common.cancel")}
           onConfirm={() => void handleDelete(confirmDeleteModel)}
           onCancel={() => setConfirmDeleteId(null)}
-          confirmDisabled={anyInstalling}
+          confirmDisabled={anyBusy}
         />
       )}
     </div>

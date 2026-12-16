@@ -88,7 +88,8 @@ impl CatalogError {
     /// Stable, language-independent error code for the UI/i18n table.
     pub fn code(&self) -> &'static str {
         match self {
-            CatalogError::NotConfigured | CatalogError::Http(_) => "catalog_unavailable",
+            CatalogError::NotConfigured => "catalog_not_configured",
+            CatalogError::Http(_) => "catalog_unavailable",
             CatalogError::InsecureUrl(_) => "insecure_url",
             CatalogError::ShaMismatch { .. } => "catalog_sha_mismatch",
             CatalogError::InvalidManifest(_) => "invalid_manifest",
@@ -667,7 +668,7 @@ mod tests {
     async fn refresh_requires_url_and_sha_and_https_when_enforced() {
         let dir = tempfile::TempDir::new().unwrap();
         let err = refresh_catalog_from("", "", dir.path(), true).await.unwrap_err();
-        assert_eq!(err.code(), "catalog_unavailable");
+        assert_eq!(err.code(), "catalog_not_configured");
 
         let err = refresh_catalog_from(
             "http://example.com/catalog.json",

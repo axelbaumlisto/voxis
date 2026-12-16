@@ -254,24 +254,29 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
 
   const importModel = useCallback(
     async (source: string): Promise<LocalModelInfo | null> => {
-      // URL imports have no row in `local_models_list` while downloading and
-      // their manifest id is unknown until the backend fetches it: seed the
-      // placeholder slot before invoking so the event listener subscribes and
-      // the indicator shows progress + Cancel immediately.
-      activeOps.current.add(URL_IMPORT_SLOT_ID);
-      importId.current = null;
-      setDownloads((prev) =>
-        prev[URL_IMPORT_SLOT_ID]
-          ? prev
-          : {
-              ...prev,
-              [URL_IMPORT_SLOT_ID]: {
-                id: URL_IMPORT_SLOT_ID,
-                bytes: 0,
-                total: 0,
-              },
-            }
-      );
+      // Only URL imports download bytes and have no row in `local_models_list`
+      // while in flight; folder imports are a local copy, so they must not seed
+      // the global download indicator / 0% progress bar.
+      const isUrlImport = source.trim().startsWith("https://");
+      if (isUrlImport) {
+        // Their manifest id is unknown until the backend fetches it: seed the
+        // placeholder slot before invoking so the event listener subscribes and
+        // the indicator shows progress + Cancel immediately.
+        activeOps.current.add(URL_IMPORT_SLOT_ID);
+        importId.current = null;
+        setDownloads((prev) =>
+          prev[URL_IMPORT_SLOT_ID]
+            ? prev
+            : {
+                ...prev,
+                [URL_IMPORT_SLOT_ID]: {
+                  id: URL_IMPORT_SLOT_ID,
+                  bytes: 0,
+                  total: 0,
+                },
+              }
+        );
+      }
       try {
         const info = await importLocalModel(source);
         await refresh();
@@ -286,7 +291,7 @@ export function LocalModelsProvider({ children }: { children: ReactNode }) {
         importId.current = null;
         activeOps.current.delete(URL_IMPORT_SLOT_ID);
         if (realId) activeOps.current.delete(realId);
-        if (mounted.current) {
+        if (mounted.current && isUrlImport) {
           setDownloads((prev) => {
             const next = withoutKey(prev, URL_IMPORT_SLOT_ID);
             return realId ? withoutKey(next, realId) : next;

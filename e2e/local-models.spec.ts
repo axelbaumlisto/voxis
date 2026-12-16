@@ -830,16 +830,18 @@ test.describe("Local models settings", () => {
       page.getByTestId("local-models-indicator-gigaam-v4-rnnt-int8")
     ).toContainText("Downloading GigaAM v4 RNNT int8 75%");
 
-    // Return to Settings: progress is still shown at 75%.
+    // Return to Settings: progress is still shown at 75%, and the inline card
+    // bar replaces the global indicator (no duplicate progress surface).
     await page.locator(".tabs a", { hasText: "Settings" }).click();
     await expect(page).toHaveURL(/\/settings/);
     await expect(
       page.getByTestId("local-model-progress-gigaam-v4-rnnt-int8")
     ).toHaveAttribute("aria-valuenow", "75");
+    await expect(indicator).toBeHidden();
 
-    // Cancel from the indicator reaches the backend for the model id.
+    // Cancel from the inline card progress reaches the backend.
     await page
-      .getByTestId("local-models-indicator-cancel-gigaam-v4-rnnt-int8")
+      .getByTestId("local-model-cancel-gigaam-v4-rnnt-int8")
       .click();
     await expect
       .poll(

@@ -52,6 +52,10 @@ pub struct LocalModelInfo {
     pub capabilities: ModelCapabilities,
     pub status: ModelStatus,
     pub is_builtin: bool,
+    /// True when this id comes from the merged catalog (builtin or cached
+    /// remote), regardless of whether the manifest is bundled. Imported user
+    /// models have `is_builtin = false` and `in_catalog = false`.
+    pub in_catalog: bool,
     /// True when the merged catalog carries a newer remote manifest for this
     /// id than what is currently installed (or the builtin catalog when the
     /// model is not installed).
@@ -87,6 +91,10 @@ impl ModelUnloader for NoopUnloader {
 pub enum StoreError {
     #[error("model not found: {0}")]
     NotFound(String),
+    #[error("import folder not found: {0}")]
+    PathNotFound(String),
+    #[error("import path is not a folder: {0}")]
+    NotADirectory(String),
     #[error("download failed: {0}")]
     Http(String),
     #[error("I/O error: {0}")]
@@ -109,6 +117,8 @@ pub enum StoreError {
     },
     #[error("id already taken: '{0}' (rename the folder or use a different id)")]
     IdCollision(String),
+    #[error("model id '{0}' belongs to the catalog; use Download or Re-download on its catalog card")]
+    CatalogIdReserved(String),
     #[error("invalid model id: '{0}'")]
     InvalidId(String),
     #[error(
@@ -145,6 +155,8 @@ impl StoreError {
     pub fn code(&self) -> &'static str {
         match self {
             StoreError::NotFound(_) => "not_found",
+            StoreError::PathNotFound(_) => "path_not_found",
+            StoreError::NotADirectory(_) => "not_a_directory",
             StoreError::Http(_) => "http",
             StoreError::Io(_) => "io",
             StoreError::Manifest(err) => err.code(),
@@ -152,6 +164,7 @@ impl StoreError {
             StoreError::ShaMismatch { .. } => "sha_mismatch",
             StoreError::SizeMismatch { .. } => "size_mismatch",
             StoreError::IdCollision(_) => "id_taken",
+            StoreError::CatalogIdReserved(_) => "catalog_id_reserved",
             StoreError::InvalidId(_) => "invalid_model_id",
             StoreError::UnknownLayout { .. } => "unsupported_architecture",
             StoreError::InsecureUrl(_) => "insecure_url",
@@ -266,6 +279,7 @@ impl ModelStore {
                 capabilities: cat.capabilities.clone(),
                 status,
                 is_builtin: entry.is_builtin,
+                in_catalog: true,
                 update_available,
             });
         }
@@ -302,6 +316,7 @@ impl ModelStore {
                         capabilities: m.capabilities.clone(),
                         status,
                         is_builtin: false,
+                        in_catalog: false,
                         update_available: false,
                     }
                 }
@@ -316,6 +331,7 @@ impl ModelStore {
                         reason: reason.clone(),
                     },
                     is_builtin: false,
+                    in_catalog: false,
                     update_available: false,
                 },
             };
@@ -382,11 +398,15 @@ impl ModelStore {
     /// Ids that collide with the bundled catalog or an already-installed model
     /// are rejected (catalog shadowing is not allowed).
     pub fn import_folder(&self, src: &Path) -> Result<LocalModelManifest, StoreError> {
-        if !src.is_dir() {
-            return Err(StoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("import folder not found: {}", src.display()),
-            )));
+        let meta = match fs::metadata(src) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(StoreError::PathNotFound(src.display().to_string()));
+            }
+            Err(err) => return Err(StoreError::Io(err)),
+        };
+        if !meta.is_dir() {
+            return Err(StoreError::NotADirectory(src.display().to_string()));
         }
         let manifest_path = src.join("manifest.json");
         let (manifest, explicit_manifest) = if manifest_path.is_file() {
@@ -398,7 +418,10 @@ impl ModelStore {
         };
 
         validate_model_id(&manifest.id)?;
-        if self.catalog_entry(&manifest.id).is_some() || self.dir.join(&manifest.id).exists() {
+        if self.catalog_entry(&manifest.id).is_some() {
+            return Err(StoreError::CatalogIdReserved(manifest.id.clone()));
+        }
+        if self.dir.join(&manifest.id).exists() {
             return Err(StoreError::IdCollision(manifest.id.clone()));
         }
         if explicit_manifest {
@@ -511,7 +534,10 @@ impl ModelStore {
         on_manifest: &(dyn Fn(&LocalModelManifest) -> Result<(), StoreError> + Send + Sync),
     ) -> Result<(), StoreError> {
         validate_model_id(&manifest.id)?;
-        if self.catalog_entry(&manifest.id).is_some() || self.dir.join(&manifest.id).exists() {
+        if self.catalog_entry(&manifest.id).is_some() {
+            return Err(StoreError::CatalogIdReserved(manifest.id.clone()));
+        }
+        if self.dir.join(&manifest.id).exists() {
             return Err(StoreError::IdCollision(manifest.id.clone()));
         }
         for file in &manifest.files {
@@ -1825,6 +1851,14 @@ mod tests {
     #[test]
     fn store_error_codes_are_stable() {
         assert_eq!(StoreError::NotFound("m".into()).code(), "not_found");
+        assert_eq!(
+            StoreError::PathNotFound("/tmp/missing".into()).code(),
+            "path_not_found"
+        );
+        assert_eq!(
+            StoreError::NotADirectory("/tmp/file".into()).code(),
+            "not_a_directory"
+        );
         assert_eq!(StoreError::Http("x".into()).code(), "http");
         assert_eq!(
             StoreError::Io(std::io::Error::other("x")).code(),
@@ -1869,6 +1903,10 @@ mod tests {
             "size_mismatch"
         );
         assert_eq!(StoreError::IdCollision("m".into()).code(), "id_taken");
+        assert_eq!(
+            StoreError::CatalogIdReserved("m".into()).code(),
+            "catalog_id_reserved"
+        );
         assert_eq!(StoreError::InvalidId("Bad".into()).code(), "invalid_model_id");
         assert_eq!(
             StoreError::UnknownLayout {
@@ -3040,10 +3078,11 @@ mod tests {
         }
         let err = store.import_folder(&src).unwrap_err();
         assert!(
-            matches!(&err, StoreError::IdCollision(id) if id == "gigaam-v4-rnnt-int8"),
+            matches!(&err, StoreError::CatalogIdReserved(id) if id == "gigaam-v4-rnnt-int8"),
             "got {err:?}"
         );
-        assert!(err.to_string().contains("id already taken"));
+        assert_eq!(err.code(), "catalog_id_reserved");
+        assert!(err.to_string().contains("catalog"));
 
         // Collision with catalog id via explicit manifest.
         let root2 = tempfile::tempdir().unwrap();
@@ -3060,7 +3099,10 @@ mod tests {
                 .as_bytes(),
         );
         let err = store.import_folder(&src2).unwrap_err();
-        assert!(matches!(err, StoreError::IdCollision(_)), "got {err:?}");
+        assert!(
+            matches!(err, StoreError::CatalogIdReserved(_)),
+            "got {err:?}"
+        );
 
         // Collision with an already-installed model.
         let root3 = tempfile::tempdir().unwrap();
@@ -3091,6 +3133,29 @@ mod tests {
             "got {err:?}"
         );
         assert!(!models.path().join("my-model.tmp").exists());
+    }
+
+    #[test]
+    fn import_folder_reports_missing_and_non_folder_paths_specifically() {
+        let models = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(models.path());
+
+        let missing = models.path().join("does-not-exist");
+        let err = store.import_folder(&missing).unwrap_err();
+        assert!(
+            matches!(&err, StoreError::PathNotFound(path) if path.ends_with("does-not-exist")),
+            "got {err:?}"
+        );
+        assert_eq!(err.code(), "path_not_found");
+
+        let file = models.path().join("not-a-folder.txt");
+        write_file(&file, b"hello");
+        let err = store.import_folder(&file).unwrap_err();
+        assert!(
+            matches!(&err, StoreError::NotADirectory(path) if path.ends_with("not-a-folder.txt")),
+            "got {err:?}"
+        );
+        assert_eq!(err.code(), "not_a_directory");
     }
 
     #[test]
@@ -3437,7 +3502,10 @@ mod tests {
             .import_url_for_test(&format!("{}/collision.json", server.url()))
             .await
             .unwrap_err();
-        assert!(matches!(err, StoreError::IdCollision(_)), "got {err:?}");
+        assert!(
+            matches!(err, StoreError::CatalogIdReserved(_)),
+            "got {err:?}"
+        );
 
         let err = store
             .import_url_for_test(&format!("{}/installed.json", server.url()))
@@ -3699,6 +3767,7 @@ mod tests {
         assert_eq!(listed.len(), catalog.len());
         for entry in &listed {
             assert!(entry.is_builtin);
+            assert!(entry.in_catalog);
             assert_eq!(entry.status, ModelStatus::NotInstalled);
             let cat = catalog.iter().find(|m| m.id == entry.id).unwrap();
             assert_eq!(entry.name, cat.name);
@@ -3754,6 +3823,7 @@ mod tests {
 
         let broken = by_id("broken-json").expect("broken-json listed");
         assert!(!broken.is_builtin);
+        assert!(!broken.in_catalog);
         assert!(matches!(broken.status, ModelStatus::Broken { .. }));
 
         let broken_missing = by_id("broken-missing").expect("broken-missing listed");
@@ -3763,6 +3833,7 @@ mod tests {
 
         let installed = by_id("user-model").expect("user-model listed");
         assert!(!installed.is_builtin);
+        assert!(!installed.in_catalog);
         assert_eq!(
             installed.status,
             ModelStatus::Installed {
@@ -3779,6 +3850,7 @@ mod tests {
             .collect();
         assert_eq!(gigaam_entries.len(), 1);
         assert!(gigaam_entries[0].is_builtin);
+        assert!(gigaam_entries[0].in_catalog);
         assert!(matches!(
             gigaam_entries[0].status,
             ModelStatus::Broken { .. }

@@ -13,6 +13,9 @@ import { sanitizeErrorDetail } from "./errors";
  */
 export const LOCAL_MODEL_ERROR_CODES = [
   "id_taken",
+  "catalog_id_reserved",
+  "path_not_found",
+  "not_a_directory",
   "already_downloading",
   "sha_mismatch",
   "size_mismatch",
@@ -33,6 +36,7 @@ export const LOCAL_MODEL_ERROR_CODES = [
   "verify_failed",
   "import_too_deep",
   "catalog_unavailable",
+  "catalog_not_configured",
   "catalog_sha_mismatch",
   "invalid_model",
   "invalid_input",
@@ -82,4 +86,52 @@ export function localModelErrorText(t: TFunction, err: unknown): string {
   if (err instanceof Error) return sanitizeErrorDetail(err.message);
   if (typeof err === "string") return sanitizeErrorDetail(err);
   return sanitizeErrorDetail(String(err));
+}
+
+/**
+ * Translate the backend's `Broken { reason }` detail into human localized copy.
+ *
+ * The store's reasons are English parser/verifier strings (including raw serde
+ * JSON errors from untrusted manifests). Known classes map to the same error
+ * table as command rejections; anything unknown is sanitized (no paths/secrets)
+ * and shown as a fallback.
+ */
+export function brokenReasonText(t: TFunction, reason: string): string {
+  const text = reason.trim();
+  if (
+    /^invalid manifest JSON:/i.test(text) ||
+    /^invalid JSON:/i.test(text) ||
+    /^unsupported manifest schema/i.test(text) ||
+    /^unsupported engine /i.test(text) ||
+    /^invalid (?:path|sha256|size|url|model id|config)/i.test(text) ||
+    /^config entry /i.test(text) ||
+    /^languages must not be empty/i.test(text) ||
+    /^runtime\./i.test(text) ||
+    /^bundled catalog is invalid/i.test(text) ||
+    /^failed to read manifest/i.test(text)
+  ) {
+    return t("settings.localModels.errors.invalid_manifest");
+  }
+  if (/^unsupported architecture/i.test(text)) {
+    return t("settings.localModels.errors.unsupported_architecture");
+  }
+  if (/^unsupported runtime\.provider/i.test(text)) {
+    return t("settings.localModels.errors.invalid_manifest");
+  }
+  if (
+    /^missing file /i.test(text) ||
+    /is not a regular file/i.test(text)
+  ) {
+    return t("settings.localModels.errors.missing_file");
+  }
+  if (/^sha256 mismatch/i.test(text)) {
+    return t("settings.localModels.errors.sha_mismatch");
+  }
+  if (/size mismatch/i.test(text)) {
+    return t("settings.localModels.errors.size_mismatch");
+  }
+  if (/manifest id .* does not match folder/i.test(text)) {
+    return t("settings.localModels.errors.invalid_model");
+  }
+  return sanitizeErrorDetail(text);
 }

@@ -78,6 +78,11 @@ pub struct LocalModelInfo {
     pub status: LocalModelStatus,
     pub is_active: bool,
     pub is_builtin: bool,
+    /// True when this id exists in the merged catalog (builtin or cached
+    /// remote); optional in TS for compatibility with older fixtures.
+    #[specta(optional)]
+    #[serde(default)]
+    pub in_catalog: bool,
     /// True when the merged catalog has a newer remote manifest for this id
     /// than the installed version (or the builtin catalog when not installed).
     pub update_available: bool,
@@ -223,6 +228,7 @@ fn info_to_dto(info: CoreLocalModelInfo, config: &AppConfig) -> LocalModelInfo {
         status: status_to_dto(info.status),
         is_active,
         is_builtin: info.is_builtin,
+        in_catalog: info.in_catalog,
         update_available: info.update_available,
     }
 }
@@ -843,11 +849,46 @@ mod tests {
             .find(|m| m.id == "my-whisper")
             .expect("imported model listed");
         assert!(!imported.is_builtin);
+        assert!(!imported.in_catalog);
         assert!(matches!(
             imported.status,
             LocalModelStatus::Installed { verified: true, .. }
         ));
         assert!(imported.capabilities.translate);
+    }
+
+    #[test]
+    fn test_local_models_import_errors_use_specific_codes() {
+        let (dir, paths) = temp_paths();
+        let store = ModelStore::new(models_dir(&paths));
+
+        let missing = dir.path().join("does-not-exist");
+        let err = LocalModelError::from(store.import_folder(&missing).unwrap_err());
+        assert_eq!(err.code, "path_not_found");
+        assert!(!err.message.contains("/does-not-exist"), "path leaked: {}", err.message);
+
+        let not_dir = dir.path().join("plain.txt");
+        std::fs::write(&not_dir, b"x").unwrap();
+        let err = LocalModelError::from(store.import_folder(&not_dir).unwrap_err());
+        assert_eq!(err.code, "not_a_directory");
+
+        // A folder whose auto-detected id matches a built-in catalog id is
+        // rejected with a dedicated code (not a generic disk/id collision).
+        let src = dir.path().join("gigaam-v4-rnnt-int8");
+        std::fs::create_dir_all(&src).unwrap();
+        for (name, bytes) in [
+            ("encoder.int8.onnx", b"e".as_slice()),
+            ("decoder.onnx", b"d".as_slice()),
+            ("joiner.onnx", b"j".as_slice()),
+            ("tokens.txt", b"t".as_slice()),
+        ] {
+            std::fs::write(src.join(name), bytes).unwrap();
+        }
+        let err = LocalModelError::from(store.import_folder(&src).unwrap_err());
+        assert_eq!(err.code, "catalog_id_reserved");
+
+        let err = LocalModelError::from(CatalogError::NotConfigured);
+        assert_eq!(err.code, "catalog_not_configured");
     }
 
     #[test]
@@ -1737,6 +1778,7 @@ mod tests {
             .find(|m| m.id == "remote-only-model")
             .expect("remote-only entry is listed");
         assert!(!remote_only.is_builtin);
+        assert!(remote_only.in_catalog);
         assert!(!remote_only.update_available);
         assert_eq!(remote_only.status, LocalModelStatus::NotInstalled);
 
@@ -1818,7 +1860,7 @@ mod tests {
         let err = run_catalog_refresh(&paths, &downloads, &NoopUnloader, "", "", true)
             .await
             .unwrap_err();
-        assert_eq!(err.code, "catalog_unavailable");
+        assert_eq!(err.code, "catalog_not_configured");
 
         let mut server = mockito::Server::new_async().await;
         let mock = server

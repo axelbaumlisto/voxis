@@ -597,11 +597,34 @@
   cursor: pointer;
 }
 
+/* Global local-model download indicator: a fixed toast so showing/hiding it
+   never shifts the tabs/content, even when the user navigates away from
+   Settings. Hidden while the Settings card shows the same inline progress. */
+.local-models-indicator {
+  position: fixed;
+  right: var(--spacing-md);
+  bottom: var(--spacing-md);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  max-width: min(420px, calc(100vw - 2 * var(--spacing-md)));
+  padding: var(--spacing-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+body.local-models-inline-progress .local-models-indicator {
+  display: none;
+}
+
 /* Local ASR models panel */
 .local-models-panel {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  min-width: 0;
   --font-xs: 12px;
 }
 
@@ -620,6 +643,36 @@
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
+  min-width: 0;
+  /* F15: never clip card content mid-line; long names/language lists wrap. */
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+
+.local-models-card > * {
+  min-width: 0;
+}
+
+.local-models-languages {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.local-models-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 32px;
+  margin-top: 0.25rem;
+}
+
+.local-models-empty {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-sm);
 }
 
 .local-models-disk-usage {
@@ -653,7 +706,10 @@
 .local-models-progress {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
+  /* Reserve a stable row height so progress never shifts the cards below. */
+  min-height: 32px;
   font-size: var(--font-sm);
 }
 
