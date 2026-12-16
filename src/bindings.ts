@@ -30,6 +30,14 @@ async saveConfig(config: AppConfig) : Promise<Result<null, string>> {
 }
 },
 /**
+ * Quit Voxis completely (writes the clean-shutdown marker and exits).
+ * Wired to the in-app Advanced/About Quit action; reuses the same helper as
+ * the tray Quit item and the no-tray close path (DRY).
+ */
+async quitApp() : Promise<void> {
+    await TAURI_INVOKE("quit_app");
+},
+/**
  * Get transcription history.
  */
 async getHistory(limit: number | null) : Promise<Result<HistoryEntry[], string>> {

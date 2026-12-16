@@ -177,6 +177,11 @@ tauri = { version = "2", features = ["tray-icon", "devtools", "macos-private-api
 # X11 thread safety (XInitThreads for rdev + GTK)
 [target.'cfg(target_os = "linux")'.dependencies]
 x11 = { version = "2.21", features = ["xlib"] }
+# Session-bus probe for the StatusNotifier/AppIndicator watcher (tray
+# availability + close-to-tray contract). Already in the lockfile/cache via
+# tao on Linux; direct declaration lets tray/mod.rs query it without shelling
+# out to dbus-send/gdbus.
+dbus = "0.9"
 # XKB extension for layout switching (fix punctuation on Russian layout)
 x11rb = { version = "0.13", features = ["xkb"] }
 # WebKitGTK minimum-size lift (Tauri upstream #6125 — 200×200 hardcoded)

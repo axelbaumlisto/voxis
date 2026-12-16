@@ -259,6 +259,8 @@
     "checkForUpdateDesc": "Check GitHub for a newer Voxis release. Runs only when you click — no automatic background checks.",
     "profileShare": "Share profile to device",
     "profileShareDesc": "Send your provider/model/guard/LLM/dictionary settings to another device via QR code (LAN) or an encrypted file. API keys travel encrypted; nothing is ever sent unencrypted or to a third-party service.",
+    "quitApp": "Quit Voxis",
+    "quitAppDesc": "Closing the window hides Voxis to the system tray while a tray icon is available; on systems without a tray, closing quits. Quit exits Voxis completely.",
     "updateChecking": "Checking…",
     "updateUpToDate": "You're up to date (v{{version}}).",
     "updateAvailable": "v{{version}} is available.",

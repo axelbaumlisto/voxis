@@ -562,6 +562,17 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     customComponent: "check-for-update",
   },
   {
+    key: "quit_app",
+    label: "Quit Voxis",
+    labelKey: "settings.quitApp",
+    widgetType: "custom",
+    section: "Advanced",
+    description:
+      "Closing the window hides Voxis to the system tray while a tray icon is available; on systems without a tray, closing quits. Quit exits Voxis completely.",
+    descriptionKey: "settings.quitAppDesc",
+    customComponent: "quit-app",
+  },
+  {
     key: "profile_share",
     label: "Share profile to device",
     labelKey: "settings.profileShare",

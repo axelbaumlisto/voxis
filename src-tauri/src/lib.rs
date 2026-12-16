@@ -103,6 +103,8 @@ pub fn specta_bindings_builder() -> tauri_specta::Builder<tauri::Wry> {
         // config
         crate::commands::config::get_config,
         crate::commands::config::save_config,
+        // app lifecycle
+        crate::commands::app::quit_app,
         // history
         crate::commands::history::get_history,
         crate::commands::history::add_history_entry,
@@ -242,12 +244,21 @@ pub fn run() {
     // Initialize logging
     setup::init_logging();
 
+    // Single-instance (offline fallback, no tauri-plugin-single-instance):
+    // if another instance is already running, ask it to show its window and
+    // exit instead of starting a second process (and never kill the old one).
+    // Runs before heartbeat/diagnostics writers so a handed-off second launch
+    // never touches the running instance's crash evidence.
+    if let Some(config_dir) = storage::paths::app_config_dir() {
+        if setup::handoff_to_existing_instance(&config_dir) {
+            tracing::info!("Existing Voxis instance is running; requested it to show its window");
+            return;
+        }
+    }
+
     diagnostics::fatal::install();
     diagnostics::heartbeat::log_previous_unclean_shutdown_once();
     diagnostics::heartbeat::spawn_background_writer();
-
-    // Kill any existing instances (after logging init so we see the logs)
-    setup::kill_existing_instances();
 
     tracing::info!("Starting Voice app...");
 
@@ -290,7 +301,11 @@ pub fn run() {
     diagnostics::breadcrumbs::sites::tauri_build_post();
 
     app.run(|_app_handle, event| match event {
-        tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
+        tauri::RunEvent::Exit => {
+            setup::cleanup_instance_files();
+            diagnostics::heartbeat::write_clean_shutdown_marker();
+        }
+        tauri::RunEvent::ExitRequested { .. } => {
             diagnostics::heartbeat::write_clean_shutdown_marker();
         }
         // Esc hides the main window (removes it from the Dock/taskbar). Without a
@@ -300,11 +315,7 @@ pub fn run() {
         // (same logic as the tray Show menu item) so the Dock icon works too.
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
-            use tauri::Manager;
-            if let Some(window) = _app_handle.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            setup::show_main_window(_app_handle);
         }
         _ => {}
     });

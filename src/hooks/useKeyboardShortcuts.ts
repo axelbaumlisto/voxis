@@ -17,7 +17,9 @@ export function useKeyboardShortcuts(lastTranscription: string | null): void {
     () => ({
       navigate,
       lastTranscription,
-      hideWindow: () => getCurrentWindow().hide(),
+      // Both Esc and the window X flow through CloseRequested so the Rust
+      // close contract decides hide-to-tray vs quit (and runs the dirty guard).
+      hideWindow: () => getCurrentWindow().close(),
     }),
     [navigate, lastTranscription]
   );

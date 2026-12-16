@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { emit } from "@tauri-apps/api/event";
+import { commands } from "../bindings";
 import i18n from "../i18n";
 import { useSettings, useUnsavedChangesGuard } from "../hooks/useSettings";
+import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useAudioDevices } from "../hooks/useAudioDevices";
 import { getConfigValue } from "../lib/config";
 import { LocalModelInfo, listLocalModels, saveConfig } from "../lib/commands";
@@ -29,6 +32,18 @@ import {
 import Section from "../components/settings/Section";
 import { renderBuiltinField, renderCustomWidget } from "./settingsRenderers";
 import "../styles/settings.css";
+
+/** Best-effort Tauri event emit (no-op outside Tauri/test mocks). */
+function emitBackend(event: string, payload: unknown): void {
+  try {
+    const pending = emit(event, payload);
+    if (pending && typeof (pending as Promise<unknown>).catch === "function") {
+      (pending as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    // Non-Tauri environment (harness/unit tests) — nothing to sync.
+  }
+}
 
 /**
  * Validate the optional custom transcription endpoint URL.
@@ -104,8 +119,133 @@ function SettingsPage() {
 
   // Unsaved guard: in-page confirm UI + beforeunload/link-click/Escape guards
   // and requestLeave API for T9's window close/hide handlers.
-  const { isConfirmOpen, confirmLeave, cancelLeave } =
+  const { isConfirmOpen, requestLeave, confirmLeave, cancelLeave } =
     useUnsavedChangesGuard(dirty);
+
+  // Tray locale sync: on mount report the current UI language so the Rust
+  // tray menu/tooltip locale matches the persisted/localStorage selection.
+  useEffect(() => {
+    emitBackend("ui-language-changed", i18n.language || "en");
+  }, []);
+
+  // True while the guard just confirmed a discard and the hook's replayed
+  // Escape is closing the window: if Rust asks for confirmation, answer it
+  // directly instead of showing the same dialog twice. Reset on focus/blur
+  // visibility and after the exit is confirmed.
+  const closingRef = useRef(false);
+  // Tracks the synchronous confirmLeave replay so we can tell an Escape replay
+  // (terminal window close) from a link/navigation replay (may stay mounted).
+  const inConfirmLeaveRef = useRef(false);
+  const escReplayRef = useRef(false);
+  const confirmedLeaveRef = useRef(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (inConfirmLeaveRef.current && e.key === "Escape") {
+        escReplayRef.current = true;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  // Report settings dirty state to the Rust close handler (Task 9 handshake):
+  // X/Esc then asks this page's existing unsaved guard before hiding/quitting.
+  useEffect(() => {
+    emitBackend("settings-dirty-changed", dirty);
+    const report = () => emitBackend("settings-dirty-changed", dirty);
+    const onFocus = () => {
+      closingRef.current = false;
+      report();
+    };
+    const onVisibility = () => {
+      closingRef.current = false;
+      if (document.visibilityState === "visible") report();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      emitBackend("settings-dirty-changed", false);
+    };
+  }, [dirty]);
+
+  // Unmounting Settings while a guarded exit request is pending (e.g. Layout
+  // shortcut H/W/S navigating away while the dialog is open — the overlay does
+  // not block keyboard shortcuts) must clear Rust's pending request, otherwise
+  // the next dirty close would see a stale pending token and ForceClose.
+  useEffect(() => {
+    return () => {
+      emitBackend("app://exit-cancelled", null);
+    };
+  }, []);
+
+  // If the guard dialog closes without a confirm (Cancel button or Escape
+  // inside the hook), tell Rust to clear its pending exit request so the
+  // hang detector does not fire after a deliberate cancel.
+  const prevConfirmOpenRef = useRef(isConfirmOpen);
+  useEffect(() => {
+    if (prevConfirmOpenRef.current && !isConfirmOpen) {
+      if (!confirmedLeaveRef.current) {
+        closingRef.current = false;
+        emitBackend("app://exit-cancelled", null);
+      }
+      confirmedLeaveRef.current = false;
+    }
+    prevConfirmOpenRef.current = isConfirmOpen;
+  }, [isConfirmOpen]);
+
+  // Confirm dialog handshake: Rust prevented the window close/quit because of
+  // unsaved edits; reuse the in-page guard dialog already owned by Task 3.
+  // Immediately ack the request token so Rust disarms its hang timer: the user
+  // may deliberate in the dialog as long as needed without auto-close.
+  const respondToExitRequest = useCallback(
+    (requestId: number) => {
+      emitBackend("app://close-request-ack", requestId);
+      const finishExit = () => {
+        // Terminal exit: only now is it safe to clear backend dirty state.
+        closingRef.current = false;
+        emitBackend("settings-dirty-changed", false);
+        emitBackend("app://exit-confirmed", null);
+      };
+      if (closingRef.current) {
+        finishExit();
+        return;
+      }
+      requestLeave(finishExit);
+    },
+    [requestLeave]
+  );
+  useTauriEvent<number>(
+    "app://close-requested",
+    respondToExitRequest,
+    [respondToExitRequest]
+  );
+  useTauriEvent<number>(
+    "app://quit-requested",
+    respondToExitRequest,
+    [respondToExitRequest]
+  );
+
+  // Keep the LLM toggle in sync when Post-processing is toggled from the tray
+  // menu (the tray persists the value and emits this event).
+  useTauriEvent<boolean>(
+    "llm-enabled-changed",
+    (enabled) => {
+      if (!config) return;
+      if (dirty) {
+        // Do not mark unsaved inline llm.* edits as saved; keep the form dirty
+        // while mirroring the tray-owned toggle value.
+        updateNestedConfig("llm.enabled", enabled);
+        return;
+      }
+      const llm = { ...config.llm, enabled };
+      updateConfig({ llm });
+      markConfigSaved({ llm });
+    },
+    [config, dirty, updateConfig, updateNestedConfig, markConfigSaved]
+  );
 
   // Active local model capabilities (PLAN §4.10): fetched while the local
   // provider is selected, and kept in sync by LocalModelsPanel's
@@ -388,6 +528,34 @@ function SettingsPage() {
     field?.focus();
   };
 
+  const handleConfirmLeave = () => {
+    // The pending action decides whether this is terminal: exit/quit proceeds
+    // clear backend dirty state themselves; hook-owned link replays must NOT
+    // (a same-route NavLink can discard-confirm while this page stays mounted
+    // and still dirty — backend must remain dirty=true for the next close).
+    confirmedLeaveRef.current = true;
+    escReplayRef.current = false;
+    inConfirmLeaveRef.current = true;
+    try {
+      confirmLeave();
+    } finally {
+      inConfirmLeaveRef.current = false;
+    }
+    // Only an Escape replay is heading for a terminal window close. Link/nav
+    // replays leave closingRef=false and reset it so a later close guards.
+    closingRef.current = escReplayRef.current;
+  };
+
+  const performQuit = () => {
+    closingRef.current = false;
+    emitBackend("settings-dirty-changed", false);
+    try {
+      void Promise.resolve(commands.quitApp()).catch(() => {});
+    } catch {
+      // Non-Tauri environment.
+    }
+  };
+
   const handleSave = async () => {
     if (validationErrors.length > 0) {
       focusFirstInvalid();
@@ -451,6 +619,33 @@ function SettingsPage() {
             hotkey: hotkeyDisplay,
           })
         : undefined;
+
+    // Minimal in-app Quit + close-to-tray description (Advanced/About; T10
+    // relocates this entry into the new IA without duplicating the logic).
+    if (setting.customComponent === "quit-app") {
+      return (
+        <div key={setting.key} data-setting-key={setting.key}>
+          <div className="settings-field">
+            <div className="settings-field-header">
+              <span className="settings-field-label">{label}</span>
+              {description && (
+                <span className="settings-field-description">
+                  {description}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="secondary"
+              data-testid="settings-quit-app"
+              onClick={() => requestLeave(performQuit)}
+            >
+              {t("common.quit")}
+            </button>
+          </div>
+        </div>
+      );
+    }
 
     // Handle custom widgets via registry (OCP)
     if (setting.widgetType === "custom" && setting.customComponent) {
@@ -606,7 +801,11 @@ function SettingsPage() {
             <select
               className="language-select"
               value={i18n.language.startsWith("ru") ? "ru" : "en"}
-              onChange={(e) => i18n.changeLanguage(e.target.value)}
+              onChange={(e) => {
+                const locale = e.target.value;
+                void i18n.changeLanguage(locale);
+                emitBackend("ui-language-changed", locale);
+              }}
               aria-label={t("common.language")}
             >
               <option value="en">English</option>
@@ -736,7 +935,7 @@ function SettingsPage() {
                 type="button"
                 className="danger"
                 data-testid="settings-unsaved-discard"
-                onClick={confirmLeave}
+                onClick={handleConfirmLeave}
               >
                 {t("settings.discardChanges")}
               </button>

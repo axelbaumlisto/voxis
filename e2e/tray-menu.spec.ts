@@ -68,10 +68,13 @@ test.describe("System Tray Menu", () => {
       };
 
       const callbacks = new Map<number, (data: unknown) => void>();
+      const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+      (window as unknown as Record<string, unknown>).__TAURI_MOCK_CALLS__ = calls;
       let callbackId = 0;
 
       (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          calls.push({ cmd, args });
           switch (cmd) {
             case "get_config":
               return JSON.parse(JSON.stringify(currentConfig));
@@ -99,6 +102,13 @@ test.describe("System Tray Menu", () => {
               return 0;
             case "is_first_run":
               return false;
+            case "plugin:event|listen":
+              return callbackId++;
+            case "plugin:event|unlisten":
+              return null;
+            case "plugin:event|emit":
+            case "quit_app":
+              return undefined;
             default:
               return undefined;
           }
@@ -265,4 +275,119 @@ test.describe("System Tray Menu", () => {
     expect(typeof history[0].text).toBe("string");
     expect(history[0].text.length).toBeGreaterThan(0);
   });
+
+  test("settings Advanced exposes Quit + close-to-tray behavior and invokes quit_app", async ({
+    page,
+  }) => {
+    await page.goto("/settings");
+    await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
+
+    await expect(page.locator("body")).toContainText(/system tray/i);
+    const quitButton = page.locator('[data-testid="settings-quit-app"]');
+    await expect(quitButton).toBeVisible();
+    await expect(quitButton).toHaveText(/Quit/i);
+
+    await quitButton.click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls =
+            (window as unknown as Record<string, unknown>).__TAURI_MOCK_CALLS__ as Array<{
+              cmd: string;
+            }>;
+          return calls.some((c) => c.cmd === "quit_app");
+        })
+      )
+      .toBe(true);
+  });
+
+  test("language switch notifies Rust to rebuild the localized tray menu", async ({
+    page,
+  }) => {
+    await page.goto("/settings");
+    await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
+
+    await page.locator(".language-select").selectOption("ru");
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls =
+            (window as unknown as Record<string, unknown>).__TAURI_MOCK_CALLS__ as Array<{
+              cmd: string;
+              args?: { event?: string; payload?: unknown };
+            }>;
+          return calls.some(
+            (c) =>
+              c.cmd === "plugin:event|emit" &&
+              c.args?.event === "ui-language-changed" &&
+              c.args?.payload === "ru"
+          );
+        })
+      )
+      .toBe(true);
+  });
+
+  test("dirty settings report close-guard state to the backend", async ({ page }) => {
+    await page.goto("/settings");
+    await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
+
+    const marginInput = page.locator('.settings-field:has-text("Margin (px)") input');
+    await marginInput.fill("40");
+    await expect(page.locator('[data-testid="settings-dirty"]')).toBeVisible();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls =
+            (window as unknown as Record<string, unknown>).__TAURI_MOCK_CALLS__ as Array<{
+              cmd: string;
+              args?: { event?: string; payload?: unknown };
+            }>;
+          return calls.some(
+            (c) =>
+              c.cmd === "plugin:event|emit" &&
+              c.args?.event === "settings-dirty-changed" &&
+              c.args?.payload === true
+          );
+        })
+      )
+      .toBe(true);
+  });
+
+  test("in-app Quit asks before discarding unsaved settings", async ({ page }) => {
+    await page.goto("/settings");
+    await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
+
+    const marginInput = page.locator('.settings-field:has-text("Margin (px)") input');
+    await marginInput.fill("41");
+    await expect(page.locator('[data-testid="settings-dirty"]')).toBeVisible();
+
+    await page.locator('[data-testid="settings-quit-app"]').click();
+    await expect(page.locator('[data-testid="settings-unsaved-confirm"]')).toBeVisible();
+
+    await page.locator('[data-testid="settings-unsaved-cancel"]').click();
+    await expect(page.locator('[data-testid="settings-unsaved-confirm"]')).toBeHidden();
+    const quitCallsBefore = await page.evaluate(() => {
+      const calls =
+        (window as unknown as Record<string, unknown>).__TAURI_MOCK_CALLS__ as Array<{
+          cmd: string;
+        }>;
+      return calls.filter((c) => c.cmd === "quit_app").length;
+    });
+    expect(quitCallsBefore).toBe(0);
+
+    await page.locator('[data-testid="settings-quit-app"]').click();
+    await page.locator('[data-testid="settings-unsaved-discard"]').click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const calls =
+            (window as unknown as Record<string, unknown>).__TAURI_MOCK_CALLS__ as Array<{
+              cmd: string;
+            }>;
+          return calls.some((c) => c.cmd === "quit_app");
+        })
+      )
+      .toBe(true);
+  });
+
 });

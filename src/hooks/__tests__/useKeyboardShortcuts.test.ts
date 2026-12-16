@@ -9,10 +9,10 @@ vi.mock("react-router-dom", () => ({
 }));
 
 // Mock tauri window
-const mockHide = vi.fn();
+const mockClose = vi.fn();
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    hide: mockHide,
+    close: mockClose,
   }),
 }));
 
@@ -106,14 +106,14 @@ describe("useKeyboardShortcuts", () => {
     expect(mockCopyToClipboard).not.toHaveBeenCalled();
   });
 
-  it("hides window for Escape key", () => {
+  it("requests window close for Escape key (Rust decides hide-to-tray vs quit)", () => {
     renderHook(() => useKeyboardShortcuts(null));
     expect(keydownHandler).not.toBeNull();
 
     const event = new KeyboardEvent("keydown", { key: "Escape" });
     keydownHandler!(event);
 
-    expect(mockHide).toHaveBeenCalled();
+    expect(mockClose).toHaveBeenCalled();
   });
 
   it("ignores keypresses from input elements", () => {
@@ -148,7 +148,7 @@ describe("useKeyboardShortcuts", () => {
     keydownHandler!(event);
 
     expect(mockNavigate).not.toHaveBeenCalled();
-    expect(mockHide).not.toHaveBeenCalled();
+    expect(mockClose).not.toHaveBeenCalled();
     expect(mockCopyToClipboard).not.toHaveBeenCalled();
   });
 

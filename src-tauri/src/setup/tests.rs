@@ -9,25 +9,6 @@ fn test_current_pid_is_nonzero() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn test_kill_unix_instances_with_own_pid_does_not_panic() {
-    let current_pid = std::process::id();
-    process::kill_unix_instances(current_pid);
-}
-
-#[test]
-#[cfg(target_os = "windows")]
-fn test_kill_windows_instances_with_own_pid_does_not_panic() {
-    let current_pid = std::process::id();
-    process::kill_windows_instances(current_pid);
-}
-
-#[test]
-fn test_kill_existing_instances_does_not_panic() {
-    kill_existing_instances();
-}
-
-#[test]
 fn test_command_handler_returns_valid_handler() {
     let _handler = command_handler();
 }
@@ -314,4 +295,475 @@ fn overlay_theme_fallback_removed_builtin_against_real_theme_source() {
         None,
         "a shipped builtin theme must keep its selection"
     );
+}
+
+// --- Tray close/hide contract + single-instance fallback (Task 9) ---
+
+#[test]
+fn test_tray_setup_failure_is_non_fatal() {
+    // The tray is optional: an error is logged and false returned, never
+    // propagated to abort setup (so setup_configure_exit still runs).
+    assert!(!report_tray_setup_result::<&str>(Err("no StatusNotifier host")));
+    assert!(report_tray_setup_result::<&str>(Ok(())));
+}
+
+#[test]
+fn test_tray_close_with_tray_hides() {
+    assert_eq!(
+        super::window::close_action(true, false),
+        super::window::CloseAction::HideToTray
+    );
+}
+
+#[test]
+fn test_tray_close_without_tray_quits() {
+    assert_eq!(
+        super::window::close_action(false, false),
+        super::window::CloseAction::Quit
+    );
+}
+
+#[test]
+fn test_tray_close_dirty_asks_frontend() {
+    assert_eq!(
+        super::window::close_action(true, true),
+        super::window::CloseAction::AskFrontend
+    );
+    assert_eq!(
+        super::window::close_action(false, true),
+        super::window::CloseAction::AskFrontend
+    );
+}
+
+#[test]
+fn test_tray_close_dirty_double_request_forces_close() {
+    use super::window::{RequestDecision, SettingsDirtyState};
+
+    let state = SettingsDirtyState::default();
+    let first = state.begin_close_request();
+    assert!(matches!(first, RequestDecision::AskFrontend(_)));
+    // A second close request while the first is still pending must force the
+    // normal close path instead of wedging the window.
+    assert_eq!(state.begin_close_request(), RequestDecision::ForceClose);
+    assert_eq!(state.take_pending(), None);
+}
+
+#[test]
+fn test_tray_close_dirty_ack_timeout_is_short_hang_detection_only() {
+    use super::window::DIRTY_CLOSE_ACK_TIMEOUT;
+    use std::time::Duration;
+
+    assert!(DIRTY_CLOSE_ACK_TIMEOUT >= Duration::from_millis(3000));
+    assert!(DIRTY_CLOSE_ACK_TIMEOUT <= Duration::from_millis(5000));
+}
+
+#[test]
+fn test_tray_close_dirty_unresponsive_timer_forces_close() {
+    use super::window::{
+        spawn_ack_timeout_with, PendingExit, RequestDecision, SettingsDirtyState,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let state = SettingsDirtyState::default();
+    let RequestDecision::AskFrontend(id) = state.begin_close_request() else {
+        panic!("first dirty close request must ask the frontend");
+    };
+    let (tx, rx) = mpsc::channel();
+    let handle = spawn_ack_timeout_with(
+        state.shared(),
+        id,
+        Duration::from_millis(30),
+        move |action| {
+            let _ = tx.send(action);
+        },
+    );
+    // No ack (unresponsive webview): the timer fires and forces normal close.
+    let action = rx
+        .recv_timeout(Duration::from_millis(1000))
+        .expect("unresponsive webview must not wedge the close");
+    assert_eq!(action, PendingExit::Close);
+    handle.join().unwrap();
+    assert_eq!(state.take_pending(), None);
+}
+
+#[test]
+fn test_tray_close_dirty_responsive_ack_disarms_timer_and_preserves_data() {
+    use super::window::{
+        spawn_ack_timeout_with, PendingExit, RequestDecision, SettingsDirtyState,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let state = SettingsDirtyState::default();
+    let RequestDecision::AskFrontend(id) = state.begin_close_request() else {
+        panic!("first dirty close request must ask the frontend");
+    };
+    // Responsive frontend acks immediately when it shows the confirm dialog.
+    assert!(state.acknowledge(id));
+    assert!(!state.acknowledge(id + 999));
+
+    let (tx, rx) = mpsc::channel();
+    let handle = spawn_ack_timeout_with(
+        state.shared(),
+        id,
+        Duration::from_millis(30),
+        move |action| {
+            let _ = tx.send(action);
+        },
+    );
+    handle.join().unwrap();
+    // Dialog may stay open while the user deliberates: no auto-close, no data
+    // loss, pending request remains until the user confirms or cancels.
+    assert!(
+        rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        "acked request must never be force-closed by the hang timer"
+    );
+    assert_eq!(state.take_pending(), Some(PendingExit::Close));
+    assert_eq!(state.take_pending(), None);
+}
+
+#[test]
+fn test_tray_quit_dirty_responsive_ack_disarms_timer() {
+    use super::window::{
+        spawn_ack_timeout_with, PendingExit, RequestDecision, SettingsDirtyState,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let state = SettingsDirtyState::default();
+    let RequestDecision::AskFrontend(id) = state.begin_quit_request() else {
+        panic!("first dirty quit request must ask the frontend");
+    };
+    assert!(state.acknowledge(id));
+    let (tx, rx) = mpsc::channel();
+    let handle = spawn_ack_timeout_with(
+        state.shared(),
+        id,
+        Duration::from_millis(30),
+        move |action| {
+            let _ = tx.send(action);
+        },
+    );
+    handle.join().unwrap();
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_eq!(state.take_pending(), Some(PendingExit::Quit));
+}
+
+#[test]
+fn test_tray_quit_dirty_unresponsive_timer_forces_quit() {
+    use super::window::{
+        spawn_ack_timeout_with, PendingExit, RequestDecision, SettingsDirtyState,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let state = SettingsDirtyState::default();
+    let RequestDecision::AskFrontend(id) = state.begin_quit_request() else {
+        panic!("first dirty quit request must ask the frontend");
+    };
+    let (tx, rx) = mpsc::channel();
+    let handle = spawn_ack_timeout_with(
+        state.shared(),
+        id,
+        Duration::from_millis(30),
+        move |action| {
+            let _ = tx.send(action);
+        },
+    );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(1000))
+            .expect("unresponsive webview must not wedge quit"),
+        PendingExit::Quit
+    );
+    handle.join().unwrap();
+}
+
+#[test]
+fn test_tray_close_dirty_cancel_and_stale_timer_do_not_force() {
+    use super::window::{PendingExit, RequestDecision, SettingsDirtyState};
+
+    let state = SettingsDirtyState::default();
+    let RequestDecision::AskFrontend(first_id) = state.begin_close_request() else {
+        panic!("first dirty close request must ask the frontend");
+    };
+    // User cancelled the dialog: clear pending.
+    state.clear_pending();
+    let RequestDecision::AskFrontend(second_id) = state.begin_close_request() else {
+        panic!("a fresh close request must ask the frontend again");
+    };
+    assert_ne!(first_id, second_id);
+    // The old request's timer/ack must not consume the newer request.
+    assert!(!state.acknowledge(first_id));
+    assert_eq!(state.take_unacknowledged_if(first_id), None);
+    assert_eq!(state.take_pending(), Some(PendingExit::Close));
+    assert_eq!(state.take_pending(), None);
+}
+
+#[test]
+fn test_tray_acked_close_pending_cleared_on_unmount_then_next_close_guards() {
+    use super::window::{PendingExit, RequestDecision, SettingsDirtyState};
+
+    let state = SettingsDirtyState::default();
+    state.set(true);
+    let RequestDecision::AskFrontend(id) = state.begin_close_request() else {
+        panic!("first dirty close request must ask the frontend");
+    };
+    assert!(state.acknowledge(id));
+
+    // Settings unmounts while the acknowledged dialog is open: the frontend
+    // emits dirty=false + app://exit-cancelled, which clears the pending
+    // request instead of leaving a stale acknowledged token.
+    state.set(false);
+    state.clear_pending();
+    state.set(true);
+
+    let RequestDecision::AskFrontend(next_id) = state.begin_close_request() else {
+        panic!("next dirty close must guard again, not ForceClose on a stale pending");
+    };
+    assert_ne!(id, next_id);
+    // The old request's timer cannot force the new one.
+    assert_eq!(state.take_unacknowledged_if(id), None);
+    assert_eq!(state.take_pending(), Some(PendingExit::Close));
+}
+
+#[test]
+fn test_tray_quit_dirty_handshake_forces_on_second_request() {
+    use super::window::{PendingExit, RequestDecision, SettingsDirtyState};
+
+    let state = SettingsDirtyState::default();
+    let RequestDecision::AskFrontend(id) = state.begin_quit_request() else {
+        panic!("first dirty quit request must ask the frontend");
+    };
+    assert!(state.acknowledge(id));
+    assert_eq!(state.take_pending(), Some(PendingExit::Quit));
+
+    let RequestDecision::AskFrontend(_) = state.begin_quit_request() else {
+        panic!("fresh quit request must ask the frontend");
+    };
+    assert_eq!(state.begin_quit_request(), RequestDecision::ForceQuit);
+    assert_eq!(state.take_pending(), None);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_no_existing_returns_false() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    assert!(!handoff_to_existing_instance(tmp.path()));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_handoff_requests_show() {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let path = super::instance_socket_path(tmp.path());
+    let _ = std::fs::remove_file(&path);
+    let listener = super::bind_instance_socket(&path).unwrap();
+    let shown = Arc::new(AtomicBool::new(false));
+    let shown_thread = Arc::clone(&shown);
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 32];
+        let n = stream.read(&mut buf).unwrap();
+        if &buf[..n] == b"show\n" {
+            shown_thread.store(true, Ordering::SeqCst);
+        }
+    });
+
+    assert!(handoff_to_existing_instance(tmp.path()));
+    handle.join().unwrap();
+    assert!(shown.load(Ordering::SeqCst));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_replaces_stale_socket() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let path = super::instance_socket_path(tmp.path());
+    let _ = std::fs::remove_file(&path);
+    // A leftover file that is not a live listener is stale, not a blocker.
+    std::fs::write(&path, "stale").unwrap();
+    assert!(!handoff_to_existing_instance(tmp.path()));
+    let listener = super::bind_instance_socket(&path).unwrap();
+    assert!(handoff_to_existing_instance(tmp.path()));
+    drop(listener);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_long_config_path_uses_short_hashed_socket() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let long_config = tmp.path().join("x".repeat(400));
+    let path = super::instance_socket_path(&long_config);
+    assert!(
+        super::unix_socket_path_fits(&path),
+        "socket path must fit sun_path: {path:?}"
+    );
+    assert!(
+        path.starts_with(std::env::temp_dir()) || path.starts_with("/tmp"),
+        "socket must live in the short temp dir, not the config dir: {path:?}"
+    );
+    assert!(!path.to_string_lossy().contains(&"x".repeat(40)));
+    let _ = std::fs::remove_file(&path);
+
+    let listener = super::bind_instance_socket(&path).unwrap();
+    assert!(handoff_to_existing_instance(&long_config));
+    drop(listener);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_long_temp_dir_falls_back_to_tmp() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let long_primary = tmp.path().join("p".repeat(150));
+    let long_config = tmp.path().join("c".repeat(300));
+    let path = super::instance_socket_path_with_fallback(
+        &long_primary,
+        Path::new("/tmp"),
+        &long_config,
+    );
+    assert!(path.starts_with("/tmp"), "expected /tmp fallback, got {path:?}");
+    assert!(super::unix_socket_path_fits(&path));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_socket_paths_differ_per_config_dir() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let a = tmp.path().join("config-a");
+    let b = tmp.path().join("config-b");
+    assert_ne!(super::instance_socket_path(&a), super::instance_socket_path(&b));
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_pid_lock_fallback_stale_and_live() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let missing_socket = tmp.path().join("missing.sock");
+    let pid_path = tmp.path().join("fallback.pid");
+
+    // A dead pid from an exited child is stale: remove the lock and do not
+    // treat it as a running instance.
+    let mut exited = std::process::Command::new("sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let dead_pid = exited.id();
+    let _ = exited.wait();
+    std::fs::write(&pid_path, dead_pid.to_string()).unwrap();
+    assert!(!super::pid_is_other_live(dead_pid));
+    assert!(!super::handoff_with_paths(
+        std::slice::from_ref(&missing_socket),
+        std::slice::from_ref(&pid_path)
+    ));
+    assert!(!pid_path.exists(), "stale pid lock must be removed");
+
+    // An unrelated live process (PID reuse case) must NOT be signaled: the
+    // verifier rejects it and the stale pid lock is removed.
+    let mut unrelated = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+    std::fs::write(&pid_path, unrelated.id().to_string()).unwrap();
+    assert_eq!(super::process_looks_like_voxis(unrelated.id()), Some(false));
+    assert!(!super::handoff_with_paths(
+        std::slice::from_ref(&missing_socket),
+        std::slice::from_ref(&pid_path)
+    ));
+    assert!(!pid_path.exists());
+    assert!(
+        unrelated.try_wait().unwrap().is_none(),
+        "unrelated process must stay alive (no SIGUSR1)"
+    );
+    let _ = unrelated.kill();
+    let _ = unrelated.wait();
+
+    // A verified live owner receives SIGUSR1 (fallback re-show) and handoff
+    // succeeds.
+    let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+    std::fs::write(&pid_path, child.id().to_string()).unwrap();
+    assert!(super::pid_is_other_live(child.id()));
+    assert!(super::handoff_with_paths_and_verifier(
+        std::slice::from_ref(&missing_socket),
+        std::slice::from_ref(&pid_path),
+        |_| Some(true)
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&pid_path);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_cleanup_removes_only_owned_files() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let owned_socket = tmp.path().join("owned.sock");
+    let owned_pid = tmp.path().join("owned.pid");
+    let unowned = tmp.path().join("unowned.sock");
+    std::fs::write(&owned_socket, "s").unwrap();
+    std::fs::write(&owned_pid, "p").unwrap();
+    std::fs::write(&unowned, "u").unwrap();
+    super::record_owned_instance_file(&owned_socket);
+    super::record_owned_instance_file(&owned_pid);
+
+    super::cleanup_instance_files();
+    assert!(!owned_socket.exists(), "owned socket must be removed on exit");
+    assert!(!owned_pid.exists(), "owned pid lock must be removed on exit");
+    assert!(unowned.exists(), "unowned files must not be touched");
+    let _ = std::fs::remove_file(unowned);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_primary_in_use_never_binds_fallback() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let primary = tmp.path().join("primary.sock");
+    let fallback = tmp.path().join("fallback.sock");
+    let live = super::bind_instance_socket(&primary).unwrap();
+
+    // Simulates losing the startup race: primary is live/in-use. Even if the
+    // handoff callback fails, the fallback must never be bound.
+    let outcome = super::acquire_instance_listener(Some(&primary), &fallback, || false);
+    assert!(matches!(outcome, super::AcquireInstance::Failed(Some(ref e)) if e.kind() == std::io::ErrorKind::AddrInUse));
+    assert!(!fallback.exists(), "fallback must not be bound when primary is in use");
+
+    // Successful handoff returns HandedOff and also never binds fallback.
+    let outcome = super::acquire_instance_listener(Some(&primary), &fallback, || true);
+    assert!(matches!(outcome, super::AcquireInstance::HandedOff));
+    assert!(!fallback.exists());
+    drop(live);
+    let _ = std::fs::remove_file(&primary);
+}
+
+#[test]
+#[cfg(unix)]
+fn test_tray_single_instance_fallback_used_for_path_errors_and_invalid_primary() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let fallback = tmp.path().join("fallback.sock");
+
+    // Long/invalid primary => fallback binds.
+    let outcome = super::acquire_instance_listener(None, &fallback, || false);
+    let AcquireInstance::Listener(listener, path) = outcome else {
+        panic!("expected fallback listener");
+    };
+    assert_eq!(path, fallback);
+    drop(listener);
+    let _ = std::fs::remove_file(&fallback);
+
+    // Path error on primary (a directory cannot be a socket) => fallback binds.
+    let primary_dir = tmp.path().join("primary-dir");
+    std::fs::create_dir_all(&primary_dir).unwrap();
+    let outcome =
+        super::acquire_instance_listener(Some(&primary_dir), &fallback, || false);
+    let AcquireInstance::Listener(listener, path) = outcome else {
+        panic!("expected fallback listener after primary path error");
+    };
+    assert_eq!(path, fallback);
+    drop(listener);
+    let _ = std::fs::remove_file(&fallback);
 }

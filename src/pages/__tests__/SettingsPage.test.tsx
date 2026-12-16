@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import SettingsPage, { isApiUrlOverrideValid, runOnboardingAgain } from "../SettingsPage";
 import { mockInvoke, mockConfig } from "../../test/mocks/tauri";
+import { emit, listen } from "@tauri-apps/api/event";
 
 /** Locate the Custom Endpoint URL input via its rendered label. */
 function getApiUrlOverrideInput(): HTMLInputElement {
@@ -1104,6 +1105,399 @@ describe("SettingsPage", () => {
       expect(toggle.checked).toBe(true);
       // Normalized on load: canonical enabled + synced backend, still clean.
       expect(screen.queryByTestId("settings-dirty")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Task 9: tray/close contract + localization handshake", () => {
+    /** Capture Tauri event listeners registered by SettingsPage. */
+    function captureListeners(): Map<string, (event: { payload: unknown }) => void> {
+      const listeners = new Map<string, (event: { payload: unknown }) => void>();
+      vi.mocked(listen).mockImplementation(
+        async (eventName: string, callback: (event: { payload: unknown }) => void) => {
+          listeners.set(eventName, callback);
+          return () => {};
+        }
+      );
+      return listeners;
+    }
+
+    it("reports the current UI language and locale changes to the backend (tray rebuild)", async () => {
+      await renderWithConfig(numericConfig);
+      await waitFor(() => {
+        expect(vi.mocked(emit)).toHaveBeenCalledWith(
+          "ui-language-changed",
+          expect.any(String)
+        );
+      });
+      vi.mocked(emit).mockClear();
+
+      const languageSelect = document.querySelector(
+        ".language-select"
+      ) as HTMLSelectElement;
+      fireEvent.change(languageSelect, { target: { value: "ru" } });
+      await waitFor(() => {
+        expect(vi.mocked(emit)).toHaveBeenCalledWith("ui-language-changed", "ru");
+      });
+    });
+
+    it("reports settings dirty state changes to the close handler", async () => {
+      await renderWithConfig(numericConfig);
+      await waitFor(() => {
+        expect(vi.mocked(emit)).toHaveBeenCalledWith(
+          "settings-dirty-changed",
+          false
+        );
+      });
+
+      await makeDirty();
+      await waitFor(() => {
+        expect(vi.mocked(emit)).toHaveBeenCalledWith(
+          "settings-dirty-changed",
+          true
+        );
+      });
+    });
+
+    it("routes a backend close request through the existing unsaved guard dialog", async () => {
+      const listeners = captureListeners();
+      await renderWithConfig(numericConfig);
+      await makeDirty();
+      await waitFor(() => {
+        expect(listeners.has("app://close-requested")).toBe(true);
+      });
+      vi.mocked(emit).mockClear();
+
+      act(() => {
+        listeners.get("app://close-requested")!({ payload: 7 });
+      });
+      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      // Responsive frontend acks immediately so Rust disarms its hang timer
+      // while the user deliberates in the dialog.
+      expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 7);
+
+      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      await waitFor(() => {
+        expect(vi.mocked(emit)).toHaveBeenCalledWith(
+          "settings-dirty-changed",
+          false
+        );
+        expect(vi.mocked(emit)).toHaveBeenCalledWith(
+          "app://exit-confirmed",
+          null
+        );
+      });
+      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+    });
+
+    it("shows the guard again on a later close after confirming discard (no sticky closingRef)", async () => {
+      const listeners = captureListeners();
+      await renderWithConfig(numericConfig);
+      await makeDirty();
+      await waitFor(() => {
+        expect(listeners.has("app://close-requested")).toBe(true);
+      });
+
+      act(() => {
+        listeners.get("app://close-requested")!({ payload: 1 });
+      });
+      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      await waitFor(() => {
+        expect(vi.mocked(emit)).toHaveBeenCalledWith(
+          "app://exit-confirmed",
+          null
+        );
+      });
+      vi.mocked(emit).mockClear();
+
+      // No focus/visibility event in between: the next close request must
+      // still go through the confirm dialog, not auto-confirm.
+      act(() => {
+        listeners.get("app://close-requested")!({ payload: 2 });
+      });
+      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(vi.mocked(emit)).not.toHaveBeenCalledWith(
+        "app://exit-confirmed",
+        null
+      );
+      expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 2);
+      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+    });
+
+    it("same-route link discard keeps backend dirty and does not leave closingRef sticky", async () => {
+      const listeners = captureListeners();
+      await renderWithConfig(numericConfig);
+      await makeDirty();
+      await waitFor(() => {
+        expect(listeners.has("app://close-requested")).toBe(true);
+      });
+      vi.mocked(emit).mockClear();
+
+      const anchor = document.createElement("a");
+      anchor.href = "/settings"; // same route: unkeyed Outlet, no remount
+      const label = document.createElement("span");
+      const replayClicks = vi.fn((e: Event) => e.preventDefault());
+      anchor.addEventListener("click", replayClicks);
+      anchor.appendChild(label);
+      document.body.appendChild(anchor);
+      try {
+        const click = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          label.dispatchEvent(click);
+        });
+        expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+        expect(replayClicks).toHaveBeenCalledTimes(1);
+        expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+
+        // Page stayed mounted and the form is still dirty: backend must stay
+        // dirty=true and no terminal exit may be confirmed.
+        expect(screen.getByTestId("settings-dirty")).toBeInTheDocument();
+        expect(vi.mocked(emit)).not.toHaveBeenCalledWith(
+          "settings-dirty-changed",
+          false
+        );
+        expect(vi.mocked(emit)).not.toHaveBeenCalledWith(
+          "app://exit-confirmed",
+          null
+        );
+
+        // A later close request must show the guard dialog again (not
+        // auto-confirm from a sticky closingRef).
+        act(() => {
+          listeners.get("app://close-requested")!({ payload: 12 });
+        });
+        expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+        expect(vi.mocked(emit)).not.toHaveBeenCalledWith(
+          "app://exit-confirmed",
+          null
+        );
+        expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 12);
+        fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+      } finally {
+        anchor.remove();
+      }
+    });
+
+    it("tray Post-processing toggle does not mark unsaved LLM edits as saved", async () => {
+      const listeners = captureListeners();
+      await renderWithConfig({ ...numericConfig, llm: { ...numericConfig.llm, enabled: false } });
+      await waitFor(() => {
+        expect(listeners.has("llm-enabled-changed")).toBe(true);
+      });
+      const keyInput = document.querySelector(
+        '[data-setting-key="llm.api_key"] input'
+      ) as HTMLInputElement;
+      fireEvent.change(keyInput, { target: { value: "sk-unsaved" } });
+      await waitFor(() => {
+        expect(screen.getByTestId("settings-dirty")).toBeInTheDocument();
+      });
+
+      act(() => {
+        listeners.get("llm-enabled-changed")!({ payload: true });
+      });
+      await waitFor(() => {
+        expect(
+          (
+            document.querySelector(
+              '[data-setting-key="llm.enabled"] input[type="checkbox"]'
+            ) as HTMLInputElement
+          ).checked
+        ).toBe(true);
+      });
+      // The pre-existing unsaved llm.api_key edit must still be dirty.
+      expect(screen.getByTestId("settings-dirty")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /save/i }));
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "save_config",
+          expect.objectContaining({
+            config: expect.objectContaining({
+              llm: expect.objectContaining({
+                api_key: "sk-unsaved",
+                enabled: true,
+              }),
+            }),
+          })
+        );
+      });
+    });
+
+    it("notifies backend to clear a pending exit when Settings unmounts with dialog open", async () => {
+      const listeners = captureListeners();
+      mockGetConfig(numericConfig);
+      const { unmount } = render(<SettingsPage />);
+      await waitFor(() => {
+        expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+      });
+      await makeDirty();
+      await waitFor(() => {
+        expect(listeners.has("app://close-requested")).toBe(true);
+      });
+      act(() => {
+        listeners.get("app://close-requested")!({ payload: 30 });
+      });
+      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      vi.mocked(emit).mockClear();
+
+      unmount();
+      expect(vi.mocked(emit)).toHaveBeenCalledWith("settings-dirty-changed", false);
+      expect(vi.mocked(emit)).toHaveBeenCalledWith("app://exit-cancelled", null);
+    });
+
+    it("auto-confirms the Rust close request after an Escape-replay discard without a double dialog", async () => {
+      const listeners = captureListeners();
+      await renderWithConfig(numericConfig);
+      await makeDirty();
+      await waitFor(() => {
+        expect(listeners.has("app://close-requested")).toBe(true);
+      });
+      const select = getFieldSelect("Language");
+      act(() => {
+        select.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      });
+      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      vi.mocked(emit).mockClear();
+
+      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      // Escape replay alone does not confirm a terminal exit yet.
+      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      expect(vi.mocked(emit)).not.toHaveBeenCalledWith("app://exit-confirmed", null);
+
+      // Rust now processes the replayed close: auto-confirm without re-prompt.
+      act(() => {
+        listeners.get("app://close-requested")!({ payload: 21 });
+      });
+      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 21);
+      expect(vi.mocked(emit)).toHaveBeenCalledWith("app://exit-confirmed", null);
+      expect(vi.mocked(emit)).toHaveBeenCalledWith("settings-dirty-changed", false);
+
+      // closingRef was reset: a later close must guard again (form still dirty).
+      vi.mocked(emit).mockClear();
+      act(() => {
+        listeners.get("app://close-requested")!({ payload: 22 });
+      });
+      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(vi.mocked(emit)).not.toHaveBeenCalledWith("app://exit-confirmed", null);
+      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+    });
+
+    it("syncs the LLM toggle when Post-processing is toggled from the tray", async () => {
+      const listeners = captureListeners();
+      await renderWithConfig({ ...numericConfig, llm: { ...numericConfig.llm, enabled: false } });
+      await waitFor(() => {
+        expect(listeners.has("llm-enabled-changed")).toBe(true);
+      });
+
+      const llmField = document.querySelector(
+        '[data-setting-key="llm.enabled"]'
+      ) as HTMLElement;
+      const toggle = llmField.querySelector(
+        'input[type="checkbox"]'
+      ) as HTMLInputElement;
+      expect(toggle.checked).toBe(false);
+
+      act(() => {
+        listeners.get("llm-enabled-changed")!({ payload: true });
+      });
+      await waitFor(() => {
+        expect(
+          (
+            document.querySelector(
+              '[data-setting-key="llm.enabled"] input[type="checkbox"]'
+            ) as HTMLInputElement
+          ).checked
+        ).toBe(true);
+      });
+    });
+
+    it("shows the Advanced Quit action + close-to-tray description and invokes quit_app", async () => {
+      await renderWithConfig(numericConfig);
+      expect(screen.getByText(/system tray/i)).toBeInTheDocument();
+      const quitButton = screen.getByTestId("settings-quit-app");
+      expect(quitButton).toHaveTextContent("Quit");
+      fireEvent.click(quitButton);
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith("quit_app");
+      });
+    });
+
+    it("routes a backend quit request through the existing unsaved guard", async () => {
+      const listeners = captureListeners();
+      await renderWithConfig(numericConfig);
+      await makeDirty();
+      await waitFor(() => {
+        expect(listeners.has("app://quit-requested")).toBe(true);
+      });
+      vi.mocked(emit).mockClear();
+
+      act(() => {
+        listeners.get("app://quit-requested")!({ payload: 3 });
+      });
+      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 3);
+      vi.mocked(emit).mockClear();
+
+      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      await waitFor(() => {
+        expect(vi.mocked(emit)).toHaveBeenCalledWith(
+          "app://exit-confirmed",
+          null
+        );
+      });
+    });
+
+    it("guards the in-app Quit action when there are unsaved changes", async () => {
+      await renderWithConfig(numericConfig);
+      await makeDirty();
+      mockInvoke.mockClear();
+
+      const quitButton = screen.getByTestId("settings-quit-app");
+      fireEvent.click(quitButton);
+      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(mockInvoke).not.toHaveBeenCalledWith("quit_app");
+
+      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      expect(mockInvoke).not.toHaveBeenCalledWith("quit_app");
+
+      fireEvent.click(quitButton);
+      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith("quit_app");
+      });
+    });
+
+    it("notifies the backend when the guard dialog is cancelled", async () => {
+      const listeners = captureListeners();
+      await renderWithConfig(numericConfig);
+      await makeDirty();
+      await waitFor(() => {
+        expect(listeners.has("app://close-requested")).toBe(true);
+      });
+      vi.mocked(emit).mockClear();
+
+      act(() => {
+        listeners.get("app://close-requested")!({ payload: 4 });
+      });
+      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+      await waitFor(() => {
+        expect(vi.mocked(emit)).toHaveBeenCalledWith(
+          "app://exit-cancelled",
+          null
+        );
+      });
     });
   });
 

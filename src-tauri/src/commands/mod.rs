@@ -9,6 +9,7 @@
 //! DIP: All storage access goes through StorageFactory.
 
 // Public modules to expose #[tauri::command] internal symbols
+pub mod app;
 pub mod config;
 pub mod debug;
 pub mod diagnostics;
@@ -39,6 +40,9 @@ fn get_factory(paths: &State<AppPaths>) -> StorageFactory {
 // =============================================================================
 // Re-exports
 // =============================================================================
+
+// App lifecycle
+pub use app::quit_app;
 
 // Config
 pub use config::{get_config, save_config};
