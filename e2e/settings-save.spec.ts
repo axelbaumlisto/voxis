@@ -143,8 +143,11 @@ test.describe("Settings Save", () => {
     });
     await hotkeyField.locator("select").selectOption("ctrl_r");
 
-    // Save
-    await page.click('button:has-text("Save")');
+    // Save (pinned footer gutter)
+    await page.click('.settings-page-footer button:has-text("Save")');
+
+    // Saved confirmation appears
+    await expect(page.locator('[data-testid="settings-saved"]')).toBeVisible();
 
     // Status bar should update immediately (without navigation)
     await expect(page.locator(".status-bar")).toContainText("Ctrl (Right)", {
@@ -170,7 +173,7 @@ test.describe("Settings Save", () => {
     await hotkeyField.locator("select").selectOption("f12");
 
     // Save
-    await page.click('button:has-text("Save")');
+    await page.click('.settings-page-footer button:has-text("Save")');
 
     // Status bar should show F12
     await expect(page.locator(".status-bar")).toContainText("F12", {

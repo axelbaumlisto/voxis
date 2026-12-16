@@ -17,6 +17,7 @@ import {
   WHISPER_MODEL_OPTIONS,
 } from "./constants";
 import type { AppConfig, LocalModelInfo } from "./commands";
+import type { NumericRule } from "./validation";
 
 export type WidgetType = "select" | "switch" | "input" | "password" | "hotkey" | "custom";
 
@@ -54,6 +55,8 @@ export interface SettingDefinition {
   descriptionKey?: string;
   /** For custom widgets, the component name to render */
   customComponent?: string;
+  /** Integer range metadata (client-side parity with Rust validate_config). */
+  numeric?: NumericRule;
   /** Hide the setting when this returns false (default: always visible). */
   visibleWhen?: (ctx: SettingsGatingContext) => boolean;
   /** Disable the setting's control when this returns true (default: enabled). */
@@ -179,6 +182,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.hotkeyHoldMs",
     widgetType: "input",
     section: "Recording",
+    numeric: { min: 0, max: 1000 },
     placeholder: "300",
     description:
       "Minimum hold time before recording starts. Short presses are treated as key combinations (e.g. AltGr+R).",
@@ -190,6 +194,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.silenceTimeoutMs",
     widgetType: "input",
     section: "Recording",
+    numeric: { min: 5000, max: 300000, allowZero: true },
     placeholder: "60000",
     description:
       "Stop recording automatically after this much continuous silence. 5000-300000; 0 = off.",
@@ -201,6 +206,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.maxRecordingMs",
     widgetType: "input",
     section: "Recording",
+    numeric: { min: 10000, max: 780000, allowZero: true },
     placeholder: "600000",
     description:
       "Hard cap on a single recording. 10000-780000 (~13 min, the transcription API limit); 0 = off (an absolute 30-min safety cap still applies).",
@@ -322,6 +328,9 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
   },
   {
     key: "typing_delay",
+    // Inert/hidden (plan Task 6): Rust ignores it and the control is removed
+    // from the UI so invalid text cannot leak into save_config.
+    visibleWhen: () => false,
     label: "Typing Delay (ms)",
     labelKey: "settings.typingDelay",
     widgetType: "input",
@@ -380,6 +389,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.overlayMargin",
     widgetType: "input",
     section: "Overlay",
+    numeric: { min: -1000, max: 1000, signed: true },
     placeholder: "30",
   },
   {
@@ -430,6 +440,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.vadOnsetFrames",
     widgetType: "input",
     section: "VAD",
+    numeric: { min: 0, max: 100 },
     description: "Consecutive voice frames required to trigger speech start (default: 3)",
     descriptionKey: "settings.vadOnsetFramesDesc",
     placeholder: "3",
@@ -440,6 +451,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.vadHangoverFrames",
     widgetType: "input",
     section: "VAD",
+    numeric: { min: 0, max: 100 },
     description: "Silence frames tolerated before ending speech (default: 5)",
     descriptionKey: "settings.vadHangoverFramesDesc",
     placeholder: "5",
@@ -450,6 +462,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.vadPrefillFrames",
     widgetType: "input",
     section: "VAD",
+    numeric: { min: 0, max: 100 },
     description: "Past frames included when speech starts (default: 6)",
     descriptionKey: "settings.vadPrefillFramesDesc",
     placeholder: "2",
@@ -520,6 +533,12 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.retentionLimit",
     widgetType: "input",
     section: "History",
+    numeric: { min: 1, max: 4294967295 },
+    disabledWhen: (ctx) => ctx.config.retention_period !== "preserve_limit",
+    getDisabledNoteKey: (ctx) =>
+      ctx.config.retention_period !== "preserve_limit"
+        ? "settings.retentionLimitDisabled"
+        : undefined,
     placeholder: "100",
     description:
       "How many recent entries to keep when 'History retention' is set to 'Only the N most recent'.",

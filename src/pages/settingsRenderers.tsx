@@ -19,6 +19,11 @@ import LocalModelsPanel from "../components/settings/LocalModelsPanel";
 import ThemeSelect from "../components/settings/ThemeSelect";
 import { AppConfig, LocalModelInfo } from "../lib/commands";
 import { SettingOption, WidgetType } from "../lib/settingsRegistry";
+import {
+  isNumericInputAllowed,
+  NumericRule,
+  parseNumericInput,
+} from "../lib/validation";
 
 /**
  * Common props for a built-in settings field.
@@ -32,6 +37,11 @@ export interface FieldProps {
   onChange: (value: unknown) => void;
   options?: SettingOption[];
   placeholder?: string;
+  /** Integer validation metadata; switches the input to a numeric field. */
+  numeric?: NumericRule;
+  ariaInvalid?: boolean;
+  ariaDescribedBy?: string;
+  onBlur?: () => void;
 }
 
 /**
@@ -107,7 +117,31 @@ export function renderBuiltinField(
           onChange={(v) => props.onChange(v)}
         />
       );
-    case "input":
+    case "input": {
+      const numeric = props.numeric;
+      if (numeric) {
+        return (
+          <InputField
+            label={props.label}
+            description={props.description}
+            value={toStringValue(props.value)}
+            placeholder={props.placeholder}
+            type="text"
+            inputMode={numeric.signed ? "text" : "numeric"}
+            ariaInvalid={props.ariaInvalid}
+            ariaDescribedBy={props.ariaDescribedBy}
+            onBlur={props.onBlur}
+            onChange={(raw) => {
+              // Numeric path never runs convertToTypedValue: non-numeric
+              // text is rejected here and valid integer input is propagated
+              // as a number (blank / lone "-" are transient drafts only).
+              if (!isNumericInputAllowed(raw, numeric.signed)) return;
+              const parsed = parseNumericInput(raw);
+              props.onChange(parsed === null ? raw : parsed);
+            }}
+          />
+        );
+      }
       return (
         <InputField
           label={props.label}
@@ -117,6 +151,7 @@ export function renderBuiltinField(
           onChange={(v) => props.onChange(convertToTypedValue(v))}
         />
       );
+    }
     case "password":
       return (
         <PasswordField

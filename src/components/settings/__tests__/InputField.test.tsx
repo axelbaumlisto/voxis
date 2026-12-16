@@ -101,3 +101,37 @@ describe("InputField", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("InputField accessibility and focus behavior", () => {
+  it("does not select all text on focus", () => {
+    render(<InputField label="Margin" value="30" onChange={() => {}} />);
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    input.setSelectionRange(0, 0);
+    const selectSpy = vi.spyOn(input, "select");
+    fireEvent.focus(input);
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(0);
+  });
+
+  it("wires aria-invalid, aria-describedby, onBlur and inputMode", () => {
+    const onBlur = vi.fn();
+    render(
+      <InputField
+        label="Margin"
+        value="5000"
+        onChange={() => {}}
+        onBlur={onBlur}
+        ariaInvalid
+        ariaDescribedBy="overlay.margin-error"
+        inputMode="numeric"
+      />
+    );
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAttribute("aria-describedby", "overlay.margin-error");
+    expect(input).toHaveAttribute("inputmode", "numeric");
+    fireEvent.blur(input);
+    expect(onBlur).toHaveBeenCalledTimes(1);
+  });
+});

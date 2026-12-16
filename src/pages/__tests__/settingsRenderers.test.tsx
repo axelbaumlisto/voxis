@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import {
   renderBuiltinField,
   renderCustomWidget,
@@ -31,9 +31,27 @@ vi.mock("../../components/settings/SwitchField", () => ({
 }));
 
 vi.mock("../../components/settings/InputField", () => ({
-  default: ({ label, value }: { label: string; value: string }) => (
+  default: ({
+    label,
+    value,
+    onChange,
+    onBlur,
+    ariaInvalid,
+  }: {
+    label: string;
+    value: string;
+    onChange?: (value: string) => void;
+    onBlur?: () => void;
+    ariaInvalid?: boolean;
+  }) => (
     <div data-testid="input-field" data-label={label} data-value={value}>
-      InputField
+      <input
+        data-testid="input-control"
+        value={value}
+        aria-invalid={ariaInvalid}
+        onChange={(e) => onChange?.(e.target.value)}
+        onBlur={onBlur}
+      />
     </div>
   ),
 }));
@@ -184,5 +202,68 @@ describe("renderCustomWidget", () => {
       label: "Test",
     } as CustomProps);
     expect(result).not.toBeNull();
+  });
+});
+
+describe("renderBuiltinField numeric inputs", () => {
+  it("propagates integer input as a number (convertToTypedValue is bypassed)", () => {
+    const onChange = vi.fn();
+    render(
+      <>
+        {renderBuiltinField("input", {
+          label: "Margin",
+          value: "30",
+          onChange,
+          numeric: { min: -1000, max: 1000, signed: true },
+        })}
+      </>
+    );
+    const input = screen.getByTestId("input-control");
+    fireEvent.change(input, { target: { value: "42" } });
+    expect(onChange).toHaveBeenCalledWith(42);
+    expect(typeof onChange.mock.calls[0][0]).toBe("number");
+  });
+
+  it("rejects non-numeric text and passes through only valid numeric prefixes", () => {
+    const onChange = vi.fn();
+    render(
+      <>
+        {renderBuiltinField("input", {
+          label: "Margin",
+          value: "30",
+          onChange,
+          numeric: { min: -1000, max: 1000, signed: true },
+        })}
+      </>
+    );
+    const input = screen.getByTestId("input-control");
+    fireEvent.change(input, { target: { value: "abc" } });
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "-5" } });
+    expect(onChange).toHaveBeenCalledWith(-5);
+
+    // Blank / lone minus are transient drafts only.
+    fireEvent.change(input, { target: { value: "" } });
+    expect(onChange).toHaveBeenLastCalledWith("");
+    fireEvent.change(input, { target: { value: "-" } });
+    expect(onChange).toHaveBeenLastCalledWith("-");
+  });
+
+  it("rejects minus sign on unsigned numeric fields", () => {
+    const onChange = vi.fn();
+    render(
+      <>
+        {renderBuiltinField("input", {
+          label: "Hold",
+          value: "300",
+          onChange,
+          numeric: { min: 0, max: 1000 },
+        })}
+      </>
+    );
+    const input = screen.getByTestId("input-control");
+    fireEvent.change(input, { target: { value: "-5" } });
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

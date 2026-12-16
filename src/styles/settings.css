@@ -1,7 +1,90 @@
-/* Settings Page - TUI style */
+/* Settings Page - TUI style.
+   The page owns a flex column: pinned header + scrollable body + pinned
+   footer (Save gutter). The scrollbar belongs to the body, so the footer
+   and Save button are never clipped by it. */
 .settings-page {
+  display: flex;
+  flex-direction: column;
   height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.settings-page-header {
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+}
+
+.settings-page-body {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  padding-right: var(--spacing-xs);
+}
+
+.settings-page-footer {
+  flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  padding-top: var(--spacing-sm);
+  padding-bottom: var(--spacing-xs);
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.settings-save-status {
+  min-width: 0;
+  font-size: var(--font-sm);
+}
+
+.settings-dirty-indicator {
+  color: var(--warning);
+}
+
+.settings-saved {
+  color: var(--success);
+}
+
+.settings-footer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  margin-left: auto;
+}
+
+.settings-save-reason {
+  color: var(--fg-muted);
+  font-size: var(--font-sm);
+}
+
+.settings-validation-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  color: var(--error);
+  font-size: var(--font-sm);
+}
+
+.settings-field-error {
+  color: var(--error);
+  font-size: var(--font-sm);
+  margin-top: var(--spacing-xs);
+}
+
+.settings-field-input[aria-invalid="true"] {
+  border-color: var(--error);
 }
 
 .page-header-content {

@@ -16,6 +16,8 @@
         "title": "Voxis",
         "width": 900,
         "height": 700,
+        "minWidth": 860,
+        "minHeight": 600,
         "resizable": true,
         "fullscreen": false,
         "center": true,

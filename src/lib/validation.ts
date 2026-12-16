@@ -18,3 +18,66 @@ export function validateProvider(provider: Partial<LlmProvider>): string[] {
     models: provider.models ?? [],
   });
 }
+
+// =============================================================================
+// Numeric settings validation (client-side parity with Rust `validate_config`)
+// =============================================================================
+
+/**
+ * Range constraint for an integer settings field. Mirrors the server-side
+ * ranges in `crates/voxis-core/src/config/validation.rs`.
+ * - `allowZero` keeps `0` as a valid "disabled" sentinel even when below `min`.
+ * - `signed` allows negative values (e.g. `overlay.margin`).
+ */
+export interface NumericRule {
+  min?: number;
+  max?: number;
+  allowZero?: boolean;
+  signed?: boolean;
+}
+
+export type NumericErrorCode = "invalid" | "range" | "too_small" | "too_large";
+
+/**
+ * True when `raw` is an acceptable numeric-input prefix: digits only, with an
+ * optional leading `-` for signed fields. Empty / lone `-` are valid transient
+ * editing states (validated as `invalid` until completed).
+ */
+export function isNumericInputAllowed(raw: string, signed = false): boolean {
+  return (signed ? /^-?\d*$/ : /^\d*$/).test(raw);
+}
+
+/** Parse a pure integer string; returns null for blank / non-integer input. */
+export function parseNumericInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^-?\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+/** Validate a parsed integer against a rule. */
+export function validateNumericValue(
+  value: number,
+  rule: NumericRule
+): NumericErrorCode | null {
+  if (!Number.isSafeInteger(value)) return "invalid";
+  if (rule.allowZero && value === 0) return null;
+  const belowMin = rule.min !== undefined && value < rule.min;
+  const aboveMax = rule.max !== undefined && value > rule.max;
+  if (!belowMin && !aboveMax) return null;
+  // Wide u32-ceiling rules (e.g. retention_limit) avoid exposing a technical
+  // upper bound in the UI copy; report min/max as friendly messages instead.
+  if (rule.max !== undefined && rule.max > 4_000_000_000) {
+    return aboveMax ? "too_large" : "too_small";
+  }
+  return "range";
+}
+
+/** Clamp a parsed integer into the rule's allowed bounds. */
+export function clampNumericValue(value: number, rule: NumericRule): number {
+  if (rule.allowZero && value === 0) return 0;
+  let clamped = value;
+  if (rule.min !== undefined && clamped < rule.min) clamped = rule.min;
+  if (rule.max !== undefined && clamped > rule.max) clamped = rule.max;
+  return clamped;
+}

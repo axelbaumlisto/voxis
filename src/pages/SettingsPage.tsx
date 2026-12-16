@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../i18n";
-import { useSettings } from "../hooks/useSettings";
+import { useSettings, useUnsavedChangesGuard } from "../hooks/useSettings";
 import { useAudioDevices } from "../hooks/useAudioDevices";
 import { getConfigValue } from "../lib/config";
 import { LocalModelInfo, listLocalModels } from "../lib/commands";
@@ -13,6 +13,13 @@ import {
   SettingOption,
   SettingsGatingContext,
 } from "../lib/settingsRegistry";
+import {
+  clampNumericValue,
+  NumericErrorCode,
+  NumericRule,
+  parseNumericInput,
+  validateNumericValue,
+} from "../lib/validation";
 import Section from "../components/settings/Section";
 import { renderBuiltinField, renderCustomWidget } from "./settingsRenderers";
 import "../styles/settings.css";
@@ -28,15 +35,21 @@ import "../styles/settings.css";
 export function isApiUrlOverrideValid(value: string): boolean {
   const trimmed = value.trim();
   if (trimmed === "") return true;
-  if (!(trimmed.startsWith("http://") || trimmed.startsWith("https://"))) {
+  // Parity with Rust `validate_api_url_override`: scheme http(s) + host.
+  if (!/^https?:\/\/[^/?#\s]/i.test(trimmed)) {
     return false;
   }
   try {
-    new URL(trimmed);
-    return true;
+    return new URL(trimmed).hostname.length > 0;
   } catch {
     return false;
   }
+}
+
+interface FieldError {
+  key: string;
+  message: string;
+  focusable: boolean;
 }
 
 function SettingsPage() {
@@ -46,6 +59,7 @@ function SettingsPage() {
     loading,
     error,
     saving,
+    saved,
     updateNestedConfig,
     markConfigSaved,
     save,
@@ -54,6 +68,20 @@ function SettingsPage() {
 
   const { options: audioDeviceOptions, error: audioDeviceError } =
     useAudioDevices(config?.audio_device);
+
+  // Raw text drafts for numeric inputs. Valid integers update config as
+  // numbers; blank / lone "-" stay transient drafts only (never in AppConfig).
+  const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>(
+    {}
+  );
+  // Numeric drafts are transient only ("" / "-"); dirty state is value-based
+  // (`hasChanges`), so editing a value back to its saved number is clean.
+  const dirty = hasChanges;
+
+  // Unsaved guard: in-page confirm UI + beforeunload/link-click/Escape guards
+  // and requestLeave API for T9's window close/hide handlers.
+  const { isConfirmOpen, confirmLeave, cancelLeave } =
+    useUnsavedChangesGuard(dirty);
 
   // Active local model capabilities (PLAN §4.10): fetched while the local
   // provider is selected, and kept in sync by LocalModelsPanel's
@@ -115,11 +143,45 @@ function SettingsPage() {
     [updateNestedConfig]
   );
 
-  const handleSave = async () => {
-    try {
-      await save();
-    } catch {
-      // Error is already set in the hook
+  const clearNumericDraft = (key: string) => {
+    setNumericDrafts((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const handleNumericChange = (key: string, value: unknown) => {
+    if (!config) return;
+    if (typeof value === "number") {
+      clearNumericDraft(key);
+      const current = getConfigValue(config, key);
+      // Editing the same numeric value is not a change (no false dirty).
+      if (typeof current === "number" && current === value) return;
+      updateNestedConfig(key, value);
+    } else if (value === "" || value === "-") {
+      // Transient editing prefix — shown in the draft, never persisted.
+      setNumericDrafts((prev) => ({ ...prev, [key]: value }));
+    }
+  };
+
+  const handleNumericBlur = (key: string, rule: NumericRule) => {
+    if (!config) return;
+    const draft = numericDrafts[key];
+    let parsed: number | null;
+    if (draft !== undefined) {
+      parsed = parseNumericInput(draft);
+      clearNumericDraft(key);
+    } else {
+      const current = getConfigValue(config, key);
+      parsed = typeof current === "number" ? current : null;
+    }
+    if (parsed === null) return;
+    const clamped = clampNumericValue(parsed, rule);
+    const current = getConfigValue(config, key);
+    if (typeof current !== "number" || current !== clamped) {
+      updateNestedConfig(key, clamped);
     }
   };
 
@@ -176,6 +238,122 @@ function SettingsPage() {
         : null,
   };
 
+  const numericErrorMessage = (
+    code: NumericErrorCode,
+    rule: NumericRule
+  ): string => {
+    if (code === "invalid") return t("settings.numericErrors.invalid");
+    if (code === "too_large") return t("settings.numericErrors.tooLarge");
+    if (code === "too_small") {
+      return rule.min !== undefined
+        ? t("settings.numericErrors.min", { min: rule.min })
+        : t("settings.numericErrors.invalid");
+    }
+    if (rule.allowZero) {
+      return t("settings.numericErrors.zeroOrRange", {
+        min: rule.min,
+        max: rule.max,
+      });
+    }
+    if (rule.min !== undefined && rule.max !== undefined) {
+      return t("settings.numericErrors.range", {
+        min: rule.min,
+        max: rule.max,
+      });
+    }
+    if (rule.min !== undefined) {
+      return t("settings.numericErrors.min", { min: rule.min });
+    }
+    return t("settings.numericErrors.invalid");
+  };
+
+  // retention_limit only requires >= 1 under preserve_limit; otherwise 0 is a
+  // valid stored value, but the u32 ceiling still applies to avoid serde errors.
+  const effectiveNumericRule = (
+    setting: SettingDefinition
+  ): NumericRule | undefined => {
+    if (!setting.numeric) return undefined;
+    if (
+      setting.key === "retention_limit" &&
+      config.retention_period !== "preserve_limit"
+    ) {
+      return { min: 0, max: setting.numeric.max };
+    }
+    return setting.numeric;
+  };
+
+  // Collect field errors in visual order (sections, then settings) so the
+  // summary and "fix" action can focus the first invalid field. Hidden and
+  // disabled numeric fields are validated too so no invalid value (or string/
+  // overflow) can ever reach save_config.
+  const validationErrors: FieldError[] = [];
+  for (const section of getSections()) {
+    for (const setting of getSettingsBySection(section)) {
+      const visible =
+        !setting.visibleWhen || setting.visibleWhen(gatingCtx);
+      const disabled = setting.disabledWhen?.(gatingCtx) ?? false;
+      const numericRule = effectiveNumericRule(setting);
+
+      if (numericRule) {
+        const draft = numericDrafts[setting.key];
+        const rawValue =
+          draft !== undefined ? draft : getConfigValue(config, setting.key);
+        if (rawValue === undefined || rawValue === null) {
+          // Missing legacy/mock values are not errors (backend supplies
+          // defaults on load).
+          continue;
+        }
+        let code: NumericErrorCode | null;
+        if (typeof rawValue === "number") {
+          code = validateNumericValue(rawValue, numericRule);
+        } else {
+          const parsed = parseNumericInput(String(rawValue));
+          code =
+            parsed === null
+              ? "invalid"
+              : validateNumericValue(parsed, numericRule);
+        }
+        if (code) {
+          validationErrors.push({
+            key: setting.key,
+            message: numericErrorMessage(code, numericRule),
+            focusable: visible && !disabled,
+          });
+        }
+      } else if (
+        setting.key === "api_url_override" &&
+        !isApiUrlOverrideValid(String(getConfigValue(config, setting.key) ?? ""))
+      ) {
+        validationErrors.push({
+          key: setting.key,
+          message: t("settings.apiUrlOverrideInvalid"),
+          focusable: visible,
+        });
+      }
+    }
+  }
+
+  const focusFirstInvalid = () => {
+    const first = validationErrors.find((error) => error.focusable);
+    if (!first) return;
+    const selector = `[data-setting-key="${first.key}"] input, [data-setting-key="${first.key}"] select, [data-setting-key="${first.key}"] textarea`;
+    const field = document.querySelector<HTMLElement>(selector);
+    field?.focus();
+  };
+
+  const handleSave = async () => {
+    if (validationErrors.length > 0) {
+      focusFirstInvalid();
+      return;
+    }
+    try {
+      await save();
+      setNumericDrafts({});
+    } catch {
+      // Error is already set in the hook
+    }
+  };
+
   const renderSettingField = (setting: SettingDefinition) => {
     // Registry-level visibility gating (e.g. cloud fields hidden in local mode).
     if (setting.visibleWhen && !setting.visibleWhen(gatingCtx)) {
@@ -201,11 +379,21 @@ function SettingsPage() {
         onLocalModelsChange: handleLocalModelsChange,
         onPersistedConfigChange: handlePersistedConfigChange,
       });
-      if (rendered !== null) return <div key={setting.key}>{rendered}</div>;
+      if (rendered !== null) {
+        return (
+          <div key={setting.key} data-setting-key={setting.key}>
+            {rendered}
+          </div>
+        );
+      }
       return null;
     }
 
-    const value = getConfigValue(config, setting.key);
+    const rawValue = getConfigValue(config, setting.key);
+    const value =
+      setting.numeric && numericDrafts[setting.key] !== undefined
+        ? numericDrafts[setting.key]
+        : rawValue;
     // Determine options: audio_device is dynamic, getOptions takes priority over static options
     const options =
       setting.key === "audio_device"
@@ -216,18 +404,34 @@ function SettingsPage() {
     const disabledNoteKey = disabled
       ? setting.getDisabledNoteKey?.(gatingCtx)
       : undefined;
+    const fieldError = validationErrors.find((e) => e.key === setting.key);
+    const numericError = setting.numeric ? fieldError : undefined;
 
     const control = renderBuiltinField(setting.widgetType, {
       label,
       description,
       value,
-      onChange: (v) => updateNestedConfig(setting.key, v),
+      numeric: setting.numeric,
+      ariaInvalid:
+        Boolean(numericError) ||
+        (setting.key === "api_url_override" && !apiUrlOverrideValid),
+      ariaDescribedBy: numericError ? `${setting.key}-error` : undefined,
+      onBlur: setting.numeric
+        ? () => handleNumericBlur(setting.key, setting.numeric!)
+        : undefined,
+      onChange: (v) => {
+        if (setting.numeric) {
+          handleNumericChange(setting.key, v);
+        } else {
+          updateNestedConfig(setting.key, v);
+        }
+      },
       options: resolveOptions(options),
       placeholder: setting.placeholder,
     });
 
     return (
-      <div key={setting.key}>
+      <div key={setting.key} data-setting-key={setting.key}>
         {disabled ? (
           <fieldset
             disabled
@@ -252,6 +456,16 @@ function SettingsPage() {
             style={{ marginTop: "0.25rem" }}
           >
             {t(disabledNoteKey)}
+          </p>
+        )}
+        {numericError && (
+          <p
+            id={`${setting.key}-error`}
+            className="settings-field-error"
+            role="alert"
+            data-testid={`setting-error-${setting.key}`}
+          >
+            {numericError.message}
           </p>
         )}
         {setting.key === "audio_device" && audioDeviceError && (
@@ -306,15 +520,23 @@ function SettingsPage() {
     );
   };
 
+  const hasErrors = validationErrors.length > 0;
+  const saveDisabled = saving || hasErrors || !dirty;
+  const saveDisabledReason = saving
+    ? null
+    : hasErrors
+      ? t("settings.saveReasonInvalid")
+      : !dirty
+        ? t("settings.saveReasonClean")
+        : null;
+
   return (
     <div className="settings-page">
-      <header className="page-header">
+      <header className="page-header settings-page-header">
         <div className="page-header-content">
           <div>
             <h1 className="page-title">{t("settings.title")}</h1>
-            <p className="page-description">
-              {t("settings.description")}
-            </p>
+            <p className="page-description">{t("settings.description")}</p>
           </div>
           <div className="page-header-actions">
             <select
@@ -326,25 +548,125 @@ function SettingsPage() {
               <option value="en">English</option>
               <option value="ru">Русский</option>
             </select>
-            {error && <span className="settings-error">{error}</span>}
-            <button
-              className="primary"
-              onClick={handleSave}
-              disabled={!hasChanges || saving || !apiUrlOverrideValid}
-            >
-              {saving ? t("common.saving") : t("common.save")}
-            </button>
           </div>
         </div>
       </header>
 
-      <div className="settings-grid">
-        {getSections().map((section) => (
-          <Section key={section} sectionKey={section} title={section}>
-            {getSettingsBySection(section).map(renderSettingField)}
-          </Section>
-        ))}
+      <div className="settings-page-body">
+        <div className="settings-grid">
+          {getSections().map((section) => (
+            <Section key={section} sectionKey={section} title={section}>
+              {getSettingsBySection(section).map(renderSettingField)}
+            </Section>
+          ))}
+        </div>
       </div>
+
+      <footer className="settings-page-footer">
+        <div className="settings-save-status" aria-live="polite">
+          {hasErrors && (
+            <div
+              className="settings-validation-summary"
+              role="alert"
+              data-testid="settings-validation-summary"
+            >
+              <span>
+                {t("settings.validationSummary", {
+                  count: validationErrors.length,
+                })}
+              </span>
+              {validationErrors.some((e) => e.focusable) && (
+                <button
+                  type="button"
+                  className="secondary"
+                  data-testid="settings-fix-invalid"
+                  onClick={focusFirstInvalid}
+                >
+                  {t("settings.fixInvalid")}
+                </button>
+              )}
+            </div>
+          )}
+          {!hasErrors && !saving && dirty && (
+            <span
+              className="settings-dirty-indicator"
+              data-testid="settings-dirty"
+            >
+              {t("settings.unsavedChanges")}
+            </span>
+          )}
+          {!hasErrors && !saving && !dirty && saved && (
+            <span className="settings-saved" data-testid="settings-saved">
+              {t("settings.saved")}
+            </span>
+          )}
+        </div>
+        <div className="settings-footer-actions">
+          {error && (
+            <span
+              className="settings-error"
+              role="alert"
+              data-testid="settings-error"
+            >
+              {error}
+            </span>
+          )}
+          {saveDisabledReason && (
+            <span
+              className="settings-save-reason"
+              data-testid="settings-save-reason"
+            >
+              {saveDisabledReason}
+            </span>
+          )}
+          <button
+            className="primary"
+            onClick={handleSave}
+            disabled={saveDisabled}
+          >
+            {saving ? t("common.saving") : t("common.save")}
+          </button>
+        </div>
+      </footer>
+
+      {isConfirmOpen && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-unsaved-confirm-title"
+          data-testid="settings-unsaved-confirm"
+        >
+          <div className="modal-content">
+            <div className="modal-header">
+              <h2 id="settings-unsaved-confirm-title">
+                {t("settings.unsavedChanges")}
+              </h2>
+            </div>
+            <div className="modal-body">
+              <p>{t("settings.unsavedChangesConfirm")}</p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="secondary"
+                data-testid="settings-unsaved-cancel"
+                onClick={cancelLeave}
+              >
+                {t("settings.keepEditing")}
+              </button>
+              <button
+                type="button"
+                className="danger"
+                data-testid="settings-unsaved-discard"
+                onClick={confirmLeave}
+              >
+                {t("settings.discardChanges")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
