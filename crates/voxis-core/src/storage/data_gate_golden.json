@@ -53,7 +53,7 @@
       "threshold": 0.55,
       "onset_frames": 3,
       "hangover_frames": 5,
-      "prefill_frames": 2
+      "prefill_frames": 6
     },
     "overlay": {
       "enabled": true,

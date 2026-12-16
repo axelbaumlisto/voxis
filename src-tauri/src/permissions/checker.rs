@@ -171,6 +171,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::clone_on_copy)] // exercises the explicit Clone impl of a Copy type
     fn test_permission_clone_and_copy() {
         let p = Permission::InputMonitoring;
         let p2 = p; // Copy
@@ -215,6 +216,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::clone_on_copy)] // exercises the explicit Clone impl of a Copy type
     fn test_permission_status_clone_and_copy() {
         let s = PermissionStatus::Granted;
         let s2 = s; // Copy

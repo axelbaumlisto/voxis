@@ -725,9 +725,11 @@ mod tests {
     #[test]
     fn list_models_reports_catalog_entries_and_marks_active() {
         let (_dir, paths) = temp_paths();
-        let mut config = AppConfig::default();
-        config.active_provider = "local".to_string();
-        config.local_backend = "gigaam-v4-rnnt-int8".to_string();
+        let config = AppConfig {
+            active_provider: "local".to_string(),
+            local_backend: "gigaam-v4-rnnt-int8".to_string(),
+            ..Default::default()
+        };
 
         let models = list_models(&paths, &config, &LocalModelDownloads::default()).unwrap();
         let gigaam = models
