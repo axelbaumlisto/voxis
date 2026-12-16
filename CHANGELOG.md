@@ -1,3 +1,57 @@
+## v0.2.0 (Voxis desktop)
+
+### Added
+- **Local (on-device) transcription.** Voxis can now transcribe fully offline
+  inside the app process (no server, no Python) via embedded `sherpa-onnx`
+  (single ONNX Runtime 1.28.2) with a two-model catalog:
+  `gigaam-v4-rnnt-int8` (GigaAM-v4 RNN-T, RU/EN, MIT, 247 MB — default) and
+  `whisper-large-v3-turbo-int8` (99 languages, MIT, translate to English,
+  1.04 GB; slow on CPU). Settings → Provider gets a Cloud / Local
+  switch; in Local mode the cloud fields are hidden and `translate_to_english`
+  / language options are gated by the active model capabilities.
+- **Model manager UI**: catalog + imported models with statuses (Not installed /
+  Downloading with % and MB / Installed / Broken + reason), Download, Cancel
+  (neutral notice), on-demand **Verify** (sha256) with a persistent
+  `Verified ✓` badge, Select, inline-confirm Delete (active model resets to
+  cloud), total "On disk" size, per-card errors, and **Import model…** from a
+  folder (native folder picker) or an https manifest URL.
+- **Robust downloads**: shared `DownloadsRegistry` (install and URL-import share
+  progress/cancel and duplicate protection), HTTP Range resume (`.part` +
+  `.resume` staging, `If-Range`/206/200 restart), per-file size cap, streaming
+  progress events and a global **LocalModelsIndicator** visible outside Settings;
+  one download owner via `useLocalModelsService`.
+- **Bring your own model**: folder auto-detect (`nemo_transducer` / `whisper`),
+  automatic `feature_dim` detection from ONNX metadata (no manual manifest edit
+  for GigaAM-class models), typed error codes localized in EN/RU, and a
+  sha256-pinned **remote catalog** (`local_catalog_refresh`, "Check catalog
+  updates", `update_available` / Update action).
+- **Model verification state**: `.verified` marker (manifest sha + timestamp)
+  written on install/import/verify; `set_active` verifies before activating;
+  corrupt/same-size-tampered models cannot be activated.
+- **Incremental partial transcription backend** (`PartialTranscriber`):
+  throttled re-decode of the growing buffer on the offline engine (500 ms,
+  25 s window) with final `finish()` — wired for future live-overlay UI.
+- **Profile transfer** now carries `active_provider` / `local_backend` (the
+  model itself is not transferred; the Settings banner prompts to install/choose).
+
+### Changed
+- **Silero VAD now runs through sherpa-onnx** instead of `vad-rs`/`ort`. This
+  removes the duplicate ONNX Runtime: fixes the Linux link failure (146
+  multiple-definition symbols) and the Windows `/MD` vs `/MT` CRT mismatch, so
+  the desktop binary links cleanly with one ORT 1.28.2.
+- **VAD onset prefill default 2 → 6 frames** (~180 ms): the first word of an
+  utterance is no longer trimmed by the Silero first-window lag.
+- Runtime `provider` opt-in: `"cpu"` (default) or `"coreml"` (macOS only,
+  automatic fallback to CPU).
+- `debug_socket` is now `cfg(unix)`, so Windows debug builds compile.
+- Docs: new `docs/LOCAL_MODELS.md` (catalog, manifest schema, BYO import,
+  security notes, UI, remote catalog) and updated
+  `docs/SELF_HOSTED_TRANSCRIPTION.md`.
+
+### Fixed
+- Golden `data_gate` config snapshot updated for the new VAD prefill default;
+  clippy `field_reassign_with_default` in a local-models test.
+
 # Changelog
 
 ## Unreleased
