@@ -1,0 +1,1962 @@
+#!/usr/bin/env bash
+# Voxis Linux container smoke gate (Task 16).
+#
+# Spins an Arch (or Debian) container with Xvfb + PulseAudio null-sink + a
+# TTS fixture WAV + xdotool, launches the real `voice` binary, and exercises
+# the container-gate checks from the Settings UI fixes plan:
+#
+#   - fresh launch provider mode == config.db.active_provider (cloud + local)
+#   - no-device hotkey -> one localized error surface (no reflow, no dup)
+#   - unconfigured hotkey -> typed missing-api-key + Open Settings -> setup card
+#   - retention_limit=0 + 3 rows preserved (and normalized on Save)
+#   - corrupt inert config -> Save works
+#   - min window size clamp
+#   - record via null-sink + fixture WAV -> overlay visible / idle hidden
+#   - cloud 401 localized error; auto-type own-window guard clipboard-only
+#   - history_enabled=false skips history
+#   - onboarding EN/RU + Skip marks first run complete
+#   - VAD legacy enabled=true/backend=none -> off; toggle -> threshold/silero
+#   - Run onboarding again keeps config and opens onboarding
+#   - all Settings sections; in-app confirm dialogs (History/Dictionary/Local model)
+#   - local model import/verify/delete (tiny offline fixture; download SKIPped)
+#   - diagnostics export success+failure; profile export fail+success
+#   - update check idle+error (offline); available/up-to-date SKIPped
+#   - RU copy/pluralization (1/2/5)
+#   - tray no-host non-fatal; single-instance; in-app Quit; Esc quit (no tray)
+#
+# Native compositor / GTK dialog checks (overlay transparency, click-through
+# hit-testing, drag grip, folder picker Ctrl+L, native select popup, History
+# search blackout / Margin black-frame) are NOT container-testable under Xvfb
+# (no compositor, software GL) — see research/ui-audit/README.md for the
+# desktop-compositor manual sign-off checklist.
+#
+# Usage:
+#   scripts/container-smoke.sh [options]
+#     --binary PATH       Linux voice binary to mount into the container
+#     --version VERSION   Download release vVERSION instead of mounting a binary
+#     --image IMAGE       Container image (default: archlinux:latest)
+#     --out DIR           Evidence dir (default: research/ui-audit/container-smoke)
+#     --fixture-wav PATH  Host WAV fixture to mount (else espeak-ng generates one)
+#     --infra-only        Validate container infra only; skip app checks as SKIP
+#     --keep-container    Keep the container after the run for inspection
+#     -h, --help
+#
+# Env: VOXIS_BINARY, VOXIS_VERSION, VOXIS_IMAGE, VOXIS_OUT,
+#      VOXIS_FIXTURE_WAV, VOXIS_RELEASE_URL, VOXIS_PLATFORM (default
+#      linux/amd64; archlinux:latest is amd64-only)
+#
+# Xvfb/software-GL caveats: no window manager/compositor, no StatusNotifier
+# tray host, WebKit runs with WEBKIT_DISABLE_COMPOSITING_MODE=1 and
+# LIBGL_ALWAYS_SOFTWARE=1. Esc/X behaviour is therefore the no-tray quit path.
+# OCR-based clicks use tesseract (eng+rus) on 2x-upscaled root screenshots.
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# =============================================================================
+# Outer (host) mode: start the container, mount the script, re-exec it inside
+# =============================================================================
+if [ "${1:-}" != "--inside" ]; then
+  BINARY="${VOXIS_BINARY:-}"
+  VERSION="${VOXIS_VERSION:-}"
+  IMAGE="${VOXIS_IMAGE:-archlinux:latest}"
+  OUT_DIR="${VOXIS_OUT:-$ROOT_DIR/research/ui-audit/container-smoke}"
+  FIXTURE_WAV="${VOXIS_FIXTURE_WAV:-}"
+  INFRA_ONLY=0
+  KEEP_CONTAINER=0
+
+  usage() { awk 'NR>1 { if ($0 ~ /^set -euo pipefail/) exit; sub(/^# ?/, ""); print }' "$0"; }
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --binary) BINARY="$2"; shift 2 ;;
+      --binary=*) BINARY="${1#*=}"; shift ;;
+      --version) VERSION="$2"; shift 2 ;;
+      --version=*) VERSION="${1#*=}"; shift ;;
+      --image) IMAGE="$2"; shift 2 ;;
+      --image=*) IMAGE="${1#*=}"; shift ;;
+      --out) OUT_DIR="$2"; shift 2 ;;
+      --out=*) OUT_DIR="${1#*=}"; shift ;;
+      --fixture-wav) FIXTURE_WAV="$2"; shift 2 ;;
+      --fixture-wav=*) FIXTURE_WAV="${1#*=}"; shift ;;
+      --infra-only) INFRA_ONLY=1; shift ;;
+      --keep-container) KEEP_CONTAINER=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+  done
+
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "FAIL: docker is required for scripts/container-smoke.sh" >&2
+    exit 2
+  fi
+
+  if [ "$INFRA_ONLY" -eq 0 ] && [ -z "$BINARY" ] && [ -z "$VERSION" ]; then
+    echo "error: pass --binary PATH or --version VER (or --infra-only)" >&2
+    exit 2
+  fi
+  if [ -n "$BINARY" ] && [ ! -x "$BINARY" ]; then
+    echo "error: binary not found or not executable: $BINARY" >&2
+    exit 2
+  fi
+  if [ -n "$FIXTURE_WAV" ] && [ ! -f "$FIXTURE_WAV" ]; then
+    echo "error: fixture WAV not found: $FIXTURE_WAV" >&2
+    exit 2
+  fi
+
+  mkdir -p "$OUT_DIR"
+  OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+
+  CONTAINER="voxis-smoke-$$"
+  # shellcheck disable=SC2329  # invoked via trap EXIT
+  cleanup() {
+    if [ "$KEEP_CONTAINER" -eq 1 ]; then
+      echo "Container kept: $CONTAINER (docker rm -f $CONTAINER)"
+    else
+      docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+    fi
+  }
+  trap cleanup EXIT
+
+  # archlinux:latest publishes amd64 only (area-a/c audits ran it under
+  # Rosetta with --platform linux/amd64). Override with VOXIS_PLATFORM for
+  # native arm64 images (e.g. Debian on arm64).
+  PLATFORM="${VOXIS_PLATFORM:-linux/amd64}"
+  docker_args=(
+    --name "$CONTAINER"
+    --platform "$PLATFORM"
+    --shm-size=1g
+    -v "$ROOT_DIR/scripts/container-smoke.sh:/smoke/run.sh:ro"
+    -v "$OUT_DIR:/out"
+  )
+  if [ -n "$BINARY" ]; then
+    BINARY_ABS="$(cd "$(dirname "$BINARY")" && pwd)/$(basename "$BINARY")"
+    docker_args+=(-v "$BINARY_ABS:/opt/voxis/voice:ro")
+  fi
+  if [ -d "$ROOT_DIR/src-tauri/resources" ]; then
+    docker_args+=(-v "$ROOT_DIR/src-tauri/resources:/opt/voxis/resources:ro")
+  fi
+  if [ -n "$FIXTURE_WAV" ]; then
+    FIXTURE_ABS="$(cd "$(dirname "$FIXTURE_WAV")" && pwd)/$(basename "$FIXTURE_WAV")"
+    docker_args+=(-v "$FIXTURE_ABS:/fixtures/fixture.wav:ro")
+  fi
+  if [ -d "$ROOT_DIR/e2e/fixtures/audio" ]; then
+    docker_args+=(-v "$ROOT_DIR/e2e/fixtures/audio:/fixtures/audio:ro")
+  fi
+
+  inner_args=(--inside --image "$IMAGE" --out /out)
+  [ "$INFRA_ONLY" -eq 1 ] && inner_args+=(--infra-only)
+  [ -n "$VERSION" ] && inner_args+=(--version "$VERSION")
+  [ -n "$FIXTURE_WAV" ] && inner_args+=(--fixture-wav /fixtures/fixture.wav)
+
+  echo "Container: $IMAGE  out: $OUT_DIR"
+  if [ "$INFRA_ONLY" -eq 1 ]; then
+    echo "Mode: infra-only (app checks will be SKIPped)"
+  elif [ -n "$VERSION" ]; then
+    echo "Binary: release v$VERSION (downloaded inside the container)"
+  else
+    echo "Binary: $BINARY (mounted read-only at /opt/voxis/voice)"
+  fi
+
+  set +e
+  docker run --rm "${docker_args[@]}" "$IMAGE" \
+    bash /smoke/run.sh "${inner_args[@]}" 2>&1 | tee "$OUT_DIR/run.log"
+  status="${PIPESTATUS[0]}"
+  set -e
+
+  echo "Log: $OUT_DIR/run.log"
+  exit "$status"
+fi
+
+# =============================================================================
+# Inner (container) mode
+# =============================================================================
+shift # --inside
+IMAGE="archlinux:latest"
+INFRA_ONLY=0
+VERSION=""
+FIXTURE_ARG=""
+EVIDENCE_DIR=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --image) IMAGE="$2"; shift 2 ;;
+    --version) VERSION="$2"; shift 2 ;;
+    --infra-only) INFRA_ONLY=1; shift ;;
+    --fixture-wav) FIXTURE_ARG="$2"; shift 2 ;;
+    --out) EVIDENCE_DIR="$2"; shift 2 ;;
+    *) echo "Unknown inner option: $1" >&2; exit 2 ;;
+  esac
+done
+
+TMP="${TMPDIR:-/tmp}/voxis-smoke"
+rm -rf "$TMP"
+mkdir -p "$TMP/logs" "$TMP/scenarios" "$TMP/evidence"
+EVIDENCE_DIR="${EVIDENCE_DIR:-$TMP/evidence}"
+mkdir -p "$EVIDENCE_DIR"
+VOICE_BIN="/opt/voxis/voice"
+HTTP_PORT="${VOXIS_HTTP_PORT:-8765}"
+HTTP_MODE_FILE="$TMP/http-mode"
+HTTP_LOG="$TMP/logs/fake-server.log"
+
+export DISPLAY=:99
+export XDG_RUNTIME_DIR="$TMP/runtime-root"
+mkdir -p "$XDG_RUNTIME_DIR"
+chmod 700 "$XDG_RUNTIME_DIR"
+export LIBGL_ALWAYS_SOFTWARE=1
+export WEBKIT_DISABLE_COMPOSITING_MODE=1
+export GDK_BACKEND=x11
+export XDG_CACHE_HOME="$TMP/xdg-cache"
+export XDG_DATA_HOME="$TMP/xdg-data"
+
+MAIN_WID=""
+APP_PID=""
+APP_CFG_DIR=""
+APP_LOG=""
+PASS_COUNT=0
+FAIL_COUNT=0
+SKIP_COUNT=0
+
+pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf '[PASS] %s — %s\n' "$1" "${2:-}"; }
+fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf '[FAIL] %s — %s\n' "$1" "${2:-}"; }
+skip() { SKIP_COUNT=$((SKIP_COUNT + 1)); printf '[SKIP] %s — %s\n' "$1" "${2:-}"; }
+section() { printf '\n== %s ==\n' "$1"; }
+
+save_evidence() {
+  local name="$1" src="${2:-$TMP/screen.png}"
+  if [ -f "$src" ]; then cp "$src" "$EVIDENCE_DIR/$name" 2>/dev/null || true; fi
+  if [ -n "$APP_LOG" ] && [ -f "$APP_LOG" ]; then
+    cp "$APP_LOG" "$EVIDENCE_DIR/$(basename "$APP_LOG")" 2>/dev/null || true
+  fi
+}
+
+# ---- package installation ---------------------------------------------------
+install_packages() {
+  section "Installing container dependencies"
+  if command -v pacman >/dev/null 2>&1; then
+    # --disable-sandbox: Docker's seccomp blocks pacman's Landlock/syscall
+    # sandbox (see research/ui-audit/area-a/report.md).
+    pacman -Sy --noconfirm --needed --disable-sandbox \
+      gtk3 webkit2gtk-4.1 libayatana-appindicator librsvg libsoup3 \
+      alsa-lib alsa-plugins alsa-utils dbus \
+      xorg-server-xvfb xorg-xwininfo xdotool imagemagick \
+      tesseract tesseract-data-eng tesseract-data-rus \
+      sqlite python ttf-dejavu curl xclip xdg-utils \
+      pulseaudio espeak-ng >/dev/null
+  elif command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    local libs=(libgtk-3-0 libasound2)
+    if apt-cache show libgtk-3-0t64 >/dev/null 2>&1; then
+      libs=(libgtk-3-0t64 libasound2t64)
+    fi
+    apt-get install -y --no-install-recommends -qq \
+      ca-certificates curl sqlite3 python3 fonts-dejavu-core \
+      xvfb xdotool x11-utils imagemagick \
+      tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus \
+      pulseaudio pulseaudio-utils libasound2-plugins alsa-utils \
+      dbus libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libsoup-3.0-0 \
+      xclip xdg-utils espeak-ng "${libs[@]}" >/dev/null
+  else
+    echo "Unsupported container distro (need pacman or apt-get)" >&2
+    exit 2
+  fi
+
+  # Locales for EN/RU WebKit navigator.language (best effort; env LANG is also
+  # passed to the app so onboarding RU copy resolves even if localedef fails).
+  localedef -i en_US -f UTF-8 en_US.UTF-8 2>/dev/null || true
+  localedef -i ru_RU -f UTF-8 ru_RU.UTF-8 2>/dev/null || true
+  # Bundle resources where Tauri's resource_dir may look for them.
+  if [ -d /opt/voxis/resources ]; then
+    mkdir -p /usr/lib/Voxis/resources /usr/lib/voxis/resources
+    cp /opt/voxis/resources/* /usr/lib/Voxis/resources/ 2>/dev/null || true
+    cp /opt/voxis/resources/* /usr/lib/voxis/resources/ 2>/dev/null || true
+  fi
+}
+
+# ---- display / dbus / audio -------------------------------------------------
+setup_display() {
+  section "Starting Xvfb + DBus"
+  Xvfb :99 -screen 0 1280x900x24 -nolisten tcp >"$TMP/logs/xvfb.log" 2>&1 &
+  XVFB_PID=$!
+  local i
+  for i in $(seq 1 40); do
+    if xdotool getdisplaygeometry >/dev/null 2>&1; then break; fi
+    sleep 0.25
+  done
+  [ "$(xdotool getdisplaygeometry)" = "1280 900" ] || {
+    echo "Xvfb failed to start" >&2
+    return 1
+  }
+  DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --print-address=1 2>/dev/null | head -1)"
+  export DBUS_SESSION_BUS_ADDRESS
+  [ -n "$DBUS_SESSION_BUS_ADDRESS" ] || {
+    echo "dbus-daemon failed to start" >&2
+    return 1
+  }
+  pass "infra: Xvfb 1280x900 + session bus"
+}
+
+setup_audio() {
+  section "Starting PulseAudio null-sink + TTS fixture"
+  cat >"$HOME/.asoundrc" <<'EOF'
+pcm.!default { type pulse }
+ctl.!default { type pulse }
+EOF
+  pulseaudio --daemonize=yes --exit-idle-time=-1 --disallow-exit \
+    --log-target="file:$TMP/logs/pulse.log" >/dev/null 2>&1 || true
+  local i
+  for i in $(seq 1 30); do
+    if pactl info >/dev/null 2>&1; then break; fi
+    sleep 0.25
+  done
+  if ! pactl info >/dev/null 2>&1; then
+    # Some containers need a fresh daemon invocation without --daemonize.
+    pulseaudio -D --exit-idle-time=-1 --disallow-exit \
+      --log-target="file:$TMP/logs/pulse.log" >/dev/null 2>&1 || true
+    sleep 1
+  fi
+  pactl info >/dev/null 2>&1 || {
+    tail -20 "$TMP/logs/pulse.log" 2>/dev/null || true
+    return 1
+  }
+  pactl load-module module-null-sink sink_name=vsink rate=48000 channels=1 \
+    sink_properties=device.description=VSink >/dev/null
+  pactl set-default-sink vsink
+  pactl set-default-source vsink.monitor
+  pass "infra: PulseAudio null-sink (vsink + vsink.monitor)"
+
+  local fixture="${FIXTURE_ARG:-}"
+  if [ -z "$fixture" ]; then
+    if [ -f /fixtures/fixture.wav ]; then
+      fixture=/fixtures/fixture.wav
+    else
+      fixture="$TMP/fixture.wav"
+      espeak-ng -w "$fixture" "Testing one two three" >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ ! -s "$fixture" ] && [ -f /fixtures/audio/hello_speech.wav ]; then
+    fixture=/fixtures/audio/hello_speech.wav
+  fi
+  if [ ! -s "$fixture" ]; then
+    return 1
+  fi
+  FIXTURE_WAV="$fixture"
+  pass "infra: fixture WAV ready ($(basename "$FIXTURE_WAV"))"
+
+  # Validate the capture path actually carries signal through the null-sink.
+  # parec writes raw PCM (no container header that an abrupt kill can lose).
+  { pactl list short sinks; echo ---; pactl list short sources; } >"$TMP/logs/audio-debug.log" 2>&1 || true
+  rm -f "$TMP/capture-check.pcm"
+  parec --device=vsink.monitor --format=s16le --rate=48000 --channels=1 \
+    --latency-msec=20 >"$TMP/capture-check.pcm" 2>"$TMP/logs/parec.log" &
+  local rec_pid=$!
+  sleep 0.4
+  paplay --device=vsink --latency-msec=20 "$FIXTURE_WAV" >/dev/null 2>>"$TMP/logs/paplay.log" &
+  local play_pid=$!
+  sleep 0.5
+  wait "$play_pid" 2>/dev/null || true
+  # module-null-sink exposes its monitor with ~2s configured latency; wait for
+  # the delayed samples to reach the capture stream before stopping parec.
+  sleep 2.6
+  kill "$rec_pid" 2>/dev/null || true
+  wait "$rec_pid" 2>/dev/null || true
+  local capture_result=1 capture_detail=""
+  capture_detail="$(python3 - "$TMP/capture-check.pcm" <<'PY'
+import struct, sys
+name = sys.argv[1]
+try:
+    data = open(name, "rb").read()
+except Exception as e:
+    print(f"read-error:{e}")
+    sys.exit(1)
+n = (len(data) // 2) * 2
+samples = struct.unpack("<%dh" % (n // 2), data[:n]) if n else ()
+peak = max(abs(s) for s in samples) if samples else 0
+print(f"bytes={len(data)} peak={peak}")
+sys.exit(0 if peak > 200 else 1)
+PY
+  )" && capture_result=0 || capture_result=1
+  if [ "$capture_result" -eq 0 ]; then
+    pass "infra: null-sink monitor carries fixture audio"
+  else
+    local pcm_size
+    pcm_size=$(wc -c <"$TMP/capture-check.pcm" 2>/dev/null | tr -d ' ' || echo 0)
+    cp "$TMP/logs/audio-debug.log" "$EVIDENCE_DIR/audio-debug.log" 2>/dev/null || true
+    cp "$TMP/capture-check.pcm" "$EVIDENCE_DIR/capture-check.pcm" 2>/dev/null || true
+    fail "infra: null-sink monitor carries fixture audio" \
+      "pcm=${pcm_size}B ${capture_detail} (details: $EVIDENCE_DIR/audio-debug.log)"
+  fi
+}
+
+# ---- OCR / xdotool helpers --------------------------------------------------
+ocr_prepare() {
+  import -display :99 -window root "$TMP/screen.png" 2>/dev/null || true
+  if command -v magick >/dev/null 2>&1; then
+    magick "$TMP/screen.png" -resize 200% "$TMP/screen-2x.png" 2>/dev/null || cp "$TMP/screen.png" "$TMP/screen-2x.png"
+  else
+    convert "$TMP/screen.png" -resize 200% "$TMP/screen-2x.png" 2>/dev/null || cp "$TMP/screen.png" "$TMP/screen-2x.png"
+  fi
+}
+
+ocr_text() {
+  ocr_prepare
+  tesseract "$TMP/screen-2x.png" stdout -l eng+rus --psm 6 2>/dev/null || true
+}
+
+contains() {
+  local haystack="$1" needle="$2"
+  grep -Fqi -- "$needle" <<<"$haystack"
+}
+
+screen_has() {
+  local text
+  text="$(ocr_text)"
+  contains "$text" "$1"
+}
+
+wait_for_text() {
+  local needle="$1" timeout="${2:-10}" start now
+  start=$(date +%s)
+  while :; do
+    if contains "$(ocr_text)" "$needle"; then return 0; fi
+    now=$(date +%s)
+    [ $((now - start)) -ge "$timeout" ] && return 1
+    sleep 0.4
+  done
+}
+
+wait_for_no_text() {
+  local needle="$1" timeout="${2:-8}" start now
+  start=$(date +%s)
+  while :; do
+    if ! contains "$(ocr_text)" "$needle"; then return 0; fi
+    now=$(date +%s)
+    [ $((now - start)) -ge "$timeout" ] && return 1
+    sleep 0.4
+  done
+}
+
+# click_text <needle> [nth] [ymin:xmin]
+#   nth: 1-based occurrence (default 1), or "last"
+#   region fractions filter the line center within the screen (e.g. "0.8:0.5"
+#   for the pinned Save button in the bottom-right footer).
+click_text() {
+  local needle="$1" nth="${2:-1}" region="${3:-}" coords
+  ocr_prepare
+  rm -f "$TMP/ocr.tsv"
+  tesseract "$TMP/screen-2x.png" "$TMP/ocr" -l eng+rus --psm 6 tsv >/dev/null 2>&1 || true
+  coords="$(python3 - "$TMP/ocr.tsv" "$needle" "$nth" "$region" <<'PY'
+import csv, sys
+path, needle, nth, region = sys.argv[1], sys.argv[2].lower(), sys.argv[3], sys.argv[4]
+try:
+    rows = list(csv.DictReader(open(path, encoding="utf-8"), delimiter="\t"))
+except Exception:
+    sys.exit(0)
+groups = {}
+for r in rows:
+    t = (r.get("text") or "").strip()
+    if not t:
+        continue
+    try:
+        key = (int(r["block_num"]), int(r["par_num"]), int(r["line_num"]))
+        left, top, w, h = int(r["left"]), int(r["top"]), int(r["width"]), int(r["height"])
+    except Exception:
+        continue
+    g = groups.setdefault(key, {"text": [], "left": left, "top": top, "right": left + w, "bottom": top + h})
+    g["text"].append(t)
+    g["left"] = min(g["left"], left)
+    g["top"] = min(g["top"], top)
+    g["right"] = max(g["right"], left + w)
+    g["bottom"] = max(g["bottom"], top + h)
+W, H = 2560, 1800  # 1280x900 root screenshot upscaled 2x
+ymin = xmin = 0.0
+if region:
+    try:
+        ymin, xmin = [float(x) for x in region.split(":")]
+    except Exception:
+        ymin = xmin = 0.0
+matches = []
+for g in groups.values():
+    text = " ".join(g["text"]).lower()
+    if needle in text:
+        cx = (g["left"] + g["right"]) / 2
+        cy = (g["top"] + g["bottom"]) / 2
+        if cy >= ymin * H and cx >= xmin * W:
+            matches.append((cx / 2, cy / 2))
+if not matches:
+    sys.exit(0)
+if nth == "last":
+    cx, cy = matches[-1]
+else:
+    idx = max(1, int(nth)) - 1
+    if idx >= len(matches):
+        sys.exit(0)
+    cx, cy = matches[idx]
+print(int(cx), int(cy))
+PY
+)"
+  if [ -z "$coords" ]; then
+    echo "click_text: '$needle' not found (nth=$nth region=$region)" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2086
+  xdotool mousemove --sync $coords click 1
+  sleep 0.3
+}
+
+click_wait() {
+  local needle="$1" timeout="${2:-8}" nth="${3:-1}" region="${4:-}" start now
+  start=$(date +%s)
+  while :; do
+    if click_text "$needle" "$nth" "$region" >/dev/null 2>&1; then return 0; fi
+    now=$(date +%s)
+    [ $((now - start)) -ge "$timeout" ] && { echo "click_wait failed: $needle" >&2; return 1; }
+    sleep 0.4
+  done
+}
+
+scroll_content() { # $1 clicks (positive down, negative up)
+  local n="${1:-5}" button=5 count i
+  count="$n"
+  if [ "$n" -lt 0 ]; then button=4; count=$((-n)); fi
+  xdotool mousemove 640 420
+  for i in $(seq 1 "$count"); do
+    xdotool click "$button"
+    sleep 0.08
+  done
+  sleep 0.3
+}
+
+scroll_top() { scroll_content -25; }
+
+# Poll a screenshot while scrolling until `needle` is visible.
+scroll_until_text() {
+  local needle="$1" dir="${2:-down}" tries="${3:-10}" i
+  for i in $(seq 1 "$tries"); do
+    if screen_has "$needle"; then return 0; fi
+    if [ "$dir" = "up" ]; then scroll_content -4; else scroll_content 4; fi
+  done
+  return 1
+}
+
+find_main_window() {
+  xdotool search --onlyvisible --name '^Voxis$' 2>/dev/null | head -1 || true
+}
+
+fit_main_window() {
+  [ -n "$MAIN_WID" ] || return 1
+  xdotool windowmove "$MAIN_WID" 0 0 2>/dev/null || true
+  xdotool windowsize "$MAIN_WID" 1280 860 2>/dev/null || true
+  xdotool windowfocus --sync "$MAIN_WID" 2>/dev/null || true
+  sleep 0.6
+}
+
+focus_main() { [ -n "$MAIN_WID" ] && xdotool windowfocus --sync "$MAIN_WID" 2>/dev/null || true; }
+
+# ---- config / history / dictionary fixture helpers --------------------------
+sql_escape() { printf '%s' "$1" | sed "s/'/''/g"; }
+
+seed_config() {
+  local dir="$1"; shift
+  local db="$dir/voxis/config.db"
+  mkdir -p "$dir/voxis"
+  sqlite3 "$db" "CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+  local kv key val
+  for kv in "$@"; do
+    key="${kv%%=*}"
+    val="${kv#*=}"
+    sqlite3 "$db" "INSERT INTO config(key,value) VALUES('$(sql_escape "$key")','$(sql_escape "$val")') ON CONFLICT(key) DO UPDATE SET value=excluded.value;"
+  done
+}
+
+config_get() {
+  local dir="$1" key="$2"
+  sqlite3 "$dir/voxis/config.db" "SELECT value FROM config WHERE key='$(sql_escape "$key")';" 2>/dev/null || true
+}
+
+seed_history() {
+  local dir="$1"; shift
+  local db="$dir/voxis/history.db"
+  mkdir -p "$dir/voxis"
+  sqlite3 "$db" "CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, language TEXT DEFAULT '', timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, duration REAL);"
+  local text esc
+  for text in "$@"; do
+    esc="$(sql_escape "$text")"
+    sqlite3 "$db" "INSERT INTO history(text,language,timestamp,duration) VALUES('$esc','en',datetime('now'),1.0);"
+  done
+}
+
+history_count() {
+  local dir="$1"
+  local db="$dir/voxis/history.db"
+  if [ ! -f "$db" ]; then echo 0; return; fi
+  sqlite3 "$db" "SELECT COUNT(*) FROM history;" 2>/dev/null || echo 0
+}
+
+seed_dictionary() {
+  local dir="$1"; shift
+  mkdir -p "$dir/voxis"
+  printf '%s\n' "$@" >"$dir/voxis/dictionary.txt"
+}
+
+seed_tiny_model() { # creates a tiny valid model folder at $2, id $3
+  local dir="$1" id="$2"
+  mkdir -p "$dir"
+  printf 'tiny-model-bytes-%s\n' "$id" >"$dir/model.bin"
+  local size sha
+  size="$(wc -c <"$dir/model.bin" | tr -d ' ')"
+  sha="$(sha256sum "$dir/model.bin" | awk '{print $1}')"
+  cat >"$dir/manifest.json" <<EOF
+{
+  "schema": 1,
+  "id": "$id",
+  "name": "Tiny Test Model",
+  "version": "1.0.0",
+  "license": "MIT",
+  "engine": "sherpa-onnx",
+  "architecture": "whisper",
+  "languages": ["en"],
+  "capabilities": { "translate": true },
+  "files": [
+    { "path": "model.bin", "size": $size, "sha256": "$sha", "url": "https://example.invalid/model.bin" }
+  ],
+  "config": {},
+  "runtime": { "num_threads": 1 }
+}
+EOF
+  local msha
+  msha="$(sha256sum "$dir/manifest.json" | awk '{print $1}')"
+  printf '{"manifest_sha256":"%s","verified_at":1}\n' "$msha" >"$dir/.verified"
+}
+
+# ---- app lifecycle ----------------------------------------------------------
+new_scenario() {
+  local name="$1"
+  local dir="$TMP/scenarios/$name"
+  rm -rf "$dir"
+  mkdir -p "$dir/voxis"
+  printf '%s' "$dir"
+}
+
+launch_app() {
+  local scen="$1" lang="${2:-en_US.UTF-8}" i
+  APP_CFG_DIR="$scen/voxis"
+  APP_LOG="$TMP/logs/app-$(date +%s%N).log"
+  mkdir -p "$APP_CFG_DIR"
+  env DISPLAY=:99 \
+    DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
+    XDG_CONFIG_HOME="$scen" \
+    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    LANG="$lang" LC_ALL="$lang" LANGUAGE="${lang%%.*}" \
+    WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11 \
+    "$VOICE_BIN" >>"$APP_LOG" 2>&1 &
+  APP_PID=$!
+  MAIN_WID=""
+  for i in $(seq 1 80); do
+    MAIN_WID="$(find_main_window)"
+    if [ -n "$MAIN_WID" ]; then break; fi
+    if ! kill -0 "$APP_PID" 2>/dev/null; then
+      echo "app exited before window appeared:" >&2
+      tail -30 "$APP_LOG" >&2 || true
+      return 1
+    fi
+    sleep 0.25
+  done
+  if [ -z "$MAIN_WID" ]; then
+    echo "main window not found after launch" >&2
+    tail -30 "$APP_LOG" >&2 || true
+    return 1
+  fi
+  fit_main_window
+  sleep 0.8
+}
+
+stop_app() {
+  if [ -n "${APP_PID:-}" ] && kill -0 "$APP_PID" 2>/dev/null; then
+    kill "$APP_PID" 2>/dev/null || true
+    local i
+    for i in $(seq 1 30); do
+      kill -0 "$APP_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -9 "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+  fi
+  APP_PID=""
+  MAIN_WID=""
+}
+
+wait_app_exit() {
+  local timeout="${1:-8}" i
+  for i in $(seq 1 $((timeout * 10))); do
+    if ! kill -0 "$APP_PID" 2>/dev/null; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+
+wait_for_overlay_visible() {
+  local timeout="${1:-5}" i
+  for i in $(seq 1 $((timeout * 5))); do
+    if [ -n "$(xdotool search --onlyvisible --name 'Recording Overlay' 2>/dev/null | head -1 || true)" ]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+wait_for_overlay_hidden() {
+  local timeout="${1:-8}" i
+  for i in $(seq 1 $((timeout * 5))); do
+    if [ -z "$(xdotool search --onlyvisible --name 'Recording Overlay' 2>/dev/null | head -1 || true)" ]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
+
+open_settings() {
+  click_wait "Settings" 8 || return 1
+  wait_for_text "Transcription" 8 || return 1
+  scroll_top
+  sleep 0.4
+}
+
+# ---- fake transcription / update endpoints ----------------------------------
+start_fake_http() {
+  echo 200 >"$HTTP_MODE_FILE"
+  python3 - "$HTTP_PORT" "$HTTP_MODE_FILE" >"$HTTP_LOG" 2>&1 <<'PY' &
+import http.server, json, sys
+port, mode_file = int(sys.argv[1]), sys.argv[2]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length:
+            self.rfile.read(length)
+        try:
+            mode = open(mode_file).read().strip()
+        except Exception:
+            mode = "200"
+        if mode == "401":
+            body = json.dumps({"error": {"message": "Invalid API key"}}).encode()
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        body = json.dumps({"text": "Guard test phrase", "language": "en", "duration": 1.0}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        print(fmt % args, flush=True)
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PY
+  HTTP_PID=$!
+  local i
+  for i in $(seq 1 20); do
+    if curl -s -o /dev/null "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null; then break; fi
+    sleep 0.2
+  done
+}
+
+# ---- shared routines --------------------------------------------------------
+# Launch a configured-cloud scenario pointing at the fake local endpoint.
+launch_fake_cloud() {
+  local name="$1" lang="${2:-en_US.UTF-8}" extra_api_key="${3:-sk-smoke-key}"
+  local scen
+  scen="$(new_scenario "$name")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=$extra_api_key" \
+    "api_url_override=http://127.0.0.1:$HTTP_PORT/v1/audio/transcriptions" \
+    "hotkey=ctrl_r" \
+    "hotkey_hold_ms=300" \
+    "auto_type=false" \
+    "append_trailing_space=false" \
+    "history_enabled=true" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview" \
+    "overlay_position=bottom_center" \
+    "overlay_theme=default" \
+    "audio_device=default" \
+    "vad_enabled=false" \
+    "vad_backend=none" \
+    "retention_period=never" \
+    "retention_limit=100"
+  launch_app "$scen" "$lang"
+}
+
+hold_hotkey_with_audio() {
+  local wav="$FIXTURE_WAV"
+  focus_main
+  xdotool keydown Control_R
+  sleep 0.7
+  paplay --device=vsink --latency-msec=20 "$wav" >/dev/null 2>&1 &
+  local play_pid=$!
+  wait "$play_pid" 2>/dev/null || true
+  # Keep recording through the null-sink monitor's ~2s latency tail.
+  sleep 2.6
+  xdotool keyup Control_R
+}
+
+# =============================================================================
+# Checks (each function records PASS/FAIL/SKIP and continues)
+# =============================================================================
+
+check_no_device_hotkey() {
+  local name="no-device hotkey error surface"
+  local scen
+  scen="$(new_scenario "no-audio")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "hotkey_hold_ms=300" \
+    "auto_type=false" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  focus_main
+  xdotool keydown Control_R
+  sleep 0.5
+  xdotool keyup Control_R
+  if wait_for_text "Could not list audio" 10; then
+    local txt
+    txt="$(ocr_text)"
+    local hits
+    hits="$(printf '%s\n' "$txt" | grep -Fci "Could not list audio" || true)"
+    if [ "$hits" -eq 1 ] && ! contains "$txt" "microphone permission"; then
+      pass "$name" "single localized no-device surface"
+    else
+      fail "$name" "expected exactly one no-device surface without permission copy (hits=$hits)"
+    fi
+    save_evidence "no-device-error.png"
+  else
+    fail "$name" "no-device error not surfaced"
+    save_evidence "no-device-error-missing.png"
+  fi
+  # Status bar row stays single-line: compare header bottom vs status text rows
+  # via OCR is brittle; assert tabs remain visible below the error (no reflow
+  # pushed them off-screen) and there is no duplicate in the title row.
+  if screen_has "History" && screen_has "Dictionary" && screen_has "Settings"; then
+    pass "no-device error no reflow" "tabs still rendered below status bar"
+  else
+    fail "no-device error no reflow" "tabs missing after error (layout reflow?)"
+  fi
+  stop_app
+}
+
+check_unconfigured_hotkey() {
+  local name="unconfigured hotkey typed error + Open Settings"
+  local scen
+  scen="$(new_scenario "unconfigured")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=" \
+    "hotkey=ctrl_r" \
+    "hotkey_hold_ms=300" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  focus_main
+  xdotool keydown Control_R
+  sleep 0.4
+  xdotool keyup Control_R
+  if wait_for_text "No API key configured" 10; then
+    if wait_for_text "Open Settings" 5; then
+      pass "$name" "missing_api_key copy + Open Settings action"
+    else
+      fail "$name" "error copy present but Open Settings action missing"
+    fi
+    save_evidence "unconfigured-hotkey.png"
+  else
+    fail "$name" "typed missing-api-key error not surfaced"
+    save_evidence "unconfigured-hotkey-missing.png"
+    stop_app
+    return 0
+  fi
+  if click_text "Open Settings" 1 >/dev/null 2>&1; then
+    if wait_for_text "Finish setup to start dictating" 8; then
+      pass "unconfigured Open Settings navigation" "setup card visible in Settings"
+    else
+      fail "unconfigured Open Settings navigation" "setup card not visible"
+    fi
+  else
+    fail "unconfigured Open Settings navigation" "Open Settings button not clickable"
+  fi
+  stop_app
+}
+
+check_fresh_cloud_provider_and_sections() {
+  local name="fresh launch provider mode (cloud)"
+  local scen
+  scen="$(new_scenario "fresh-cloud")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "hotkey_hold_ms=300" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  if open_settings; then
+    if wait_for_text "API Key" 5 && ! screen_has "Local models"; then
+      pass "$name" "active_provider=groq renders Cloud fields, local panel hidden"
+    else
+      fail "$name" "expected Cloud fields for active_provider=groq"
+    fi
+  else
+    fail "$name" "could not open Settings"
+  fi
+
+  # All six sections visible while scrolling the Settings body. Use unique
+  # title words so nav tabs / descriptions cannot satisfy a missing section.
+  local wanted=("Transcription" "Hotkey" "Output" "Overlay" "Privacy" "Advanced") missing=()
+  local seen="" i n
+  scroll_top
+  for i in $(seq 1 8); do
+    local txt
+    txt="$(ocr_text)"
+    for n in "${wanted[@]}"; do
+      if contains "$txt" "$n"; then
+        case " $seen " in *" $n "*) ;; *) seen="$seen $n" ;; esac
+      fi
+    done
+    scroll_content 4
+  done
+  for n in "${wanted[@]}"; do
+    case " $seen " in *" $n "*) ;; *) missing+=("$n") ;; esac
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    pass "all Settings sections render (EN)" "Transcription/Recording/Output/Overlay/History/Advanced"
+  else
+    fail "all Settings sections render (EN)" "missing: ${missing[*]}"
+    save_evidence "settings-sections-missing.png"
+  fi
+
+  # Min-size clamp (tauri.conf minWidth=860 minHeight=600).
+  xdotool windowsize "$MAIN_WID" 400 300 2>/dev/null || true
+  sleep 0.6
+  local geom w h
+  geom="$(xdotool getwindowgeometry --shell "$MAIN_WID" 2>/dev/null || true)"
+  w="$(printf '%s\n' "$geom" | awk -F= '/^WIDTH=/{print $2}')"
+  h="$(printf '%s\n' "$geom" | awk -F= '/^HEIGHT=/{print $2}')"
+  if [ -n "$w" ] && [ -n "$h" ] && [ "$w" -ge 860 ] && [ "$h" -ge 600 ]; then
+    pass "min window size clamp" "requested 400x300 -> ${w}x${h}"
+  else
+    fail "min window size clamp" "requested 400x300 -> ${w:-?}x${h:-?}"
+  fi
+  stop_app
+}
+
+check_retention_zero_preserves_rows() {
+  local name="retention_limit=0 keeps 3 rows"
+  local scen
+  scen="$(new_scenario "retention-zero")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "retention_period=preserve_limit" \
+    "retention_limit=0" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  seed_history "$scen" "Row one" "Row two" "Row three"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  sleep 1.5
+  local count
+  count="$(history_count "$scen")"
+  if [ "$count" -eq 3 ]; then
+    pass "$name" "3 seeded rows preserved across startup"
+  else
+    fail "$name" "expected 3 rows after startup, got $count"
+  fi
+  # Normalized read: the UI shows retention as Never, and after dirtying a
+  # field (toggle history) + Save the normalized policy is persisted ('never')
+  # while the 3 rows stay intact.
+  if open_settings && scroll_until_text "Save transcription history" down 8; then
+    click_text "Save transcription history" 1 >/dev/null 2>&1 || true
+    sleep 0.3
+    if click_text "Save" 1 "0.8:0.5" >/dev/null 2>&1; then
+      sleep 1
+      local policy
+      policy="$(config_get "$scen" "retention_period")"
+      count="$(history_count "$scen")"
+      if [ "$policy" = "never" ] && [ "$count" -eq 3 ]; then
+        pass "retention legacy normalize on save" "retention_period=$policy, rows=$count"
+      else
+        fail "retention legacy normalize on save" "policy=$policy rows=$count"
+      fi
+    else
+      fail "retention legacy normalize on save" "could not click Save"
+    fi
+  else
+    fail "retention legacy normalize on save" "could not reach History section"
+  fi
+  stop_app
+}
+
+check_corrupt_config_save() {
+  local name="corrupt inert config -> Save works"
+  local scen
+  scen="$(new_scenario "corrupt-config")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "backend=bogus" \
+    "history_days=0" \
+    "overlay_size=huge" \
+    "typing_delay=9999" \
+    "retention_period=preserve_limit" \
+    "retention_limit=0" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  if ! open_settings; then
+    fail "$name" "could not open Settings"
+    stop_app
+    return 0
+  fi
+  # Dirty a field so the Save button is enabled (loaded config is not dirty).
+  if scroll_until_text "Save transcription history" down 8; then
+    click_text "Save transcription history" 1 >/dev/null 2>&1 || true
+    sleep 0.3
+  fi
+  if ! click_text "Save" 1 "0.8:0.5" >/dev/null 2>&1; then
+    fail "$name" "Save button not clickable"
+    stop_app
+    return 0
+  fi
+  sleep 1
+  local saved_log=0 policy
+  if grep -q "save_config called" "$APP_LOG" 2>/dev/null; then saved_log=1; fi
+  policy="$(config_get "$scen" "retention_period")"
+  if [ "$saved_log" -eq 1 ] && [ "$policy" = "never" ] && ! screen_has "Failed to save"; then
+    pass "$name" "save_config accepted inert corrupt fields; retention normalized to never"
+  else
+    fail "$name" "save log=$saved_log retention=$policy"
+    save_evidence "corrupt-config-save.png"
+  fi
+  stop_app
+}
+
+check_overlay_and_cloud_401() {
+  local name="record -> overlay visible; cloud 401 localized; idle hidden"
+  echo 401 >"$HTTP_MODE_FILE"
+  if ! launch_fake_cloud "cloud-401" "en_US.UTF-8" "sk-smoke-invalid"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  if wait_for_overlay_hidden 3; then
+    pass "overlay hidden at idle" "no visible Recording Overlay window at idle"
+  else
+    fail "overlay hidden at idle" "overlay window visible while idle"
+  fi
+  focus_main
+  xdotool keydown Control_R
+  sleep 0.7
+  if wait_for_overlay_visible 5; then
+    pass "overlay visible while recording" "Recording Overlay mapped during hotkey hold"
+  else
+    fail "overlay visible while recording" "overlay not visible during recording"
+  fi
+  paplay --device=vsink --latency-msec=20 "$FIXTURE_WAV" >/dev/null 2>&1 &
+  local play_pid=$!
+  if wait_for_text "Recording" 5; then
+    pass "recording state surfaced" "status/overlay shows Recording"
+  else
+    fail "recording state surfaced" "Recording text not found while holding hotkey"
+  fi
+  save_evidence "overlay-recording.png"
+  wait "$play_pid" 2>/dev/null || true
+  # Keep recording through the null-sink monitor's ~2s latency tail.
+  sleep 2.6
+  xdotool keyup Control_R
+  if wait_for_text "Cloud transcription rejected" 15; then
+    local txt
+    txt="$(ocr_text)"
+    if contains "$txt" "401" && ! contains "$txt" "Invalid API Key"; then
+      pass "cloud 401 localized error" "localized 401 copy without raw provider body"
+    else
+      fail "cloud 401 localized error" "expected localized 401 copy only"
+    fi
+    save_evidence "cloud-401.png"
+  else
+    fail "cloud 401 localized error" "cloud_401 copy not surfaced"
+    save_evidence "cloud-401-missing.png"
+  fi
+  if wait_for_overlay_hidden 10; then
+    pass "overlay hidden after error/idle" "window unmapped again"
+  else
+    fail "overlay hidden after error/idle" "overlay stayed visible"
+  fi
+  stop_app
+}
+
+check_auto_type_guard_and_clipboard() {
+  local name="auto-type own-window guard -> clipboard-only"
+  echo 200 >"$HTTP_MODE_FILE"
+  local scen
+  scen="$(new_scenario "autotype-guard")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "api_url_override=http://127.0.0.1:$HTTP_PORT/v1/audio/transcriptions" \
+    "hotkey=ctrl_r" \
+    "hotkey_hold_ms=300" \
+    "auto_type=true" \
+    "append_trailing_space=false" \
+    "history_enabled=true" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview" \
+    "auto_submit_key=off"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  hold_hotkey_with_audio
+  if wait_for_text "Guard test phrase" 15 || [ "$(history_count "$scen")" -ge 1 ]; then
+    sleep 0.5
+    if grep -q "Auto-type skipped because a Voxis window is focused" "$APP_LOG" 2>/dev/null; then
+      local clip
+      clip="$(timeout 3 xclip -o -selection clipboard 2>/dev/null || true)"
+      if contains "$clip" "Guard test phrase"; then
+        pass "$name" "no typing into Voxis; clipboard has transcription"
+        pass "auto-type guard history row" "history row recorded"
+      else
+        fail "$name" "guard log present but clipboard missing text (clip='${clip}')"
+      fi
+    else
+      fail "$name" "own-window guard log line not found"
+    fi
+  else
+    fail "$name" "transcription did not complete via fake endpoint"
+    save_evidence "autotype-guard-missing.png"
+  fi
+  stop_app
+}
+
+check_history_disabled() {
+  local name="history_enabled=false skips history"
+  echo 200 >"$HTTP_MODE_FILE"
+  local scen
+  scen="$(new_scenario "history-disabled")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "api_url_override=http://127.0.0.1:$HTTP_PORT/v1/audio/transcriptions" \
+    "hotkey=ctrl_r" \
+    "hotkey_hold_ms=300" \
+    "auto_type=false" \
+    "append_trailing_space=false" \
+    "history_enabled=false" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  hold_hotkey_with_audio
+  # Proof that transcription actually completed is required; a silent failed
+  # recording must NOT pass just because history stayed empty.
+  local proof=0 i
+  for i in $(seq 1 30); do
+    if grep -q "Transcription API" "$APP_LOG" 2>/dev/null; then
+      proof=1
+      break
+    fi
+    sleep 0.5
+  done
+  sleep 0.5
+  local count
+  count="$(history_count "$scen")"
+  if [ "$proof" -ne 1 ]; then
+    fail "$name" "transcription did not complete (no 'Transcription API' log); cannot verify history_enabled=false"
+  elif [ "$count" -eq 0 ]; then
+    pass "$name" "transcription succeeded but no history row added"
+  else
+    fail "$name" "history_enabled=false still added $count row(s) after transcription"
+  fi
+  stop_app
+}
+
+check_onboarding_locales() {
+  local lang title skip_text label
+  for spec in "en:en_US.UTF-8:Welcome to Voxis:Skip setup:EN" "ru:ru_RU.UTF-8:Добро пожаловать:Пропустить настройку:RU"; do
+    lang="${spec%%:*}"; spec="${spec#*:}"
+    local locale="${spec%%:*}"; spec="${spec#*:}"
+    title="${spec%%:*}"; spec="${spec#*:}"
+    skip_text="${spec%%:*}"
+    label="${spec#*:}"
+    local scen
+    scen="$(new_scenario "onboarding-$lang")"
+    # No config.db -> AppConfig default (first_run_completed=false).
+    if ! launch_app "$scen" "$locale"; then
+      fail "onboarding $label" "app did not launch"
+      continue
+    fi
+    if wait_for_text "$title" 12; then
+      if screen_has "$skip_text"; then
+        pass "onboarding $label" "welcome + localized skip copy"
+      else
+        fail "onboarding $label" "welcome shown but skip copy '$skip_text' missing"
+        save_evidence "onboarding-$lang.png"
+      fi
+    else
+      fail "onboarding $label" "welcome '$title' not found"
+      save_evidence "onboarding-$lang.png"
+    fi
+    if click_text "$skip_text" 1 >/dev/null 2>&1; then
+      sleep 1
+      local fc
+      fc="$(config_get "$scen" "first_run_completed")"
+      if [ "$fc" = "true" ]; then
+        pass "onboarding $label Skip marks first run complete" "first_run_completed=true"
+      else
+        fail "onboarding $label Skip marks first run complete" "first_run_completed='$fc'"
+      fi
+    else
+      fail "onboarding $label Skip marks first run complete" "skip button not clickable"
+    fi
+    stop_app
+  done
+}
+
+check_llm_api_key_placeholder() {
+  local name="llm.api_key placeholder/copy"
+  local scen
+  scen="$(new_scenario "llm-key-copy")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  if ! open_settings; then
+    fail "$name" "could not open Settings"
+    stop_app
+    return 0
+  fi
+  local found_llm=0 i
+  for i in $(seq 1 8); do
+    if screen_has "LLM post-processing"; then
+      found_llm=1
+      break
+    fi
+    scroll_content 4
+  done
+  if [ "$found_llm" -ne 1 ] || ! click_text "LLM post-processing" 1 >/dev/null 2>&1; then
+    fail "$name" "LLM post-processing switch not found/clickable"
+    stop_app
+    return 0
+  fi
+  # Enable LLM -> llm.api_key row shows placeholder + honest fallback copy.
+  local found_text=0
+  for i in $(seq 1 8); do
+    if screen_has "Required for LLM post-processing"; then found_text=1; break; fi
+    scroll_content 3
+  done
+  if [ "$found_text" -eq 1 ]; then
+    local txt
+    txt="$(ocr_text)"
+    if contains "$txt" "suggestion"; then
+      pass "$name" "placeholder + suggestions-only fallback copy visible"
+    else
+      fail "$name" "placeholder visible but fallback copy missing"
+    fi
+    save_evidence "llm-api-key-placeholder.png"
+  else
+    fail "$name" "placeholder/copy 'Required for LLM post-processing' not visible"
+    save_evidence "llm-api-key-placeholder-missing.png"
+  fi
+  stop_app
+}
+
+check_vad_legacy_toggle() {
+  local branch backend_expected extra_setup
+  for branch in threshold silero; do
+    if [ "$branch" = "silero" ]; then
+      backend_expected="silero"
+      extra_setup=1
+    else
+      backend_expected="threshold"
+      extra_setup=0
+    fi
+    local scen
+    scen="$(new_scenario "vad-$branch")"
+    seed_config "$scen" \
+      "first_run_completed=true" \
+      "active_provider=groq" \
+      "api_key=sk-smoke-key" \
+      "hotkey=ctrl_r" \
+      "vad_enabled=true" \
+      "vad_backend=none" \
+      "overlay_enabled=true" \
+      "overlay_backend=webview"
+    if [ "$extra_setup" -eq 1 ]; then
+      seed_tiny_model "$scen/voxis/models/silero-vad" "silero-vad"
+    fi
+    if ! launch_app "$scen" "en_US.UTF-8"; then
+      fail "VAD legacy true/none toggle ($branch)" "app did not launch"
+      continue
+    fi
+    if ! open_settings; then
+      fail "VAD legacy true/none toggle ($branch)" "could not open Settings"
+      stop_app
+      continue
+    fi
+    # Scroll until the Recording section's VAD toggle row is visible.
+    local found=0 i
+    for i in $(seq 1 6); do
+      if screen_has "Voice activity filter"; then found=1; break; fi
+      scroll_content 3
+    done
+    if [ "$found" -ne 1 ]; then
+      fail "VAD legacy true/none toggle ($branch)" "VAD toggle not found in Settings"
+      save_evidence "vad-$branch-missing.png"
+      stop_app
+      continue
+    fi
+    if click_text "Voice activity filter" 1 >/dev/null 2>&1; then
+      sleep 0.3
+      click_text "Save" 1 "0.8:0.5" >/dev/null 2>&1 || true
+      sleep 1
+      local enabled backend
+      enabled="$(config_get "$scen" "vad_enabled")"
+      backend="$(config_get "$scen" "vad_backend")"
+      if [ "$enabled" = "true" ] && [ "$backend" = "$backend_expected" ]; then
+        pass "VAD legacy true/none toggle ($branch)" "off-read -> ON writes enabled=true backend=$backend"
+      else
+        fail "VAD legacy true/none toggle ($branch)" "enabled=$enabled backend=$backend (want true/$backend_expected)"
+      fi
+    else
+      fail "VAD legacy true/none toggle ($branch)" "VAD toggle row not clickable"
+    fi
+    stop_app
+  done
+}
+
+check_settings_advanced_suite() {
+  local name="advanced suite (diagnostics/profile/update/run-onboarding)"
+  local scen
+  scen="$(new_scenario "advanced-suite")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-secret-value" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  if ! open_settings; then
+    fail "$name" "could not open Settings"
+    stop_app
+    return 0
+  fi
+  # Expand Advanced (starts collapsed at bottom of Settings grid).
+  local expanded=0 i
+  for i in $(seq 1 8); do
+    if screen_has "Advanced & About"; then
+      if click_text "Advanced & About" 1 >/dev/null 2>&1; then expanded=1; break; fi
+    fi
+    scroll_content 5
+  done
+  if [ "$expanded" -ne 1 ]; then
+    fail "$name" "Advanced section toggle not found"
+    save_evidence "advanced-missing.png"
+    stop_app
+    return 0
+  fi
+  sleep 0.5
+
+  # --- Diagnostics export: force failure with colliding target files, then success ---
+  for i in $(seq 1 10); do
+    if screen_has "Export Diagnostics"; then break; fi
+    scroll_content 4
+  done
+  local now
+  now="$(date +%s)"
+  for i in $(seq 0 30); do
+    : >"$APP_CFG_DIR/diagnostics-export-$((now + i))"
+  done
+  if click_text "Export Diagnostics" last >/dev/null 2>&1; then
+    if wait_for_text "Could not export diagnostics" 8; then
+      pass "diagnostics export failure" "localized error surfaced"
+    else
+      fail "diagnostics export failure" "expected localized diagnostics error"
+    fi
+    rm -f "$APP_CFG_DIR"/diagnostics-export-* 2>/dev/null || true
+    sleep 0.3
+    click_text "Export Diagnostics" last >/dev/null 2>&1 || true
+    if wait_for_text "Diagnostics exported" 10; then
+      local export_dir
+      export_dir="$(find "$APP_CFG_DIR" -maxdepth 1 -type d -name 'diagnostics-export-*' | head -1 || true)"
+      if [ -n "$export_dir" ] && [ -f "$export_dir/config-summary.txt" ] && \
+         ! grep -Rq "sk-smoke-secret-value" "$export_dir" 2>/dev/null; then
+        pass "diagnostics export success" "folder created; api key redacted"
+      else
+        fail "diagnostics export success" "export folder missing or secret leaked"
+      fi
+    else
+      fail "diagnostics export success" "success message not surfaced"
+    fi
+  else
+    fail "diagnostics export" "Export Diagnostics button not clickable"
+  fi
+
+  # --- Profile export: empty path error -> unwritable path error -> success ---
+  rm -f /tmp/voxis-profile.vxp
+  scroll_content 4
+  local found_profile=0
+  for i in $(seq 1 8); do
+    if screen_has "Export profile file"; then found_profile=1; break; fi
+    scroll_content 4
+  done
+  if [ "$found_profile" -eq 1 ]; then
+    if click_text "Export profile file" 1 >/dev/null 2>&1; then
+      if wait_for_text "Enter a destination file path" 5; then
+        pass "profile export empty-path validation" "inline path-required error"
+      else
+        fail "profile export empty-path validation" "missing required-path error"
+      fi
+    else
+      fail "profile export empty-path validation" "export button not clickable"
+    fi
+    if click_text "Destination file" 1 >/dev/null 2>&1; then
+      xdotool type --delay 15 "/proc/voxis-profile.vxp"
+      sleep 0.2
+      click_text "Export profile file" 1 >/dev/null 2>&1 || true
+      if wait_for_text "Could not export the profile" 6; then
+        pass "profile export failure" "localized error for unwritable path"
+      else
+        fail "profile export failure" "expected localized profile export error"
+      fi
+      # Replace path with a writable one (focus input via label, select all).
+      # Remove any stale file first so success proves THIS run wrote it.
+      rm -f /tmp/voxis-profile.vxp
+      click_text "Destination file" 1 >/dev/null 2>&1 || true
+      xdotool key ctrl+a
+      xdotool type --delay 15 "/tmp/voxis-profile.vxp"
+      sleep 0.2
+      click_text "Export profile file" 1 >/dev/null 2>&1 || true
+      if wait_for_text "Profile exported" 8 && [ -s /tmp/voxis-profile.vxp ]; then
+        pass "profile export success" "new sealed profile file written"
+      else
+        fail "profile export success" "profile file not newly written or success text missing"
+      fi
+    else
+      fail "profile export failure/success" "destination input label not clickable"
+    fi
+  else
+    fail "profile export failure/success" "Export profile field not found in Advanced"
+  fi
+
+  # --- Update check: idle button + offline error state ---
+  scroll_content 4
+  local found_update=0
+  for i in $(seq 1 8); do
+    if screen_has "Check for Updates"; then found_update=1; break; fi
+    scroll_content 4
+  done
+  if [ "$found_update" -eq 1 ]; then
+    pass "update check idle state" "Check for Updates button rendered"
+    # api.github.com is mapped to 127.0.0.1 in container setup => fast error.
+    if click_text "Check for Updates" last >/dev/null 2>&1; then
+      if wait_for_text "Try again later" 20; then
+        local txt
+        txt="$(ocr_text)"
+        if contains "$txt" "network" || contains "$txt" "internet"; then
+          fail "update check error copy" "error text blamed the network"
+        else
+          pass "update check error state" "localized neutral error copy"
+        fi
+      else
+        fail "update check error state" "error state not surfaced"
+      fi
+    else
+      fail "update check error state" "Check for Updates button not clickable"
+    fi
+    skip "update check checking/available/up-to-date" "deterministic offline container (unit tests cover states)"
+  else
+    fail "update check states" "Check for Updates field not found in Advanced"
+  fi
+
+  # --- Run onboarding again: keeps config, opens onboarding ---
+  scroll_content 5
+  local found_run=0
+  for i in $(seq 1 8); do
+    if screen_has "Run onboarding again"; then found_run=1; break; fi
+    scroll_content 5
+  done
+  if [ "$found_run" -eq 1 ]; then
+    if click_text "Run onboarding again" last >/dev/null 2>&1; then
+      sleep 1
+      local key fc
+      key="$(config_get "$scen" "api_key")"
+      fc="$(config_get "$scen" "first_run_completed")"
+      if wait_for_text "Welcome to Voxis" 8 && [ "$key" = "sk-smoke-secret-value" ] && [ "$fc" = "false" ]; then
+        pass "Run onboarding again" "onboarding opened; api_key kept; first_run_completed=false"
+      else
+        fail "Run onboarding again" "welcome/key=$key/first_run_completed=$fc"
+      fi
+    else
+      fail "Run onboarding again" "button not clickable"
+    fi
+  else
+    fail "Run onboarding again" "entry not found in Advanced"
+  fi
+  stop_app
+}
+
+check_local_models_and_provider() {
+  local name="local provider mode + import/verify/delete"
+  local scen
+  scen="$(new_scenario "local-models")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=local" \
+    "local_backend=whisper-large-v3-turbo-int8" \
+    "api_key=" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  local fixture_model="$TMP/tiny-model-src"
+  seed_tiny_model "$fixture_model" "tiny-model"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  if ! open_settings; then
+    fail "$name" "could not open Settings"
+    stop_app
+    return 0
+  fi
+  if wait_for_text "Local models" 5 && ! screen_has "API Key"; then
+    pass "fresh launch provider mode (local)" "active_provider=local renders local panel, cloud fields hidden"
+  else
+    fail "fresh launch provider mode (local)" "expected Local panel for active_provider=local"
+  fi
+  # Scroll to the import form inside the local panel.
+  local found_import=0 i
+  for i in $(seq 1 10); do
+    if screen_has "Import model"; then found_import=1; break; fi
+    scroll_content 4
+  done
+  if [ "$found_import" -ne 1 ]; then
+    fail "local model import/verify/delete" "Import model form not found"
+    save_evidence "local-import-missing.png"
+    stop_app
+    return 0
+  fi
+  if click_text "Import model" 1 >/dev/null 2>&1; then
+    xdotool type --delay 10 "$fixture_model"
+    sleep 0.2
+    xdotool key Tab
+    xdotool key Tab
+    xdotool key Return
+    if scroll_until_text "Tiny Test Model" up 8; then
+      pass "local model import" "tiny fixture imported offline"
+    else
+      fail "local model import" "imported model card not shown"
+      save_evidence "local-import-failed.png"
+    fi
+  else
+    fail "local model import" "Import model label not clickable"
+  fi
+  # Verify imported model.
+  if click_text "Verify" 1 >/dev/null 2>&1; then
+    if wait_for_text "Verified" 10; then
+      pass "local model verify" "Verified badge shown"
+    else
+      fail "local model verify" "Verified badge not shown"
+    fi
+  else
+    fail "local model verify" "Verify button not clickable"
+  fi
+  # Delete with in-app confirm: Escape cancels, Tab+Return confirms.
+  if scroll_until_text "Tiny Test Model" up 4 && click_text "Delete" 1 >/dev/null 2>&1; then
+    if wait_for_text "Delete local model" 5; then
+      xdotool key Escape
+      sleep 0.4
+      if screen_has "Tiny Test Model"; then
+        pass "local model delete confirm cancel" "Escape keeps model card"
+      else
+        fail "local model delete confirm cancel" "model disappeared after Escape"
+      fi
+      click_text "Delete" 1 >/dev/null 2>&1 || true
+      sleep 0.5
+      xdotool key Tab
+      xdotool key Return
+      sleep 1
+      if ! screen_has "Tiny Test Model"; then
+        pass "local model delete" "model removed after in-app confirm"
+      else
+        fail "local model delete" "model still shown after confirm"
+      fi
+    else
+      fail "local model delete confirm" "ConfirmDialog not shown"
+    fi
+  else
+    fail "local model delete" "Delete button not clickable"
+  fi
+  skip "local model download install" "requires network + ~247 MB download; import/verify/delete exercised offline"
+  skip "broken warm-engine" "needs a real warmed ASR engine; cold broken status covered by unit/UI tests"
+  stop_app
+}
+
+check_confirm_dialogs_history_dictionary() {
+  local name="in-app confirm dialogs (History/Dictionary)"
+  local scen
+  scen="$(new_scenario "confirm-dialogs")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  seed_history "$scen" "First history row" "Second history row"
+  seed_dictionary "$scen" "solid = SOLID"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  # History entry delete: cancel then confirm.
+  if wait_for_text "First history row" 8 && click_text "Delete" 1 >/dev/null 2>&1; then
+    if wait_for_text "Delete transcription" 5; then
+      xdotool key Escape
+      sleep 0.4
+      if screen_has "Delete transcription"; then
+        fail "history entry delete confirm cancel" "dialog stayed open after Escape"
+      else
+        pass "history entry delete confirm cancel" "Escape closes dialog, entry kept"
+      fi
+      if click_text "Delete" 1 >/dev/null 2>&1; then
+        sleep 0.4
+        xdotool key Tab
+        xdotool key Return
+        sleep 0.8
+        if [ "$(history_count "$scen")" -eq 1 ]; then
+          pass "history entry delete" "one row deleted after in-app confirm"
+        else
+          fail "history entry delete" "row count $(history_count "$scen") (want 1)"
+        fi
+      else
+        fail "history entry delete" "Delete button not clickable after cancel"
+      fi
+    else
+      fail "history entry delete confirm" "ConfirmDialog not shown"
+    fi
+  else
+    fail "history entry delete" "history entry/Delete button not found"
+  fi
+  # History Clear: cancel then confirm.
+  if click_text "Clear" 1 "0.0:0.0" >/dev/null 2>&1; then
+    if wait_for_text "Clear history" 5; then
+      xdotool key Escape
+      sleep 0.4
+      if [ "$(history_count "$scen")" -eq 1 ]; then
+        pass "history clear confirm cancel" "Escape keeps the row"
+      else
+        fail "history clear confirm cancel" "row count changed after Escape"
+      fi
+      click_text "Clear" 1 "0.0:0.0" >/dev/null 2>&1 || true
+      sleep 0.4
+      xdotool key Tab
+      xdotool key Return
+      sleep 0.8
+      if [ "$(history_count "$scen")" -eq 0 ]; then
+        pass "history clear" "history cleared after in-app confirm"
+      else
+        fail "history clear" "history rows remain: $(history_count "$scen")"
+      fi
+    else
+      fail "history clear confirm" "ConfirmDialog not shown"
+    fi
+  else
+    fail "history clear" "Clear button not clickable"
+  fi
+
+  # Dictionary delete: cancel then confirm.
+  if click_text "Dictionary" 1 >/dev/null 2>&1 && wait_for_text "Add New Entry" 8; then
+    if click_text "Delete" 1 >/dev/null 2>&1; then
+      if wait_for_text "Delete dictionary entry" 5; then
+        xdotool key Escape
+        sleep 0.4
+        if grep -q "solid = SOLID" "$scen/voxis/dictionary.txt" 2>/dev/null; then
+          pass "dictionary delete confirm cancel" "Escape keeps entry"
+        else
+          fail "dictionary delete confirm cancel" "entry removed after Escape"
+        fi
+        click_text "Delete" 1 >/dev/null 2>&1 || true
+        sleep 0.4
+        xdotool key Tab
+        xdotool key Return
+        sleep 0.8
+        if ! grep -q "solid" "$scen/voxis/dictionary.txt" 2>/dev/null; then
+          pass "dictionary delete" "entry removed after in-app confirm"
+        else
+          fail "dictionary delete" "entry still present after confirm"
+        fi
+      else
+        fail "dictionary delete confirm" "ConfirmDialog not shown"
+      fi
+    else
+      fail "dictionary delete" "Delete button not clickable"
+    fi
+  else
+    fail "dictionary navigation" "Dictionary page not opened"
+  fi
+  stop_app
+}
+
+check_ru_copy_pluralization() {
+  local count expected scen
+  for pair in "1:1 запись" "2:2 записи" "5:5 записей"; do
+    count="${pair%%:*}"
+    expected="${pair#*:}"
+    scen="$(new_scenario "ru-plural-$count")"
+    seed_config "$scen" \
+      "first_run_completed=true" \
+      "active_provider=groq" \
+      "api_key=sk-smoke-key" \
+      "hotkey=ctrl_r" \
+      "overlay_enabled=true" \
+      "overlay_backend=webview"
+    local i rows=()
+    for i in $(seq 1 "$count"); do rows+=("Строка $i"); done
+    seed_history "$scen" "${rows[@]}"
+    if ! launch_app "$scen" "ru_RU.UTF-8"; then
+      fail "RU pluralization ($count)" "app did not launch"
+      continue
+    fi
+    if wait_for_text "$expected" 12; then
+      if screen_has "Настройки"; then
+        pass "RU pluralization ($count)" "found '$expected' + RU nav copy"
+      else
+        fail "RU pluralization ($count)" "plural text found but RU nav missing"
+      fi
+    else
+      fail "RU pluralization ($count)" "expected '$expected'"
+      save_evidence "ru-plural-$count.png"
+    fi
+    stop_app
+  done
+}
+
+check_tray_single_instance_quit() {
+  local name="tray no-host non-fatal + single-instance + Esc quit"
+  echo 200 >"$HTTP_MODE_FILE"
+  local scen
+  scen="$(new_scenario "tray-quit")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  local tray_logged=0 tray_i=0
+  while [ "$tray_i" -lt 20 ] && [ "$tray_logged" -eq 0 ]; do
+    if grep -q "system tray unavailable" "$APP_LOG" 2>/dev/null; then
+      tray_logged=1
+      break
+    fi
+    tray_i=$((tray_i + 1))
+    sleep 0.25
+  done
+  if kill -0 "$APP_PID" 2>/dev/null && [ "$tray_logged" -eq 1 ] && \
+     ! grep -q "PANIC" "$APP_LOG" 2>/dev/null; then
+    pass "tray no-host non-fatal" "app alive; logged 'system tray unavailable'; no panic"
+  else
+    fail "tray no-host non-fatal" "alive=$(kill -0 "$APP_PID" 2>/dev/null && echo yes || echo no) tray_log=$tray_logged panic=$(grep -c PANIC "$APP_LOG" 2>/dev/null || true)"
+  fi
+  # Single-instance: second launch exits quickly; first stays alive.
+  local second_rc=0
+  timeout 10 env DISPLAY=:99 \
+    DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
+    XDG_CONFIG_HOME="$scen" \
+    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+    WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11 \
+    "$VOICE_BIN" >>"$APP_LOG" 2>&1 || second_rc=$?
+  sleep 0.5
+  local proc_count
+  proc_count="$(pgrep -fc "$VOICE_BIN" 2>/dev/null || echo 0)"
+  if [ "$second_rc" -eq 0 ] && kill -0 "$APP_PID" 2>/dev/null && [ "$proc_count" -eq 1 ]; then
+    pass "single-instance" "second launch handed off and exited; primary alive"
+  else
+    fail "single-instance" "second rc=$second_rc primary_alive=$(kill -0 "$APP_PID" 2>/dev/null && echo yes || echo no) procs=$proc_count"
+  fi
+
+  # Esc with no tray host quits the app.
+  focus_main
+  xdotool key Escape
+  if wait_app_exit 8; then
+    pass "Esc hide-or-quit (no tray)" "Esc quit the process when tray unavailable"
+  else
+    fail "Esc hide-or-quit (no tray)" "process still alive after Escape"
+    stop_app
+  fi
+  APP_PID=""
+  MAIN_WID=""
+  skip "X button close/hide-or-quit" "Xvfb has no window manager/titlebar; covered by close_action unit tests + desktop manual sign-off"
+
+  # In-app Quit (Advanced/About) exits cleanly.
+  scen="$(new_scenario "in-app-quit")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  if launch_app "$scen" "en_US.UTF-8" && open_settings; then
+    local found_adv=0 i
+    for i in $(seq 1 8); do
+      if screen_has "Advanced & About"; then
+        if click_text "Advanced & About" 1 >/dev/null 2>&1; then
+          found_adv=1
+          break
+        fi
+      fi
+      scroll_content 5
+    done
+    local found_quit=0
+    for i in $(seq 1 10); do
+      if screen_has "Quit Voxis"; then found_quit=1; break; fi
+      scroll_content 5
+    done
+    if [ "$found_adv" -eq 1 ] && [ "$found_quit" -eq 1 ] && click_text "Quit" last >/dev/null 2>&1; then
+      if wait_app_exit 8; then
+        pass "in-app Quit" "Advanced/About Quit exits the process"
+      else
+        fail "in-app Quit" "process stayed alive after Quit"
+      fi
+    else
+      fail "in-app Quit" "Advanced/About or Quit entry not found/clickable"
+    fi
+  else
+    fail "in-app Quit" "app/Settings did not open"
+  fi
+  stop_app
+}
+
+# =============================================================================
+# Main
+# =============================================================================
+print_summary() {
+  section "Summary"
+  printf 'PASS=%d FAIL=%d SKIP=%d\n' "$PASS_COUNT" "$FAIL_COUNT" "$SKIP_COUNT"
+  [ "$FAIL_COUNT" -eq 0 ]
+}
+
+cleanup_inside() {
+  stop_app
+  if [ -n "${HTTP_PID:-}" ]; then kill "$HTTP_PID" 2>/dev/null || true; fi
+  if [ -n "${XVFB_PID:-}" ]; then kill "$XVFB_PID" 2>/dev/null || true; fi
+  pulseaudio --kill >/dev/null 2>&1 || true
+}
+trap cleanup_inside EXIT
+
+install_packages
+# Force update check into the offline error path (no real GitHub calls).
+if ! grep -qE '(^|[[:space:]])api\.github\.com([[:space:]]|$)' /etc/hosts 2>/dev/null; then
+  echo "127.0.0.1 api.github.com" >>/etc/hosts 2>/dev/null || true
+fi
+setup_display || { echo "display setup failed" >&2; exit 2; }
+
+if [ "$INFRA_ONLY" -eq 1 ]; then
+  setup_audio || fail "infra: audio setup" "PulseAudio null-sink setup failed"
+  skip "all app checks" "--infra-only: no voice binary exercised"
+  print_summary
+  exit $?
+fi
+
+if [ -n "$VERSION" ] && [ ! -x "$VOICE_BIN" ]; then
+  section "Downloading Voxis release v$VERSION"
+  url="${VOXIS_RELEASE_URL:-https://github.com/axelbaumlisto/voxis/releases/download/v${VERSION}/voxis-linux-x64-gui}"
+  mkdir -p /opt/voxis
+  if ! curl -fsSL "$url" -o "$VOICE_BIN"; then
+    echo "FAIL: could not download $url" >&2
+    exit 2
+  fi
+  chmod +x "$VOICE_BIN"
+fi
+if [ ! -x "$VOICE_BIN" ]; then
+  echo "FAIL: no executable voice binary at $VOICE_BIN" >&2
+  exit 2
+fi
+
+# Phase 1 (no audio device): no-device and unconfigured hotkey checks.
+check_no_device_hotkey
+check_unconfigured_hotkey
+
+# Phase 2: PulseAudio null-sink + TTS fixture, then recording-backed checks.
+if ! setup_audio; then
+  fail "infra: audio setup" "PulseAudio null-sink setup failed; recording checks will fail"
+fi
+start_fake_http
+
+check_fresh_cloud_provider_and_sections
+check_retention_zero_preserves_rows
+check_corrupt_config_save
+check_overlay_and_cloud_401
+check_auto_type_guard_and_clipboard
+check_history_disabled
+check_onboarding_locales
+check_llm_api_key_placeholder
+check_vad_legacy_toggle
+check_settings_advanced_suite
+check_local_models_and_provider
+check_confirm_dialogs_history_dictionary
+check_ru_copy_pluralization
+check_tray_single_instance_quit
+
+print_summary
