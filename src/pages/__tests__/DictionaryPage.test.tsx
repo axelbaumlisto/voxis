@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import DictionaryPage from "../DictionaryPage";
 import { mockInvoke, mockDictionaryEntries, mockConfig, resetMocks } from "../../test/mocks/tauri";
 
@@ -173,11 +174,19 @@ describe("DictionaryPage", () => {
     });
 
     expect(screen.getByText("No dictionary entries yet.")).toBeInTheDocument();
+    expect(screen.getByTestId("dictionary-empty-add")).toBeInTheDocument();
   });
 
-  it("shows error state when dictionary fails to load", async () => {
+  it("shows a localized error state with retry when dictionary fails to load", async () => {
+    let failFirst = true;
     mockInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "get_dictionary") throw new Error("Database error");
+      if (cmd === "get_dictionary") {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error("Database error");
+        }
+        return mockDictionaryEntries;
+      }
       if (cmd === "get_config") return mockConfig;
       if (cmd === "get_pending_suggestions") return [];
       return undefined;
@@ -186,8 +195,20 @@ describe("DictionaryPage", () => {
     render(<DictionaryPage />);
 
     await waitFor(() => {
-      expect(screen.getByText(/error/i)).toBeInTheDocument();
+      expect(screen.getByTestId("dictionary-error")).toBeInTheDocument();
     });
+    expect(screen.getByTestId("dictionary-error")).toHaveTextContent(
+      "Couldn't load the dictionary."
+    );
+    // Raw backend detail must not leak into the load error UI.
+    expect(screen.queryByText(/Database error/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("солид")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("dictionary-error")).not.toBeInTheDocument();
   });
 
   it("reloads dictionary after adding entry", async () => {
@@ -258,7 +279,7 @@ describe("DictionaryPage", () => {
     });
 
     expect(
-      screen.getByText("Approved suggestions are added to the dictionary below.")
+      screen.getByText("Approved suggestions are added to the dictionary above.")
     ).toBeInTheDocument();
   });
 
@@ -356,5 +377,196 @@ describe("DictionaryPage", () => {
     // Should show original values (not inputs)
     expect(screen.getByText("солид")).toBeInTheDocument();
     expect(screen.queryByDisplayValue("солид")).not.toBeInTheDocument();
+  });
+
+  it("renders the entries list above the pending and learning sections", async () => {
+    render(<DictionaryPage />);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    });
+
+    const list = screen.getByTestId("dictionary-list");
+    const pending = document.querySelector(".pending-section")!;
+    const learning = document.querySelector(".dictionary-learning-card")!;
+    const addCard = document.querySelector(".dictionary-add-card")!;
+
+    expect(
+      addCard.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      list.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      list.compareDocumentPosition(learning) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
+  it("focuses the add form from the empty-state Add affordance", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_dictionary") return [];
+      if (cmd === "get_config") return mockConfig;
+      if (cmd === "get_pending_suggestions") return [];
+      return undefined;
+    });
+
+    render(<DictionaryPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dictionary-empty")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("dictionary-empty-add"));
+
+    expect(screen.getByPlaceholderText(/source word/i)).toHaveFocus();
+  });
+
+  it("localizes a Generate from History API-key error and links to Settings", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_dictionary") return mockDictionaryEntries;
+      if (cmd === "get_config") return { ...mockConfig, dictionary: { ...mockConfig.dictionary } };
+      if (cmd === "get_pending_suggestions") return [];
+      if (cmd === "reprocess_history_for_suggestions") {
+        throw new Error("No Groq API key configured. Add your API key in Settings.");
+      }
+      return undefined;
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/dictionary"]}>
+        <DictionaryPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate from History" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pending-error")).toHaveTextContent(
+        "No LLM API key configured. Add one in Settings to generate suggestions."
+      );
+    });
+    const settingsLink = screen.getByTestId("pending-error-settings");
+    expect(settingsLink).toHaveAttribute("href", "/settings");
+    expect(settingsLink).toHaveTextContent("Open Settings");
+  });
+
+  it("clears the Generate from History error when the learning mode changes", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_dictionary") return mockDictionaryEntries;
+      if (cmd === "get_config") {
+        return { ...mockConfig, dictionary: { ...mockConfig.dictionary } };
+      }
+      if (cmd === "get_pending_suggestions") return [];
+      if (cmd === "reprocess_history_for_suggestions") {
+        throw new Error("No Groq API key configured. Add your API key in Settings.");
+      }
+      if (cmd === "save_config") return undefined;
+      return undefined;
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/dictionary"]}>
+        <DictionaryPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate from History" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("pending-error")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByTestId("learning-mode-select"), {
+      target: { value: "pending" },
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("pending-error")).not.toBeInTheDocument();
+    });
+  });
+
+  it("clears the Generate from History error on retry and shows the status", async () => {
+    let attempts = 0;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_dictionary") return mockDictionaryEntries;
+      if (cmd === "get_config") return { ...mockConfig, dictionary: { ...mockConfig.dictionary } };
+      if (cmd === "get_pending_suggestions") return [];
+      if (cmd === "reprocess_history_for_suggestions") {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("No Groq API key configured. Add your API key in Settings.");
+        }
+        return {
+          processed: 4,
+          suggestions_found: 1,
+          recorded: 1,
+          promoted: 0,
+          skipped: 3,
+        };
+      }
+      return undefined;
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/dictionary"]}>
+        <DictionaryPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate from History" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("pending-error")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate from History" }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("pending-error")).not.toBeInTheDocument();
+      expect(screen.getByTestId("pending-status")).toHaveTextContent(/Scanned 4 entries/);
+    });
+  });
+
+  it("dismisses the pending error without leaving it visible", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_dictionary") return mockDictionaryEntries;
+      if (cmd === "get_config") return { ...mockConfig, dictionary: { ...mockConfig.dictionary } };
+      if (cmd === "get_pending_suggestions") return [];
+      if (cmd === "reprocess_history_for_suggestions") {
+        throw new Error("No Groq API key configured. Add your API key in Settings.");
+      }
+      return undefined;
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/dictionary"]}>
+        <DictionaryPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate from History" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("pending-error")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("pending-error-dismiss"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("pending-error")).not.toBeInTheDocument();
+    });
   });
 });

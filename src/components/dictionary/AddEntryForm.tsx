@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 interface AddEntryFormProps {
   onAdd: (source: string, replacement: string) => Promise<void>;
+  /** Optional ref to the source input (used by the empty-state Add affordance). */
+  sourceInputRef?: RefObject<HTMLInputElement>;
 }
 
-function AddEntryForm({ onAdd }: AddEntryFormProps) {
+function AddEntryForm({ onAdd, sourceInputRef }: AddEntryFormProps) {
   const { t } = useTranslation();
   const [source, setSource] = useState("");
   const [replacement, setReplacement] = useState("");
@@ -30,6 +32,7 @@ function AddEntryForm({ onAdd }: AddEntryFormProps) {
   return (
     <form className="add-entry-form" onSubmit={handleSubmit}>
       <input
+        ref={sourceInputRef}
         type="text"
         value={source}
         onChange={(e) => setSource(e.target.value)}

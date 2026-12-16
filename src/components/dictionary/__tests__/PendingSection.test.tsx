@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import PendingSection from "../PendingSection";
 import type { PendingSuggestion } from "../../../lib/commands";
 
@@ -416,6 +417,53 @@ describe("PendingSection", () => {
 
       const item = container.querySelector(".pending-item");
       expect(item).toHaveClass("ready");
+    });
+  });
+
+  // ===========================================================================
+  // Error Action Tests
+  // ===========================================================================
+  describe("error actions", () => {
+    it("renders the localized error with settings link and dismiss button", () => {
+      const onDismissError = vi.fn();
+      render(
+        <MemoryRouter>
+          <PendingSection
+            {...defaultProps}
+            error="No LLM API key configured. Add one in Settings to generate suggestions."
+            errorSettingsHref="/settings"
+            onDismissError={onDismissError}
+          />
+        </MemoryRouter>
+      );
+
+      const alert = screen.getByTestId("pending-error");
+      expect(alert).toHaveTextContent("No LLM API key configured.");
+      const link = screen.getByTestId("pending-error-settings");
+      expect(link).toHaveAttribute("href", "/settings");
+      expect(link).toHaveTextContent("Open Settings");
+
+      fireEvent.click(screen.getByTestId("pending-error-dismiss"));
+      expect(onDismissError).toHaveBeenCalledTimes(1);
+    });
+
+    it("omits the settings link when the error has no settings action", () => {
+      render(
+        <MemoryRouter>
+          <PendingSection {...defaultProps} error="Something else failed" />
+        </MemoryRouter>
+      );
+
+      expect(screen.getByTestId("pending-error")).toHaveTextContent(
+        "Something else failed"
+      );
+      expect(screen.queryByTestId("pending-error-settings")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("pending-error-dismiss")).not.toBeInTheDocument();
+    });
+
+    it("does not render an error row when there is no error", () => {
+      render(<PendingSection {...defaultProps} />);
+      expect(screen.queryByTestId("pending-error")).not.toBeInTheDocument();
     });
   });
 });

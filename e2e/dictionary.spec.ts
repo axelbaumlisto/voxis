@@ -171,12 +171,14 @@ test.describe("Dictionary Page", () => {
     // Get initial count
     await expect(page.locator("text=3 entries")).toBeVisible();
 
-    // Accept the confirm dialog
-    page.on("dialog", (dialog) => dialog.accept());
-
     // Click delete on first entry
     const firstEntry = page.locator(".dictionary-entry").first();
     await firstEntry.locator('button:has-text("Delete")').click();
+
+    // Confirm in the in-app dialog
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
 
     // Entry count should decrease
     await expect(page.locator("text=2 entries")).toBeVisible();

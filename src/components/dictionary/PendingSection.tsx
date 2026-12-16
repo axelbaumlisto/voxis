@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { PendingSuggestion } from "../../lib/commands";
 import EntryDisplay from "./EntryDisplay";
 
@@ -6,6 +7,9 @@ interface PendingSectionProps {
   suggestions: PendingSuggestion[];
   threshold: number;
   error?: string | null;
+  /** When set, show a direct link to the relevant Settings page next to the error. */
+  errorSettingsHref?: string | null;
+  onDismissError?: () => void;
   status?: string | null;
   onApprove: (id: number) => Promise<void>;
   onReject: (id: number) => Promise<void>;
@@ -18,6 +22,8 @@ function PendingSection({
   suggestions,
   threshold,
   error,
+  errorSettingsHref,
+  onDismissError,
   status,
   onApprove,
   onReject,
@@ -50,16 +56,37 @@ function PendingSection({
         </div>
       </div>
       {error && (
-        <p className="pending-error" role="alert" data-testid="pending-error">
-          {error}
-        </p>
+        <div className="pending-error-row">
+          <p className="pending-error" role="alert" data-testid="pending-error">
+            {error}
+          </p>
+          {errorSettingsHref && (
+            <Link
+              to={errorSettingsHref}
+              className="pending-error-link"
+              data-testid="pending-error-settings"
+            >
+              {t("errors.openSettings")}
+            </Link>
+          )}
+          {onDismissError && (
+            <button
+              type="button"
+              className="secondary pending-error-dismiss"
+              onClick={onDismissError}
+              data-testid="pending-error-dismiss"
+            >
+              {t("common.dismiss")}
+            </button>
+          )}
+        </div>
       )}
       {status && (
         <p className="pending-status" role="status" data-testid="pending-status">
           {status}
         </p>
       )}
-      <p className="pending-hint">{t("dictionary.approvedGoBelow")}</p>
+      <p className="pending-hint">{t("dictionary.approvedGoAbove")}</p>
       {suggestions.length > 0 ? (
         <p className="pending-description">
           {t("dictionary.pendingDescriptionActive")}
