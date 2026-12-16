@@ -2,7 +2,7 @@
 
 A blazing fast, completely private desktop voice dictation engine built with **Tauri v2**, **React 18**, and **Rust**.
 
-Zero-lag native hotkeys, Rust CPAL audio core, and a Whisper-compatible transcription client (Groq by default).
+Zero-lag native hotkeys, Rust CPAL audio core, a Whisper-compatible transcription client (Groq by default), and built-in in-process local transcription (GigaAM-v4 / Whisper via sherpa-onnx).
 
 ## Tech Stack
 
@@ -13,7 +13,12 @@ Zero-lag native hotkeys, Rust CPAL audio core, and a Whisper-compatible transcri
 
 ## Privacy: where the audio goes
 
-By default, recorded audio is sent to Groq's cloud API for transcription using a Whisper-compatible client — audio leaves your machine on every recording. If you need fully local processing, you can point Voxis at any OpenAI-compatible `/audio/transcriptions` endpoint (e.g. a self-hosted whisper.cpp or `speaches` container) by setting the provider option `api_url_override` (the `apiUrlOverride` field of the provider settings); once that is set, no audio reaches Groq or any other third-party server. See [SECURITY.md](SECURITY.md) for credential and data-storage guidance.
+By default, recorded audio is sent to Groq's cloud API for transcription using a Whisper-compatible client — audio leaves your machine on every recording. To keep audio off third-party servers, Voxis offers two paths:
+
+- **Local (on-device) — built in, no server required.** Open **Settings → Provider → Local (on-device)** and download a model. Voxis runs transcription inside the app process via embedded sherpa-onnx; in Local mode audio stays on your device and no API key is needed. The default **GigaAM-v4** model (Russian/English, ~247 MB) works on any modern laptop CPU; optional **Whisper large-v3-turbo** (~1.04 GB) adds 99 languages and translate-to-English but is slow on CPU. No Docker or Python is needed; only the model download uses the network.
+- **Self-hosted endpoint.** Point the provider option `api_url_override` (the `apiUrlOverride` field of the provider settings) at any OpenAI-compatible `/audio/transcriptions` server (e.g. a self-hosted whisper.cpp or `speaches` container); once set, no audio reaches Groq or any other third-party cloud server. See [docs/SELF_HOSTED_TRANSCRIPTION.md](docs/SELF_HOSTED_TRANSCRIPTION.md).
+
+See [SECURITY.md](SECURITY.md) for credential and data-storage guidance.
 
 ## Documentation
 
@@ -59,8 +64,12 @@ key into **Settings → Provider → API Key**. Groq keys usually look like
 `gsk_...`; paste only the key, without `Bearer`, quotes, or extra spaces. Check
 current access limits/pricing in the Groq Console.
 
-The default transcription model is `whisper-large-v3`; Settings also offers
-`whisper-large-v3-turbo`. The Provider dropdown stores Groq/OpenAI labels, but
+In Cloud mode the default transcription model is `whisper-large-v3`; Settings
+also offers `whisper-large-v3-turbo`. In Local mode Voxis uses the installed
+local model you select (default catalog model `gigaam-v4-rnnt-int8`, GigaAM-v4
+RU/EN ~247 MB; optional `whisper-large-v3-turbo-int8` for 99 languages and
+translate, ~1.04 GB) and does not need a cloud API key. The cloud Provider
+dropdown stores Groq/OpenAI labels, but
 the current transcription path uses the default Groq-compatible endpoint unless
 a Custom Endpoint URL is set in Settings → Provider → "Custom Endpoint URL
 (Advanced)" (stored as `api_url_override`; also settable by tests or a custom
@@ -82,17 +91,20 @@ The transcription client speaks the standard OpenAI-compatible
 `task=translate`). Any
 endpoint implementing that same contract works by setting
 `api_url_override` to the endpoint's `/audio/transcriptions` URL — no code
-changes required. This is intentional: Voxis deliberately does **not** ship
-built-in support for every provider or a platform-native (e.g. macOS
-`SpeechAnalyzer`) transcription backend, to keep the transcription client
-small and avoid multiplying platform-specific code paths.
+changes required. This is intentional: the cloud client deliberately does
+**not** ship a per-vendor SDK (all OpenAI-compatible providers use the same
+HTTP shape) or a platform-native (e.g. macOS `SpeechAnalyzer`) transcription
+backend, to keep the client small and avoid multiplying platform-specific code
+paths. Fully on-device transcription without any server is a separate built-in
+path: embedded sherpa-onnx models in **Settings → Provider → Local (on-device)**
+(no Docker, Python, or API key; audio stays on the machine) — see
+[docs/LOCAL_MODELS.md](docs/LOCAL_MODELS.md).
 
-Self-hosting for fully offline/local transcription (e.g. a Docker-hosted
-Whisper server via `speaches` or a whisper.cpp OpenAI-shaped wrapper) is
-supported through this same mechanism and has been independently verified
-against the app's real client code. For a quick start, run
-`docker compose -f docker-compose.selfhost.yml up -d` (works on Linux,
-macOS, and Windows) — see
+Self-hosting a server (e.g. a Docker-hosted Whisper server via `speaches` or a
+whisper.cpp OpenAI-shaped wrapper) remains supported through `api_url_override`
+and has been independently verified against the app's real client code. For a
+quick start, run `docker compose -f docker-compose.selfhost.yml up -d` (works
+on Linux, macOS, and Windows) — see
 **[docs/SELF_HOSTED_TRANSCRIPTION.md](docs/SELF_HOSTED_TRANSCRIPTION.md)**
 for the full provider list, setup steps, and verification details.
 
@@ -109,7 +121,7 @@ bun run tauri build
 ## Features
 
 - Voice recording with hotkey trigger and optional overlay click/press control
-- Transcription through the app's Whisper-compatible client (default Groq endpoint)
+- Transcription through the app's Whisper-compatible cloud client (default Groq endpoint) or built-in in-process local models (GigaAM-v4 / Whisper; fully offline, no server)
 - Optional LLM post-processing
 - Settings management
 - Transcription history and retry handling for failed audio

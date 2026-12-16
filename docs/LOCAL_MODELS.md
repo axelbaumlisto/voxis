@@ -7,6 +7,15 @@
 > `api_url_override`, see [SELF_HOSTED_TRANSCRIPTION.md](SELF_HOSTED_TRANSCRIPTION.md))
 > is unchanged.**
 
+> **Picking a model (plain English).** For everyday dictation use the default
+> **GigaAM-v4** (`gigaam-v4-rnnt-int8`): about **247 MB**, Russian + English,
+> and fast enough for real-time dictation on any modern laptop CPU. The
+> optional **Whisper large-v3-turbo** (`whisper-large-v3-turbo-int8`) is about
+> **1.04 GB**, covers 99 languages and can translate to English, but is much
+> slower on CPU. Models live in the app's config directory under
+> `models/<id>/` (for example `~/.config/voxis/models/<id>/` on Linux), and
+> you manage them in **Settings → Provider → Local (on-device)**.
+
 This document is the reference for the local transcription feature: how it
 is wired into the configuration, the bundled model catalog, the
 `manifest.json` schema, bringing your own model, on-disk layout and
@@ -550,12 +559,25 @@ sha256, then atomically renamed into `<models>/<id>/`.
   the model folder is absent: a host with the engine already cached keeps
   serving from memory, while a cold load racing the window returns
   `ModelNotInstalled` and succeeds on retry once the swap completes (F9).
-  On any error or cancellation the `.tmp/` folder is removed.
+  On integrity failure (size/sha mismatch), cancellation, or any error other than a resumable network/IO failure, the `.tmp/` folder is removed; a transient network/IO failure keeps `.tmp/` for Range resume (see below).
 - **Progress and cancel:** `local-model-progress {id, bytes, total}` events
   are emitted throttled (≥1% step or ≥500 ms, i.e. roughly 10 Hz);
   `local_model_install_cancel(id)` flips an in-flight install's cancel flag.
-- **No resume:** there is no HTTP Range resume in v1. A dropped connection
-  discards `.tmp/` and the next attempt starts from zero (247 MB–1.04 GB).
+- **HTTP Range resume (large files only):** files larger than 8 MB
+  (`RESUME_THRESHOLD_BYTES = 8_000_000`) download into `<file>.part` with a
+  sibling `<file>.part.meta` (`url`, `etag`, `last_modified`, `bytes`) and a
+  `.resume` marker inside `<id>.tmp/`. If a download stops on a transient
+  network/IO error, the staging directory is kept; clicking Download again
+  sends `Range: bytes=N-` (plus `If-Range: <etag|last-modified>` when known).
+  A `206 Partial Content` appends to the part, while a `200 OK` (server
+  ignored Range or the validator changed) truncates and restarts that file
+  from byte 0. Already-completed files in the staging directory are reused
+  only if their size + sha256 still verify. After the file is complete it is
+  size/sha256-verified and renamed into place; `.resume` and stray `.part*`
+  artifacts are removed before the model folder is published. Cancellation and
+  integrity failures (size/sha mismatch) discard `<id>.tmp/` entirely, so the
+  next attempt begins from byte 0. Files ≤ 8 MB stream directly and begin again
+  from byte 0 if interrupted.
 - **List/status:** `local_models_list` returns catalog entries plus
   on-disk folders (`id, name, size_bytes, license, languages,
   capabilities, status: not_installed | installed{path,size,verified} |
@@ -620,13 +642,20 @@ sha256, then atomically renamed into `<models>/<id>/`.
 - **`sherpa-onnx` / `sherpa-onnx-sys` 2.0.4** — Apache License 2.0.
   Linking it into the app triggers the Apache-2.0 attribution/NOTICE
   obligation: keep the upstream license/NOTICE text in the distribution
-  (and any `NOTICE` section for bundled binaries).
+  (and any `NOTICE` section for bundled binaries). **Status check:** the
+  shipped bundle currently does not include a `NOTICE` /
+  `THIRD_PARTY_NOTICES` file or an in-app licenses screen
+  (`src-tauri/tauri.conf.json` bundles only `resources/silero_vad_v4.onnx`,
+  and the repo has no NOTICE file). Shipping that attribution is therefore an
+  **open compliance item** before distribution, not an already-satisfied
+  requirement.
 - **Catalog models** — MIT (GigaAM-v4 export; Whisper large-v3-turbo from
   upstream `openai/whisper`). See the catalog table for the HF re-host
   provenance caveat on Whisper.
 - **Single ONNX Runtime (sherpa-onnx 1.28.2).** Silero VAD now runs through
   `sherpa-onnx`'s `VoiceActivityDetector`, sharing the same ONNX Runtime
-  1.28.2 static archive as local ASR. The old `ort` dependency (via
+  1.28.2 static archive as local ASR (VAD onset prefill defaults to 6 frames,
+  ~180 ms). The old `ort` dependency (via
   `vad-rs`, ONNX Runtime 1.24.2 static) has been removed: linking both
   exported `_OrtGetApiBase` twice, which caused duplicate-symbol failures
   on Linux and a `/MD` vs `/MT` CRT conflict on Windows. Only
@@ -700,8 +729,10 @@ sha256, then atomically renamed into `<models>/<id>/`.
   `"cpu"` (default on all platforms) or `"coreml"` (honoured on macOS builds
   only; non-macOS and CoreML creation failures fall back to `"cpu"` with a
   warning). No CUDA/DirectML or other execution providers.
-- **No auto-update** of downloaded models — reinstall/import replaces an
-  existing model manually.
+- **No background auto-update** — shipped builds leave `REMOTE_CATALOG_URL`
+  empty, so the remote catalog is off by default. When a build configures it,
+  updates surface via **Check catalog updates** + **Update** on the card;
+  otherwise reinstall/import replaces an existing model manually.
 - **Verification is a persisted snapshot, not continuous integrity
   monitoring:** `verified` means "this manifest sha256 passed a full
   size+sha256 check", not that files are re-hashed on every list. A
@@ -711,7 +742,11 @@ sha256, then atomically renamed into `<models>/<id>/`.
   guarantees.
 - **Desktop only** — the `local-asr` feature is not enabled for
   iOS/mobile plugin builds; cloud transcription is unchanged there.
-- **No download resume** (Range requests out of scope), no HF mirrors.
+- **Download resume is limited to HTTP Range for files > 8 MB:** a server
+  that ignores `Range` or changes the validator restarts that file from zero;
+  cancelled or integrity-failed downloads discard staging. Downloads use the
+  manifest URLs directly (the bundled catalog points at Hugging Face); no
+  mirrors/proxies.
 - **No local LLM post-processing** (only ASR is local); dictionary /
   post-processing pipeline is unchanged.
 - **Translate** only for Whisper (`capabilities.translate`); not for
