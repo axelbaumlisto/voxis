@@ -371,20 +371,34 @@ manifest with `coreml`).
 - **macOS only.** On macOS builds `build_config` passes `"coreml"` to
   sherpa-onnx. On Linux/Windows the manifest still validates, but the engine
   logs a warning and uses `"cpu"` — manifests stay portable.
-- **Runtime fallback.** If sherpa-onnx fails to create a recognizer with
-  CoreML (e.g. unsupported ops or an EP that is not available at runtime),
-  `sherpa::load` logs a warning and retries recognizer creation with `"cpu"`.
-  Inference still succeeds; only performance changes.
-- **No Cargo feature.** Crate `sherpa-onnx` 2.0.4 exposes no `coreml` feature
-  (only `static`/`shared`); its prebuilt macOS static archives already
-  contain the ONNX Runtime CoreML execution provider, so opt-in is purely a
-  runtime config choice. Linux/Windows builds are untouched.
-- **Measured on this Mac (manual probe, not a shipped test).** Loading the
-  GigaAM-v4 RNN-T int8 model with `provider: "coreml"` succeeds and
-  transcribes the speech fixture correctly. sherpa-onnx's session code logs
-  `CoreML is for Apple only since onnxruntime>=1.15. Fallback to cpu!` on this
-  build, so CoreML may be internally falling back to CPU — hence default
-  stays `cpu` and CoreML remains opt-in.
+- **Runtime fallback (two layers).** sherpa-onnx's C++ session code first
+  downgrades `"coreml"` to `"cpu"` internally when it was built without
+  CoreML support and logs `CoreML is for Apple only since
+  onnxruntime>=1.15. Fallback to cpu!` on stderr; creation then succeeds.
+  Independently, if recognizer creation with CoreML does fail (e.g. unsupported
+  ops once CoreML is actually compiled in), `sherpa::load` logs a `tracing`
+  warning and retries creation with `"cpu"`. Inference still succeeds; only
+  performance changes.
+- **No Cargo feature, but the prebuilt runtime is CPU-only.** Crate
+  `sherpa-onnx` 2.0.4 exposes no `coreml` feature (only `static`/`shared`).
+  The prebuilt macOS static archive this crate downloads
+  (`sherpa-onnx-v2.0.4-osx-arm64-static-lib`) does **not** contain the ONNX
+  Runtime CoreML execution provider: `libonnxruntime.a` has
+  `OrtSessionOptionsAppendExecutionProvider_CPU` but no CoreML append symbol,
+  and `libsherpa-onnx-core.a` carries the fallback message above. Opt-in is
+  therefore only a runtime config choice, and on this build it is a no-op
+  that runs on CPU. Linux/Windows builds are untouched.
+- **Measured on this Mac (R9, 2026-12-15; opt-in test
+  `tests/local_asr_coreml.rs`, details in
+  `research/local-asr/R9-coreml-report.md`).** Loading the GigaAM-v4 RNN-T
+  int8 model with `provider: "coreml"` succeeds and transcribes the speech
+  fixture correctly, but sherpa-onnx logs the CoreML→CPU fallback above and
+  warm RTF is identical to `cpu` (~0.033 vs ~0.033) at the same ~428 MB RSS,
+  i.e. CoreML acceleration is **inactive** with the shipped prebuilt
+  libraries. Default stays `cpu`; real CoreML acceleration requires a
+  `sherpa-onnx` build with `SHERPA_ONNX_ENABLE_COREML` / a CoreML-enabled ONNX
+  Runtime, after which the existing `runtime.provider = "coreml"` opt-in and
+  CPU fallback become effective.
 
 ---
 
@@ -688,8 +702,11 @@ sha256, then atomically renamed into `<models>/<id>/`.
   `local-asr = ["dep:sherpa-onnx", "dep:rubato", "dep:tokio"]`. `src-tauri`
   enables `features = ["rdev", "local-asr"]`; `cargo check -p voxis-core`
   without the feature stays clean (this is the iOS-purity path). No separate
-  `coreml` feature is needed for R9: the prebuilt macOS sherpa-onnx static
-  libraries already include the CoreML execution provider.
+  `coreml` feature exists in crate `sherpa-onnx` 2.0.4 for R9, but the prebuilt
+  macOS static libraries are CPU-only (ONNX Runtime CoreML EP not compiled
+  in): `runtime.provider = "coreml"` currently logs a CoreML→CPU fallback and
+  runs on CPU. Enabling real CoreML requires a CoreML-enabled sherpa-onnx/ORT
+  build (see `research/local-asr/R9-coreml-report.md`).
 - **MSRV:** the declared `rust-version = "1.77.2"` applies to the
   no-feature build (including iOS). Enabling `local-asr` raises the
   **effective** MSRV of that build to **>= 1.88**: `sherpa-onnx-sys` pulls
