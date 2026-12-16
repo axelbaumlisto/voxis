@@ -1,3 +1,11 @@
+## Unreleased
+
+### Changed
+- **Default overlay position is now bottom-center and the default theme is
+  `metaballs3d`** (was bottom-left / `default`). Existing profiles keep their
+  stored values; fresh configs and upgraded installs without explicit overlay
+  values use the new defaults.
+
 ## v0.2.2 (Voxis desktop)
 
 ### Added

@@ -241,7 +241,7 @@ pub const DEFAULT_AUTO: &str = "auto";
 pub const DEFAULT_VAD_THRESHOLD: f32 = 0.5;
 
 /// Default overlay position.
-pub const DEFAULT_OVERLAY_POSITION: &str = "bottom_left";
+pub const DEFAULT_OVERLAY_POSITION: &str = "bottom_center";
 
 /// Default overlay size.
 pub const DEFAULT_OVERLAY_SIZE: &str = "medium";
@@ -256,7 +256,7 @@ pub const DEFAULT_AUDIO_BOOST: f32 = 800.0;
 pub const DEFAULT_LEARNING_THRESHOLD: u32 = 3;
 
 /// Default overlay theme.
-pub const DEFAULT_OVERLAY_THEME: &str = "default";
+pub const DEFAULT_OVERLAY_THEME: &str = "metaballs3d";
 
 /// Valid overlay themes.
 pub const VALID_OVERLAY_THEMES: &[&str] = &["default", "winamp_classic", "neon"];

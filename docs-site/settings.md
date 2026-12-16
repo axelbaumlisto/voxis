@@ -58,9 +58,9 @@ The Local sub-panel manages models that run inside the app process via embedded 
 ## Overlay
 
 - Enabled (`overlay.enabled`).
-- Position: bottom-left, bottom-right, bottom-center, top-left, top-right, top-center, center, left-center, or right-center.
+- Position (default bottom-center): bottom-left, bottom-right, bottom-center, top-left, top-right, top-center, center, left-center, or right-center.
 - Size (`overlay.size`): small, medium, or large is still stored for compatibility, but the current webview overlay uses its standard window size unless the selected theme declares valid `overlay_width` and `overlay_height` in its manifest.
-- Margin, audio sensitivity/boost, theme, and backend.
+- Margin, audio sensitivity/boost, theme (default `metaballs3d`), and backend.
 - Backend is a custom on/off control: on maps to the cross-platform webview backend and off maps to `none`. Legacy backend strings still fall back in Rust but are not UI choices.
 
 ## VAD

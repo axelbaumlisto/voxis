@@ -645,7 +645,7 @@ mod tests {
         assert!(config.vad.enabled);
         assert_eq!(config.vad.threshold, 0.5);
         assert!(config.overlay.enabled);
-        assert_eq!(config.overlay.position, "bottom_left");
+        assert_eq!(config.overlay.position, "bottom_center");
         assert!(!config.llm.enabled);
         assert_eq!(config.dictionary.learning_threshold, 3);
 
@@ -799,11 +799,11 @@ mod tests {
     fn test_overlay_config_default() {
         let overlay = OverlayConfig::default();
         assert!(overlay.enabled);
-        assert_eq!(overlay.position, "bottom_left");
+        assert_eq!(overlay.position, "bottom_center");
         assert_eq!(overlay.size, "medium");
         assert_eq!(overlay.margin, 30);
         assert!((overlay.audio_boost - 800.0).abs() < f32::EPSILON);
-        assert_eq!(overlay.theme, "default");
+        assert_eq!(overlay.theme, "metaballs3d");
     }
 
     #[test]
