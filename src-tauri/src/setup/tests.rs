@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::DEFAULT_OVERLAY_THEME;
 use crate::theme_engine::{DirSource, ThemeEngineLoader};
 use std::path::{Path, PathBuf};
 
@@ -112,8 +113,12 @@ fn test_builtin_theme_source_in_debug_reads_the_dev_themes_folder() {
         .map(|manifest| manifest.id)
         .collect();
     assert!(
+        ids.iter().any(|id| id == DEFAULT_OVERLAY_THEME),
+        "dev themes folder must provide the canonical overlay theme '{DEFAULT_OVERLAY_THEME}', got: {ids:?}"
+    );
+    assert!(
         ids.iter().any(|id| id == "default"),
-        "dev themes folder must provide 'default', got: {ids:?}"
+        "dev themes folder must keep legacy 'default' valid, got: {ids:?}"
     );
 }
 
@@ -152,14 +157,15 @@ fn write_user_theme(user_dir: &Path, id: &str, manifest: &str) {
     std::fs::write(dir.join("theme.js"), "export function mount(){}").unwrap();
 }
 
-/// An id the loader no longer finds is replaced by `default`.
+/// An id the loader no longer finds is replaced by the canonical default.
 #[test]
 fn overlay_theme_fallback_unknown_id_switches_to_default() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let (loader, user_dir) = scanned_loader(&tmp, &["default", "orb_falls"]);
+    let (loader, user_dir) =
+        scanned_loader(&tmp, &["default", DEFAULT_OVERLAY_THEME, "orb_falls"]);
     assert_eq!(
         state::fallback_overlay_theme("ghost", &loader, &user_dir),
-        Some("default")
+        Some(DEFAULT_OVERLAY_THEME)
     );
 }
 
@@ -167,26 +173,32 @@ fn overlay_theme_fallback_unknown_id_switches_to_default() {
 #[test]
 fn overlay_theme_fallback_existing_id_is_kept() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let (loader, user_dir) = scanned_loader(&tmp, &["default", "orb_falls"]);
+    let (loader, user_dir) =
+        scanned_loader(&tmp, &["default", DEFAULT_OVERLAY_THEME, "orb_falls"]);
     assert_eq!(
         state::fallback_overlay_theme("orb_falls", &loader, &user_dir),
         None
     );
 }
 
-/// `default` selected is already the fallback: nothing to rewrite.
+/// The canonical fallback selected is already the fallback: nothing to
+/// rewrite. Legacy `default` also stays valid.
 #[test]
 fn overlay_theme_fallback_default_selected_is_kept() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let (loader, user_dir) = scanned_loader(&tmp, &["default"]);
+    let (loader, user_dir) = scanned_loader(&tmp, &["default", DEFAULT_OVERLAY_THEME]);
+    assert_eq!(
+        state::fallback_overlay_theme(DEFAULT_OVERLAY_THEME, &loader, &user_dir),
+        None
+    );
     assert_eq!(
         state::fallback_overlay_theme("default", &loader, &user_dir),
         None
     );
 }
 
-/// Without a `default` to fall back to, the configured value stays: never pick
-/// another theme, never retry.
+/// Without the canonical default to fall back to, the configured value stays:
+/// never pick another theme, never retry.
 #[test]
 fn overlay_theme_fallback_without_default_changes_nothing() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -206,7 +218,7 @@ fn overlay_theme_fallback_without_default_changes_nothing() {
 #[test]
 fn overlay_theme_fallback_user_folder_keeps_the_selection() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let (loader, user_dir) = scanned_loader(&tmp, &["default"]);
+    let (loader, user_dir) = scanned_loader(&tmp, &["default", DEFAULT_OVERLAY_THEME]);
     write_user_theme(
         &user_dir,
         "ghost_custom",
@@ -219,12 +231,13 @@ fn overlay_theme_fallback_user_folder_keeps_the_selection() {
 }
 
 /// The regression this guards: a user theme that is momentarily unparsable is
-/// skipped by the scan. Falling back here would persist `default` and throw the
-/// user's selection away — the folder says the theme is still there.
+/// skipped by the scan. Falling back here would persist the canonical default
+/// and throw the user's selection away — the folder says the theme is still
+/// there.
 #[test]
 fn overlay_theme_fallback_broken_user_theme_keeps_the_selection() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let (loader, user_dir) = scanned_loader(&tmp, &["default"]);
+    let (loader, user_dir) = scanned_loader(&tmp, &["default", DEFAULT_OVERLAY_THEME]);
     write_user_theme(&user_dir, "ghost_custom", "{not json");
     assert!(
         loader
@@ -248,7 +261,7 @@ fn overlay_theme_fallback_broken_user_theme_keeps_the_selection() {
 fn overlay_theme_fallback_unusable_user_dir_keeps_the_selection() {
     let tmp = tempfile::TempDir::new().unwrap();
     std::fs::write(tmp.path().join("user"), "not a directory").unwrap();
-    let (loader, user_dir) = scanned_loader(&tmp, &["default"]);
+    let (loader, user_dir) = scanned_loader(&tmp, &["default", DEFAULT_OVERLAY_THEME]);
     assert!(!user_dir.is_dir(), "the user dir must be unusable here");
     assert_eq!(
         state::fallback_overlay_theme("mine", &loader, &user_dir),
@@ -261,7 +274,7 @@ fn overlay_theme_fallback_unusable_user_dir_keeps_the_selection() {
 #[test]
 fn overlay_theme_fallback_unsafe_id_never_probes_outside_the_user_dir() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let (loader, user_dir) = scanned_loader(&tmp, &["default"]);
+    let (loader, user_dir) = scanned_loader(&tmp, &["default", DEFAULT_OVERLAY_THEME]);
     write_user_theme(
         tmp.path(),
         "x",
@@ -273,7 +286,7 @@ fn overlay_theme_fallback_unsafe_id_never_probes_outside_the_user_dir() {
     );
     assert_eq!(
         state::fallback_overlay_theme("../x", &loader, &user_dir),
-        Some("default")
+        Some(DEFAULT_OVERLAY_THEME)
     );
 }
 
@@ -287,8 +300,13 @@ fn overlay_theme_fallback_removed_builtin_against_real_theme_source() {
 
     assert_eq!(
         state::fallback_overlay_theme("orb_shdr_25", &loader, tmp.path()),
-        Some("default"),
-        "a removed builtin theme must fall back to 'default'"
+        Some(DEFAULT_OVERLAY_THEME),
+        "a removed builtin theme must fall back to the canonical default"
+    );
+    assert_eq!(
+        state::fallback_overlay_theme("default", &loader, tmp.path()),
+        None,
+        "legacy 'default' remains a valid shipped builtin"
     );
     assert_eq!(
         state::fallback_overlay_theme("orb_falls", &loader, tmp.path()),
