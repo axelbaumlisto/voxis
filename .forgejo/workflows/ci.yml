@@ -2,6 +2,13 @@ name: ci
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'research/**'
+      - 'docs-site/**'
+      - 'CHANGELOG.md'
+      - 'README.md'
+      - 'CLAUDE.md'
   workflow_dispatch:
 
 jobs:
