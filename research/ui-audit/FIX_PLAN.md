@@ -1,95 +1,139 @@
-# План исправлений — Voxis Settings redesign + UI/UX audit (F1/F2/F3)
+# План исправлений v2 — Voxis Settings redesign + UI/UX audit (после areview r2)
 
-Fuentes: `research/settings-redesign/SYNTHESIS.md` (47 настроек, 3 критика),
-`research/ui-audit/UI_AUDIT_SYNTHESIS.md` (Arch-аудит A/B/C, ~57 находок, скрины).
+Источники: `research/settings-redesign/SYNTHESIS.md`, `research/ui-audit/UI_AUDIT_SYNTHESIS.md`,
+Arch-аудит A/B/C, **areview round 2 с реальными кликами в контейнерах**:
+`research/ui-audit/reviews/round1/critic_{ux,code,product}.md` (+ их скриншоты).
+Правки v2 учтены по отчётам критиков.
 
-## F1 — P0: доверие и базовый сценарий
+## F0 — Quick wins (маленький дифф, максимальный рост доверия, делать первым)
 
-### F1.1 Онбординг
-- Hotkey copy: заменить захардкоженный «AltGr (right Alt)» на фактический дефолт/текущий
-  хоткей (helper как в статус-баре; default `ctrl_r`). Шаги 2 и 3, Recording→Hold Threshold.
-- «Test microphone»: реально открывать capture-устройство и проверять наличие/данные;
-  при отсутствии устройств — понятная ошибка, не «access granted».
-- Шаг 3 «Try it»: реальное поле ввода + попытка диктовки/проверка хоткея, либо честный
-  заголовок без обещания; добавить Skip/Close; шаги-подписи сделать не-кликабельными
-  (или кликабельными — навигация).
-- Визуал: primary-кнопки Next/Done, контент по центру/не кучкой.
+1. **Ошибки/статус-бар (P0):**
+   - Типизированные Rust error-коды + маппинг в i18n (EN/RU) для: local broken model,
+     cloud 401, missing model, no audio device, import errors, catalog unavailable; убрать
+     сырые OS/serde строки, абсолютные пути, дубли префиксов, `! !`; unit-тесты маппера.
+   - Одна no-reflow поверхность ошибки (не дублировать баннер + красный текст в шапке),
+     контраст ≥ 4.5:1, не налезает на title/clock; длинные ошибки — компактно/детали.
+   - Stale error сбрасывается при новой записи, смене провайдера/модели, смене роута;
+     приоритет статусов: Recording/Transcribing > error.
+   - Действие для no-device ошибки: понятная подсказка (не «check microphone permission» на Linux).
+2. **Save UX / шапка:**
+   - Save в контентном желобе (не под скроллбаром), sticky header/footer; disabled с причиной;
+     dirty-индикатор + «Saved» подтверждение; unsaved guard при уходе.
+   - Inline-валидация числовых полей (блокировать нечисловой ввод), ошибка у поля +
+     summary/focus первого невалидного поля; никаких raw serde-ошибок.
+3. **Мёртвые/дубли контролы скрыть сразу через registry gating:** `cloud_provider` (Provider
+   select), `overlay.size`, `auto_enter`, `typing_delay`, `notifications`, `text_processing`,
+   `history_days` (уже без UI), `dictionary.path` (уже без UI), `overlay.audio_boost`
+   (не подключён; либо hide, либо одна строка проводки — решить, по умолчанию hide),
+   `always_on_microphone` (в Advanced, disabled/скрыт на Linux), `shortcut_bindings`
+   (скрыть из UI: Combo-колонка инертна и Save затирает правки; реальный ребинд — backlog).
+4. **Provider state-of-truth:**
+   - Инвариант: рендер из persisted `active_provider`; Cloud/Local переключение — pending до
+     Save; model Select не меняет провайдера.
+   - Скрывать неактивную панель провайдера: Cloud-режим → Cloud-поля сразу (без Local-стены);
+     Local-режим → модели/импорт без 30-язычного блоба.
+   - Local model card не «Active» при cloud; единая семантика Select: либо dirty+Save, либо
+     явный «Use this model» с немедленным persist и подтверждением — не смешивать.
+   - Broken/удалённая модель: инвалидировать тёплый движок (не диктовать), перепроверять
+     список моделей при фокусе/ремонте Settings.
+5. **Data-loss P0 (перенесено из F3):**
+   - `retention_limit=0`: семантика `0 = без лимита` (не удалять); guard в SQL
+     (`LIMIT 0 → NOT IN ()`), cross-field валидация (`preserve_limit ⇒ limit ≥ 1`), миграция
+     сохранённых нулей, регрессионный тест.
+   - History Clear и Dictionary delete: заменить нативный `window.confirm` (в контейнере
+     молча возвращает true → удаление без подтверждения) на in-app confirm; тесты.
+   - Load-time validation sanitization: `backend`, `history_days`, `overlay.size` (и прочие
+     валидируемые-но-не-читаемые поля) не должны блокировать все Save при битом значении в
+     `config.db`; нормализовать на load, убрать валидацию инертных полей; тест с corrupt config.
+6. **Онбординг:**
+   - Копия хоткея — из конфига/дефолта (не хардкод AltGr; EN/RU, тест при смене hotkey).
+   - «Test microphone» реально пробует capture-устройство; при нуле устройств — явная
+     ошибка + «continue anyway»; тест с mock-фейлом.
+   - Skip/Close; шаги-подписи не фейковые табы (`aria-current`, клавиатура); primary-кнопки.
+   - **First-run outcome:** онбординг не должен заканчиваться «Cloud без ключа/модели» без
+     предупреждения — чеклист/setup-шаг (выбрать Cloud+ключ или скачать Local-модель) и
+     «Run onboarding again» в About/Advanced.
+7. **Overlay (минимум в F0/F1, без редизайна тем):**
+   - Скрывать окно оверлея в idle (не показывать strip/пунктир), click-through/z-order.
+   - Recording/Transcribing: отличимая видимая поверхность (pill/цвет/текст по состоянию).
+   - Проверить дрейф дефолтов: в v0.2.2 свежий профиль писал `bottom_left`/`default`;
+     в main после `5329984` дефолты `bottom_center`/`metaballs3d` — проверить в новом
+     билде единый источник истины + тест; onboarding-обещание «pill» согласовать.
+8. **Окно/контролы:**
+   - `minWidth/minHeight` (~860×600, проверить в реальном WM/контейнере); отказ от
+     адаптива под 500×400/350×250.
+   - Светлые нативные `<select>`/GTK-диалоги: решить (custom accessible combobox или
+     документированный caveat); хит-таргеты ≥ 32–44px, focus rings/порядок, reduced-motion.
+9. **Tray/quit:** локализовать tray (EN-only сейчас), убрать dev «Demo Overlay» из
+   прод-меню, добавить in-app Quit/Show и описать close-to-tray; отметить no-tray Linux.
 
-### F1.2 Статус-бар / ошибки / шапка
-- Цвета ошибки: контраст ≥ 4.5:1, не налезать на title/clock (flex с truncate/wrap без
-  реflow); длинные ошибки — тултип/детали.
-- Stale error: очищать при старте новой записи/смене провайдера/модели; живой
-  `REC`/`Transcribing` приоритетнее ошибки.
-- Санитизация ошибок: убрать дубли префиксов (`local engine error: local engine error:`),
-  абсолютные пути, двойные `!`; маппить в i18n-коды (backend уже отдаёт коды — проверить
-  где сырое протекает).
-- Save UX: sticky/pinned header (или Save внизу+toolbar), dirty-индикатор, «Saved»
-  подтверждение, disabled с тултипом причины; ошибки валидации — inline у поля + summary
-  рядом с Save; числовые инпуты отклоняют нечисловой ввод; inline-валидация.
-- Save-кнопка не должна обрезаться скроллбаром.
-- Минимальный размер окна (`minWidth/minHeight`) + адаптивность на 500×400.
+## F1 — P0/P1: структура Settings (было F2)
 
-### F1.3 Local/Cloud state consistency
-- Local model card не показывает `Active`, пока active_provider=cloud (показывать
-  Installed/Selected+inactive).
-- Единая семантика: Select/переключение режима либо сохраняет сразу (с уведомлением),
-  либо только помечает dirty — не смешивать.
-- Broken/invalid model: не использовать тёплый кэшированный движок; инвалидировать engine
-  при смене/поломке модели; UI и рантайм согласованы.
-- Overlay reinit: убрать лог duplicate webview failure.
+### F1.1 IA: 6 секций + collapsed Advanced
+1. **Transcription:** `Cloud / Local / Self-hosted (custom endpoint)` как first-class
+   three-way выбор (Custom Endpoint URL виден в Cloud-режиме, НЕ в Advanced), затем
+   api_key/model/language/translate (Translate to English перенести сюда из Output).
+2. **Recording & Hotkey:** hotkey, режим (переименовать `Hold (legacy)`), mic device
+   (+ «Test microphone»), Hold threshold. Silence auto-stop / max length → в Advanced timings.
+   VAD-тумблер назвать «Voice activity filter (skip silence)» и явно отделить от
+   «Silence auto-stop» (сейчас «Ignore silence» путается).
+3. **Output:** auto_type, auto_submit_key, append_trailing_space. LLM post-processing НЕ
+   прятать в collapsed Advanced: либо top-level, либо под Output с видимым заголовком.
+4. **Overlay:** enabled, position (+ **margin** здесь же — управляет позицией), theme.
+   `overlay.audio_boost` — hide (hardcoded 800).
+5. **History & Privacy:** retention_period + limit (без `preserve_limit`-жаргона, семантика
+   0 исправлена). `check_for_update` сюда НЕ класть.
+6. **Advanced / About:** VAD frames, timings (silence/max/hold/min), shortcut_bindings
+   (скрыт/read-only), debug/diagnostics, paste_shortcuts, always_on_microphone (Linux
+   disabled), profiles (OS-aware placeholder), check_for_update/version, «Run onboarding
+   again», Quit. `api_url_override` — в Transcription (self-hosted), не здесь.
 
-### F1.4 Overlay
-- Idle: не показывать 2px strip (скрывать window или корректный idle-вид).
-- Recording/transcribing: pill/orb с состоянием (цвет/иконка/текст), как обещает описание;
-  проверить прозрачность на Linux (Xvfb/software GL — по возможности, отметить env-caveat).
-- Проверить default position/theme (`bottom_center` + `metaballs3d` в main).
+### F1.2 Layout/компоненты
+- Убрать `align-items: stretch` (пустые бордеры), нормальные masonry/секции.
+- Убрать/скрыть shortcut-bindings таблицу (по слову на строку, инертна).
+- LLM collapsed при disabled; import input достаточной ширины (placeholder не обрезан).
+- Тёмные контролы где возможно; `aria`/focus; ru-копия (статус-бар «Готов. Нажмите…»,
+  плюрализация `(1 entry)`, EN-плейсхолдер `солид`, OS-aware пути, локализовать hotkey).
 
-## F2 — P1: рестайлинг Settings (settings-redesign SYNTHESIS)
+### F1.3 Local models микро-UX
+- Повторный импорт catalog-id → корректный flow (reinstall/confirm) или внятная ошибка.
+- Несуществующий путь → конкретная ошибка (не generic «disk error»); raw JSON → human copy.
+- Broken без одновременного прогресса; «On disk» реальный размер (не 0.0 MB при 247 MB).
+- Легаси-баннер по факту установленных моделей; «Check catalog updates» скрыть/честное
+  «not configured in this build» + убрать network-blaming текст.
+- «Downloading Importing model 0%» → «Importing…» для локальной папки; прогресс без layout shift.
 
-### F2.1 Информационная архитектура
-- 6 секций верхнего уровня + collapsed Advanced:
-  Transcription (Provider Cloud/Local первой, api_key, model, language, translate) →
-  Recording & Hotkey (hotkey, mode, mic, «Ignore silence») → Output (auto_type,
-  auto_submit_key, trailing space) → Overlay (enabled, position, theme) →
-  Privacy & History (retention_period(+limit), check_for_update) → Advanced.
-- Advanced: VAD frames, timings (silence/max/hold/min), shortcut_bindings, LLM, api_url_override,
-  overlay margin/boost, backend, diagnostics, always_on_microphone, paste_shortcuts, profile_share.
-- Cloud-режим: Cloud-поля сверху, Local-панель не доминирует; Local-режим: наоборот.
+## F2 — P2: History / Dictionary / полировка (было F3)
 
-### F2.2 Удалить из UI (поля AppConfig не удалять — совместимость)
-`cloud_provider`, `overlay.size`, `auto_enter`, `typing_delay`, `notifications`,
-`text_processing`, `history_days`, `always_on_microphone`, `dictionary.path`;
-слить `overlay.backend` с `overlay.enabled`, убрать устаревшую пометку «Requires restart»;
-`local_backend` не показывать отдельной настройкой (auto-derived).
-`vad.enabled`/`vad.backend` → один переключатель «Ignore silence» (Advanced: frames).
-- Исправить плейсхолдеры/описания: `vad.prefill_frames` 6, `llm.api_key` fallback-текст,
-  `shortcut_bindings` doc.
+- History: «No results» при поиске + фильтрованный счётчик; retry failed — одна in-card
+  ошибка без лишней строки; failed-карточки с метаданными (timestamp/language/duration) и
+  ниже поиска; per-entry **delete** (edit — отложен); 24h формат/плюрализация; вёрстка.
+- Dictionary: список записей выше фолда и не обрезан (нижний padding); sticky-ошибка
+  «Generate from History» сбрасывается при смене learning mode/действии + ссылка в Settings.
+- Backlog/cleanup: overlay reinit duplicate-webview лог; auto-type-into-own-window guard
+  (проверить/исправить scroll-jump); LLM suggestions honor `llm.api_url`/`llm.model`;
+  `llm.api_key` fallback решение (док/копия); shortcut_bindings реальный ребинд.
 
-### F2.3 Layout/компоненты
-- Убрать `align-items: stretch` растяжение карточек; masonry/колонки без пустых бордеров.
-- Убрать/переработать shortcut-bindings таблицу (не сжимать в по слову), LLM collapsed при
-  disabled, import input достаточной ширины.
-- Тёмные нативные контролы (select/диалоги) в стиле приложения; хит-таргеты ≥ 32–44px.
-- ru-копия: статус-бар, переносы; `(1 entry)` pluralization.
+## Сознательно НЕ делаем сейчас (cut/defer, KISS)
+- Интерактивный «Try it» диктант в онбординге (только честный текст/результат).
+- Редизайн визуалов/прозрачности тем оверлея (только idle-hide + состояние REC/Transcribing;
+  transparency — проверка на десктопном композиторе, Xvfb caveat).
+- History per-entry edit; Settings search/reset-to-defaults; 500×400 адаптив; schema
+  removal полей (остаются для совместимости).
 
-### F2.4 Local models микро-UX
-- Повторный импорт catalog-id: корректный flow (reinstall/overwrite confirm или понятная
-  ошибка с id); несуществующий путь — конкретная ошибка; Broken без прогресса; размер
-  «On disk» реальный; легаси-баннер по факту установленных моделей; catalog update — скрыть
-  кнопку/честное «not configured» при пустых remote URL/SHA; raw JSON ошибки →
-  человекочитаемые; download-индикатор без layout shift.
-
-## F3 — P2: History / Dictionary
-
-- History: empty-state при поиске («No results»), фильтрованный счётчик; retry failed —
-  без дублирующей строки; failed-карточки с метаданными и ниже поиска; per-entry edit/delete;
-  Clear без нативного `window.confirm` (in-app confirm); нормальный формат времени.
-- Dictionary: список выше/не обрезан, нижний padding; stale-ошибка Generate сбрасывается
-  при смене learning mode/действия.
-- `retention_limit=0` bug: валидация (0 нельзя с preserve_limit? или семантика 0=без лимита,
-  а не «удалить всё») + проверка на load (save-time validation trap).
-
-## Тесты/приёмка
-- vitest для registry gating/новых секций + Playwright mocked-скриншоты всех секций (EN/RU);
-- cargo test voxis-core (config validate/retention/shortcut) + voice lib фильтры;
-- реальный прогон в Arch-контейнере: онбординг, все секции, локальная диктовка, overlay.
+## Приёмка (переписана, измеримая)
+- **Rust unit:** error→code→i18n маппинг (нет путей/префиксов/`!`), load-time sanitization
+  corrupt config (`backend=bogus`, `history_days=0`, `overlay.size`), retention_limit=0 не
+  удаляет и `preserve_limit ⇒ limit ≥ 1`, AppConfig compat старых ключей.
+- **Frontend unit:** registry gating/новые секции; dirty/Saved/disabled reason; inline numeric
+  validation; status precedence + error clear on provider/route change; ru-плюрализация и
+  отсутствие AltGr; `window.confirm` отсутствует в коде (grep/mock).
+- **Playwright mocked:** snapshots секций EN/RU (layout regression) — недостаточно для
+  нативных виджетов.
+- **Реальный Linux-контейнер (обязательный гейт):** fresh launch → provider mode ==
+  `config.db.active_provider`; no-device hotkey → ровно одна поверхность ошибки, header y не
+  меняется; `retention_limit=0` + 3 записи → не затёрто; corrupt config → Save работает;
+  resize ниже min → клампится; record → overlay имеет pill/текст, idle overlay hidden;
+  onboarding EN/RU, все секции, local download/import/verify/delete, broken warm-engine,
+  cloud 401, History Clear in-app confirm, Directory delete in-app confirm. Документировать
+  env-caveat (Xvfb/no compositor/no audio) + отдельный пункт compositor-overlay.
