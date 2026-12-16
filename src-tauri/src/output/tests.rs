@@ -109,6 +109,26 @@ fn test_type_text_with_special_chars() {
     );
 }
 
+// --- Task 15: own-window auto-type guard ------------------------------------
+
+#[test]
+fn test_resolve_output_mode_auto_type_when_other_app_focused() {
+    assert_eq!(resolve_output_mode(true, false), OutputMode::AutoType);
+}
+
+#[test]
+fn test_resolve_output_mode_clipboard_only_when_own_window_focused() {
+    // Auto-type enabled but Voxis itself has focus: never type into own UI.
+    assert_eq!(resolve_output_mode(true, true), OutputMode::ClipboardOnly);
+}
+
+#[test]
+fn test_resolve_output_mode_clipboard_paste_when_auto_type_disabled() {
+    assert_eq!(resolve_output_mode(false, false), OutputMode::ClipboardPaste);
+    // Disabled auto-type already pastes via clipboard; focus is irrelevant.
+    assert_eq!(resolve_output_mode(false, true), OutputMode::ClipboardPaste);
+}
+
 // --- T-A7 \xb7 append_trailing_space ----------------------------------------
 //
 // `format_output_text(text, append_trailing_space)` is the pure output-shaping

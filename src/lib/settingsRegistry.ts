@@ -396,7 +396,10 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.llmApiKey",
     widgetType: "password",
     section: "Output",
-    placeholder: "Leave empty to use main API key",
+    placeholder: "Required for LLM post-processing",
+    description:
+      "Required for LLM post-processing. If left empty, only dictionary suggestion generation falls back to your main transcription API key.",
+    descriptionKey: "settings.llmApiKeyDesc",
     visibleWhen: llmEnabled,
   },
   {

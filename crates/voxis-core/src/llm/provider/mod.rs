@@ -54,7 +54,27 @@ pub fn build_llm_provider(config: &AppLlmConfig) -> Option<Box<dyn LlmProvider>>
     if !config.enabled {
         return None;
     }
+    build_http_provider(config)
+}
 
+/// Build a provider for an explicit one-off call (e.g. batch suggestion
+/// generation) using the same `LlmConfig` endpoint/model resolution as
+/// [`build_llm_provider`], but without requiring `enabled` and with an
+/// explicitly supplied API key.
+///
+/// DRY: keeps URL/model/provider-name selection in one place. Callers that
+/// resolve a different key (suggestions fall back to the transcription key)
+/// only supply the key.
+pub fn build_llm_provider_with_key(
+    config: &AppLlmConfig,
+    api_key: impl Into<String>,
+) -> Option<Box<dyn LlmProvider>> {
+    let mut config = config.clone();
+    config.api_key = api_key.into();
+    build_http_provider(&config)
+}
+
+fn build_http_provider(config: &AppLlmConfig) -> Option<Box<dyn LlmProvider>> {
     let http = HttpLlmProvider::new(
         config.provider.clone(),
         config.api_url.clone(),

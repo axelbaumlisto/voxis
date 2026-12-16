@@ -933,4 +933,25 @@ describe("settingsRegistry.ts", () => {
       expect(setting?.customComponent).toBe("provider-select");
     });
   });
+
+  describe("Task 15: llm.api_key copy matches real fallback behavior", () => {
+    it("does not promise a main-key fallback for live post-processing", () => {
+      const setting = SETTINGS_REGISTRY.find((s) => s.key === "llm.api_key");
+      expect(setting).toBeDefined();
+      expect(setting?.placeholder).not.toMatch(/leave empty to use main api key/i);
+      expect(setting?.placeholder).toMatch(/required/i);
+      expect(setting?.descriptionKey).toBe("settings.llmApiKeyDesc");
+    });
+
+    it("localized description explains live requirement and suggestions-only fallback", () => {
+      const enDesc = resolveI18nKey("settings.llmApiKeyDesc", en);
+      const ruDesc = resolveI18nKey("settings.llmApiKeyDesc", ru);
+      expect(enDesc).toMatch(/required for LLM post-processing/i);
+      expect(enDesc).toMatch(/suggestion/i);
+      expect(enDesc).toMatch(/main transcription API key/i);
+      expect(ruDesc).toMatch(/Обязателен/i);
+      expect(ruDesc).toMatch(/подсказок/i);
+      expect(ruDesc).toMatch(/основной API-ключ/i);
+    });
+  });
 });

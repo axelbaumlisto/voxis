@@ -11,7 +11,7 @@
 use crate::config::BATCH_SUGGESTIONS_PROMPT;
 use crate::error::BoxedIntoCommandError;
 use crate::learning::{CorrectionTracker, LearningMode};
-use crate::llm::provider::{HttpLlmProvider, LlmProvider};
+use crate::llm::provider::{build_llm_provider_with_key, LlmProvider};
 use crate::llm::{parser, DictionarySuggestion, LlmResult};
 use crate::storage::{AppPaths, StorageFactory, TrackedSuggestion};
 use serde::{Deserialize, Serialize};
@@ -84,23 +84,25 @@ fn execute_suggestion_action(
 /// SRP: this factory is the single place that decides how to construct an
 /// LLM transport for batch reprocessing. Unlike `crate::llm::provider::build_llm_provider`
 /// (which respects `config.llm.enabled` for the live post-processing pipeline),
-/// batch reprocessing is an explicit user action and uses Groq-specific
-/// endpoint/model regardless of the post-process toggle.
+/// batch reprocessing is an explicit user action and ignores the post-process
+/// toggle.
+///
+/// Endpoint/model resolution is delegated to
+/// `crate::llm::provider::build_llm_provider_with_key`, so suggestions honor
+/// the configured `llm.api_url` and `llm.model` just like live post-processing
+/// (no hardcoded Groq endpoint/model).
 ///
 /// Returns `None` when no usable API key is available.
 ///
 /// Key resolution: prefer the dedicated `llm.api_key`, but fall back to the
-/// top-level transcription `api_key`. Both target the same Groq account
-/// (batch always hits `GROQ_CHAT_URL`), so a user who configured only the
-/// transcription key can still generate suggestions without re-entering it.
+/// top-level transcription `api_key` (suggestions are the only path with this
+/// fallback; the live pipeline requires `llm.api_key`).
 fn build_batch_provider(config: &crate::config::AppConfig) -> Option<Box<dyn LlmProvider>> {
     let api_key = batch_api_key(config)?;
-    Some(Box::new(HttpLlmProvider::new(
-        format!("{}-batch", config.llm.provider),
-        crate::config::GROQ_CHAT_URL.to_string(),
-        api_key,
-        "llama-3.3-70b-versatile".to_string(),
-    )))
+    let mut llm = config.llm.clone();
+    // Keep the `-batch` suffix in the provider name for log clarity.
+    llm.provider = format!("{}-batch", config.llm.provider);
+    build_llm_provider_with_key(&llm, api_key)
 }
 
 /// The API key batch reprocessing should use: dedicated LLM key first, else
@@ -309,9 +311,7 @@ pub async fn reprocess_history_for_suggestions(
     let config = factory.config().load().unwrap_or_default();
 
     if batch_api_key(&config).is_none() {
-        return Err(
-            "No Groq API key configured. Add your API key in Settings.".to_string(),
-        );
+        return Err("No LLM API key configured. Add one in Settings.".to_string());
     }
 
     let entries = factory.history().load(limit).cmd_err()?;
@@ -598,6 +598,44 @@ mod tests {
         // Name carries provider id with `-batch` suffix for log clarity.
         assert!(provider.name().ends_with("-batch"));
         assert!(provider.is_available());
+    }
+
+    #[tokio::test]
+    async fn test_build_batch_provider_honors_configured_api_url_and_model() {
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}/v1/chat/completions", server.url());
+        let mock = server
+            .mock("POST", "/v1/chat/completions")
+            .match_header("Authorization", "Bearer gsk_transcription_key")
+            .match_body(mockito::Matcher::Regex(
+                "\"model\":\"my-custom-model\"".to_string(),
+            ))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"choices":[{"message":{"content":"{\"text\":\"\",\"suggestions\":[]}"}}]}"#,
+            )
+            .create_async()
+            .await;
+
+        let config = crate::config::AppConfig {
+            api_key: "gsk_transcription_key".to_string(),
+            llm: crate::config::LlmConfig {
+                api_url: url,
+                model: "my-custom-model".to_string(),
+                api_key: String::new(),
+                ..crate::config::LlmConfig::default()
+            },
+            ..crate::config::AppConfig::default()
+        };
+
+        let provider = build_batch_provider(&config).expect("provider must use fallback key");
+        let out = provider
+            .process("sys", "[\"a\"]")
+            .await
+            .expect("batch provider must call configured api_url/model");
+        assert!(out.contains("suggestions"));
+        mock.assert_async().await;
     }
 
     // -----------------------------------------------------------------------

@@ -1,9 +1,20 @@
 use crate::config::AppConfig;
 use crate::output::auto_submit;
-use crate::output::{format_output_text, OutputHandler};
+use crate::output::{format_output_text, resolve_output_mode, OutputHandler, OutputMode};
 use crate::storage;
 use std::time::Instant;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Whether any Voxis-owned window currently has keyboard focus.
+///
+/// Used by the auto-type guard: OS-level typing while our own window is focused
+/// would insert the transcription into whatever control the user has selected
+/// (Settings input, dictionary field, etc.).
+fn any_voxis_window_focused(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(false))
+}
 
 /// Finalize output (clipboard, auto-type, history, emit).
 pub fn finalize_output(
@@ -24,34 +35,53 @@ pub fn finalize_output(
     let shaped = format_output_text(text, config.append_trailing_space);
     let text = shaped.as_str();
 
-    if config.auto_type {
-        // Auto-type mode: type directly, don't touch clipboard
-        if let Err(e) = output.type_text(text) {
-            tracing::warn!("Auto-type failed: {}", e);
-        }
-    } else {
-        // Clipboard paste mode: backup clipboard, copy+paste (keeps handle alive), restore
-        let saved = output.save_clipboard();
+    let mode = resolve_output_mode(config.auto_type, any_voxis_window_focused(app));
 
-        if let Err(e) = output.copy_and_paste_with_shortcuts(text, &config.paste_shortcuts) {
-            tracing::error!("Failed to copy+paste: {}", e);
+    match mode {
+        OutputMode::AutoType => {
+            // Auto-type mode: type directly, don't touch clipboard
+            if let Err(e) = output.type_text(text) {
+                tracing::warn!("Auto-type failed: {}", e);
+            }
         }
+        OutputMode::ClipboardPaste => {
+            // Clipboard paste mode: backup clipboard, copy+paste (keeps handle alive), restore
+            let saved = output.save_clipboard();
 
-        // Restore original clipboard contents.
-        // copy_and_paste holds handle for 100ms post-paste (enough for X11 SelectionRequest).
-        // restore_clipboard uses wait_until() on Linux for clipboard manager handoff.
-        if let Err(e) = output.restore_clipboard(saved) {
-            tracing::debug!("Failed to restore clipboard: {}", e);
+            if let Err(e) = output.copy_and_paste_with_shortcuts(text, &config.paste_shortcuts) {
+                tracing::error!("Failed to copy+paste: {}", e);
+            }
+
+            // Restore original clipboard contents.
+            // copy_and_paste holds handle for 100ms post-paste (enough for X11 SelectionRequest).
+            // restore_clipboard uses wait_until() on Linux for clipboard manager handoff.
+            if let Err(e) = output.restore_clipboard(saved) {
+                tracing::debug!("Failed to restore clipboard: {}", e);
+            }
+        }
+        OutputMode::ClipboardOnly => {
+            // Auto-type suppressed because a Voxis window is focused: keep the
+            // transcription on the clipboard instead of typing into our own UI.
+            if let Err(e) = output.copy_to_clipboard(text) {
+                tracing::error!("Failed to copy to clipboard: {}", e);
+            } else {
+                tracing::info!(
+                    "Auto-type skipped because a Voxis window is focused; copied text to clipboard"
+                );
+            }
         }
     }
 
     // Auto-submit: emit Enter / Cmd+Enter / Shift+Enter so chat
     // clients send the message without user keystroke. Off by default.
-    if let Err(e) = auto_submit::emit(
-        config.auto_submit_key,
-        &auto_submit::EnigoEmitter,
-    ) {
-        tracing::warn!("auto_submit failed (non-fatal): {}", e);
+    // Never submit into Voxis's own focused window (same guard as typing).
+    if mode != OutputMode::ClipboardOnly {
+        if let Err(e) = auto_submit::emit(
+            config.auto_submit_key,
+            &auto_submit::EnigoEmitter,
+        ) {
+            tracing::warn!("auto_submit failed (non-fatal): {}", e);
+        }
     }
 
     tracing::info!("⏱️ [PERF] Output: {}ms", output_start.elapsed().as_millis());

@@ -246,6 +246,7 @@
     "vadPrefillFramesDesc": "Past frames included when speech starts (default: 6)",
     "llmProviderDesc": "Select LLM provider and model",
     "llmApiKey": "LLM API Key",
+    "llmApiKeyDesc": "Required for LLM post-processing. If left empty, only dictionary suggestion generation falls back to your main transcription API key.",
     "llmPrompts": "Prompt templates",
     "llmPromptsDesc": "Multiple named prompts for the LLM post-processor. The selected template wins; if none is selected the legacy llm.prompt string is used (back-compat).",
     "retentionPeriod": "History retention",

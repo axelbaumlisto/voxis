@@ -71,6 +71,51 @@ async fn test_http_provider_handles_error() {
     mock.assert_async().await;
 }
 
+#[test]
+fn test_build_llm_provider_with_key_ignores_disabled_and_overrides_key() {
+    let config = AppLlmConfig {
+        enabled: false,
+        provider: "custom".to_string(),
+        api_url: "http://127.0.0.1:1/v1/chat/completions".to_string(),
+        api_key: String::new(),
+        model: "custom-model".to_string(),
+        ..AppLlmConfig::default()
+    };
+
+    assert!(build_llm_provider(&config).is_none());
+    let provider = build_llm_provider_with_key(&config, "override-key")
+        .expect("explicit key must build a provider even when disabled");
+    assert_eq!(provider.name(), "custom");
+    assert!(provider.is_available());
+}
+
+#[tokio::test]
+async fn test_build_llm_provider_with_key_uses_configured_url_and_model() {
+    let mut server = mockito::Server::new_async().await;
+    let url = format!("{}/v1/chat/completions", server.url());
+
+    let mock = server
+        .mock("POST", "/v1/chat/completions")
+        .match_header("Authorization", "Bearer override-key")
+        .match_body(mockito::Matcher::Regex("\"model\":\"custom-model\"".to_string()))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"choices":[{"message":{"content":"ok"}}]}"#)
+        .create_async()
+        .await;
+
+    let config = AppLlmConfig {
+        enabled: false,
+        api_url: url,
+        model: "custom-model".to_string(),
+        ..AppLlmConfig::default()
+    };
+    let provider = build_llm_provider_with_key(&config, "override-key").expect("provider");
+    let out = provider.process("sys", "hello").await.expect("request");
+    assert_eq!(out, "ok");
+    mock.assert_async().await;
+}
+
 #[tokio::test]
 async fn test_dispatch_through_trait_object() {
     let provider: Box<dyn LlmProvider> = Box::new(HttpLlmProvider::new(
