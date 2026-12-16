@@ -6,7 +6,8 @@
  *  - render checked when the backend is anything other than "none"
  *  - render unchecked when the backend is "none"
  *  - emit onChange("webview") when turned on, onChange("none") when turned off
- *  - warn the user that a restart is required when the value changes
+ *  - never show the obsolete "Requires restart" notice (Task 6: the overlay
+ *    re-initializes from fresh config on save)
  */
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
@@ -64,7 +65,7 @@ describe("OverlayBackendSelector", () => {
     expect(screen.getByText("Show the recording overlay")).toBeInTheDocument();
   });
 
-  it("shows a restart-required notice once the value diverges from the initial value", () => {
+  it("never shows a restart-required notice when toggled", () => {
     const onChange = vi.fn();
     const { rerender } = render(
       <OverlayBackendSelector label="Overlay" value="webview" onChange={onChange} />,
@@ -75,25 +76,7 @@ describe("OverlayBackendSelector", () => {
     rerender(
       <OverlayBackendSelector label="Overlay" value="none" onChange={onChange} />,
     );
-    expect(screen.getByText(/restart/i)).toBeInTheDocument();
-  });
-
-  it("hides the restart notice when value returns to its initial value", () => {
-    const onChange = vi.fn();
-    const { rerender } = render(
-      <OverlayBackendSelector label="Overlay" value="webview" onChange={onChange} />,
-    );
-
-    fireEvent.click(screen.getByRole("checkbox"));
-    rerender(
-      <OverlayBackendSelector label="Overlay" value="none" onChange={onChange} />,
-    );
-    expect(screen.getByText(/restart/i)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("checkbox"));
-    rerender(
-      <OverlayBackendSelector label="Overlay" value="webview" onChange={onChange} />,
-    );
     expect(screen.queryByText(/restart/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("overlay-backend-restart-notice")).toBeNull();
   });
 });

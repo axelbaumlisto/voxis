@@ -9,9 +9,12 @@
  *   stored value (legacy "auto"/"nspanel"/"native"…) routes to the webview
  *   backend, so it counts as "on".
  * - DRY: reuses `FieldWrapper` for label + description layout.
+ *
+ * NOTE (Task 6): the visible Settings toggle is the canonical
+ * `overlay.enabled` switch; this component is kept as the backend-string
+ * mapping for the merged toggle (on -> "webview", off -> "none") without the
+ * obsolete restart notice (the overlay re-inits from fresh config on save).
  */
-import { useRef } from "react";
-import { useTranslation } from "react-i18next";
 import FieldWrapper, { useFieldControlId } from "./FieldWrapper";
 
 interface OverlayBackendSelectorProps {
@@ -27,12 +30,7 @@ function OverlayBackendSelector({
   value,
   onChange,
 }: OverlayBackendSelectorProps) {
-  const { t } = useTranslation();
-  // Capture the value the field mounted with so we can show "requires restart"
-  // only when the user actually diverges from it.
-  const initialValueRef = useRef(value);
   const enabled = value !== "none";
-  const showRestartNotice = value !== initialValueRef.current;
 
   return (
     <FieldWrapper
@@ -41,15 +39,6 @@ function OverlayBackendSelector({
       className="settings-field-switch"
     >
       <OverlayCheckbox label={label} enabled={enabled} onChange={onChange} />
-      {showRestartNotice && (
-        <p
-          className="settings-field-description"
-          data-testid="overlay-backend-restart-notice"
-          role="status"
-        >
-          {t("settings.overlayBackendRestart")}
-        </p>
-      )}
     </FieldWrapper>
   );
 }

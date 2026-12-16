@@ -47,7 +47,7 @@ describe("AlwaysOnMicrophone — macOS", () => {
     expect(screen.getByTestId("always-on-microphone-warning")).toBeTruthy();
   });
 
-  it("does not show the unsupported note", () => {
+  it("does not render the platform note (registry gating owns it)", () => {
     render(
       <AlwaysOnMicrophone
         label="Always-on microphone"
@@ -87,7 +87,7 @@ describe("AlwaysOnMicrophone — Linux", () => {
     expect(screen.getByTestId("always-on-microphone-toggle")).toBeTruthy();
   });
 
-  it("shows the unsupported note when OFF", () => {
+  it("leaves the unsupported reason to registry gating (disabled fieldset + note)", () => {
     render(
       <AlwaysOnMicrophone
         label="Always-on microphone"
@@ -95,18 +95,7 @@ describe("AlwaysOnMicrophone — Linux", () => {
         onChange={() => {}}
       />,
     );
-    expect(screen.getByTestId("always-on-microphone-unsupported")).toBeTruthy();
-  });
-
-  it("shows the unsupported note when ON", () => {
-    render(
-      <AlwaysOnMicrophone
-        label="Always-on microphone"
-        value={true}
-        onChange={() => {}}
-      />,
-    );
-    expect(screen.getByTestId("always-on-microphone-unsupported")).toBeTruthy();
+    expect(screen.queryByTestId("always-on-microphone-unsupported")).toBeNull();
   });
 
   it("does not show the privacy warning regardless of checkbox value", () => {
@@ -133,7 +122,7 @@ describe("AlwaysOnMicrophone — Windows", () => {
   beforeEach(() => setPlatform("Win32"));
   afterEach(() => setPlatform(""));
 
-  it("shows the unsupported note", () => {
+  it("leaves the unsupported reason to registry gating", () => {
     render(
       <AlwaysOnMicrophone
         label="Always-on microphone"
@@ -141,7 +130,7 @@ describe("AlwaysOnMicrophone — Windows", () => {
         onChange={() => {}}
       />,
     );
-    expect(screen.getByTestId("always-on-microphone-unsupported")).toBeTruthy();
+    expect(screen.queryByTestId("always-on-microphone-unsupported")).toBeNull();
   });
 
   it("does not show the privacy warning", () => {
@@ -175,16 +164,9 @@ describe("AlwaysOnMicrophone — i18n", () => {
     expect(note.textContent).toContain(en.settings.alwaysOnMicrophonePrivacyBattery);
   });
 
-  it("unsupported note text comes from i18n en key", () => {
-    setPlatform("Linux x86_64");
-    render(
-      <AlwaysOnMicrophone
-        label="Always-on microphone"
-        value={false}
-        onChange={() => {}}
-      />,
+  it("exposes the exact platform-unsupported reason via i18n en key", () => {
+    expect(en.settings.alwaysOnMicrophoneUnsupported).toBe(
+      "Not supported on this platform"
     );
-    const note = screen.getByTestId("always-on-microphone-unsupported");
-    expect(note.textContent).toContain(en.settings.alwaysOnMicrophoneUnsupported);
   });
 });

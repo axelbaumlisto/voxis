@@ -1255,7 +1255,8 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     expect(screen.queryByText("Active")).toBeNull();
 
     const labels = fieldLabels();
-    expect(labels).toContain("Provider");
+    // Task 6: the informational cloud_provider control is hidden everywhere.
+    expect(labels).not.toContain("Provider");
     expect(labels).toContain("API Key");
     expect(labels).toContain("Model");
     expect(labels).toContain("Custom Endpoint URL (Advanced)");

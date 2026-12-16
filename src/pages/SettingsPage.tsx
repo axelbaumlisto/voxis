@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../i18n";
 import { useSettings, useUnsavedChangesGuard } from "../hooks/useSettings";
@@ -12,6 +13,8 @@ import {
   getSections,
   getSettingsBySection,
   isTranscriptionConfigured,
+  resolveOverlayEnabled,
+  syncOverlayEnabled,
   SettingDefinition,
   SettingOption,
   SettingsGatingContext,
@@ -77,6 +80,7 @@ function SettingsPage() {
     error,
     saving,
     saved,
+    updateConfig,
     updateNestedConfig,
     markConfigSaved,
     save,
@@ -123,6 +127,24 @@ function SettingsPage() {
     },
     [markConfigSaved]
   );
+
+  // Overlay toggle merge (Task 6): `overlay.enabled` is canonical and
+  // `overlay.backend` is kept in sync (on -> webview, off -> none). Legacy
+  // configs may have the two fields disagreeing; normalize on load and mark
+  // the normalized shape as saved so untouched configs stay clean.
+  useEffect(() => {
+    if (!config) return;
+    const enabled = resolveOverlayEnabled(config);
+    const overlay = syncOverlayEnabled(config.overlay, enabled);
+    if (
+      config.overlay.enabled === overlay.enabled &&
+      config.overlay.backend === overlay.backend
+    ) {
+      return;
+    }
+    updateConfig({ overlay });
+    markConfigSaved({ overlay });
+  }, [config, updateConfig, markConfigSaved]);
 
   useEffect(() => {
     if (activeProvider !== "local") {
@@ -379,6 +401,43 @@ function SettingsPage() {
     }
   };
 
+  const renderDisabledGate = (setting: SettingDefinition, control: ReactNode) => {
+    const disabled = setting.disabledWhen?.(gatingCtx) ?? false;
+    const disabledNoteKey = disabled
+      ? setting.getDisabledNoteKey?.(gatingCtx)
+      : undefined;
+    return (
+      <>
+        {disabled ? (
+          <fieldset
+            disabled
+            data-testid={`setting-disabled-${setting.key}`}
+            style={{
+              border: "none",
+              padding: 0,
+              margin: 0,
+              minWidth: 0,
+              opacity: 0.6,
+            }}
+          >
+            {control}
+          </fieldset>
+        ) : (
+          control
+        )}
+        {disabled && disabledNoteKey && (
+          <p
+            className="settings-field-description"
+            data-testid={`setting-disabled-note-${setting.key}`}
+            style={{ marginTop: "0.25rem" }}
+          >
+            {t(disabledNoteKey)}
+          </p>
+        )}
+      </>
+    );
+  };
+
   const renderSettingField = (setting: SettingDefinition) => {
     // Registry-level visibility gating (e.g. cloud fields hidden in local mode).
     if (setting.visibleWhen && !setting.visibleWhen(gatingCtx)) {
@@ -409,14 +468,17 @@ function SettingsPage() {
       if (rendered !== null) {
         return (
           <div key={setting.key} data-setting-key={setting.key}>
-            {rendered}
+            {renderDisabledGate(setting, rendered)}
           </div>
         );
       }
       return null;
     }
 
-    const rawValue = getConfigValue(config, setting.key);
+    const rawValue =
+      setting.key === "overlay.enabled"
+        ? resolveOverlayEnabled(config)
+        : getConfigValue(config, setting.key);
     const value =
       setting.numeric && numericDrafts[setting.key] !== undefined
         ? numericDrafts[setting.key]
@@ -427,10 +489,6 @@ function SettingsPage() {
         ? audioDeviceOptions
         : (setting.getOptions?.(gatingCtx) ?? setting.options ?? []);
 
-    const disabled = setting.disabledWhen?.(gatingCtx) ?? false;
-    const disabledNoteKey = disabled
-      ? setting.getDisabledNoteKey?.(gatingCtx)
-      : undefined;
     const fieldError = validationErrors.find((e) => e.key === setting.key);
     const numericError = setting.numeric ? fieldError : undefined;
 
@@ -449,6 +507,10 @@ function SettingsPage() {
       onChange: (v) => {
         if (setting.numeric) {
           handleNumericChange(setting.key, v);
+        } else if (setting.key === "overlay.enabled") {
+          updateConfig({
+            overlay: syncOverlayEnabled(config.overlay, Boolean(v)),
+          });
         } else {
           updateNestedConfig(setting.key, v);
         }
@@ -459,32 +521,7 @@ function SettingsPage() {
 
     return (
       <div key={setting.key} data-setting-key={setting.key}>
-        {disabled ? (
-          <fieldset
-            disabled
-            data-testid={`setting-disabled-${setting.key}`}
-            style={{
-              border: "none",
-              padding: 0,
-              margin: 0,
-              minWidth: 0,
-              opacity: 0.6,
-            }}
-          >
-            {control}
-          </fieldset>
-        ) : (
-          control
-        )}
-        {disabled && disabledNoteKey && (
-          <p
-            className="settings-field-description"
-            data-testid={`setting-disabled-note-${setting.key}`}
-            style={{ marginTop: "0.25rem" }}
-          >
-            {t(disabledNoteKey)}
-          </p>
-        )}
+        {renderDisabledGate(setting, control)}
         {numericError && (
           <p
             id={`${setting.key}-error`}

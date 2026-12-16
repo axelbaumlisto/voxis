@@ -6,16 +6,14 @@
  */
 
 import {
-  AUDIO_BOOST_OPTIONS,
   VAD_BACKEND_OPTIONS,
   BACKEND_OPTIONS,
-  CLOUD_PROVIDER_OPTIONS,
   getHotkeyOptions,
   LANGUAGE_OPTIONS,
   OVERLAY_POSITION_OPTIONS,
-  OVERLAY_SIZE_OPTIONS,
   WHISPER_MODEL_OPTIONS,
 } from "./constants";
+import { isMac } from "../components/settings/platformUtils";
 import type { AppConfig, LocalModelInfo } from "./commands";
 import type { NumericRule } from "./validation";
 
@@ -53,6 +51,33 @@ export function isTranscriptionConfigured(
     return ctx.activeLocalModel !== null;
   }
   return ctx.config.api_key.trim().length > 0;
+}
+
+/**
+ * Canonical overlay on/off state for the single merged Overlay toggle.
+ *
+ * `overlay.enabled` is the canonical field; `overlay.backend` is kept in sync
+ * on Save (`on` -> `webview`, `off` -> `none`). When reading legacy configs,
+ * any non-`"none"` backend value counts as enabled (matching the runtime gate
+ * in `overlay_native`: `enabled && backend != "none"`).
+ */
+export function resolveOverlayEnabled(config: AppConfig): boolean {
+  return config.overlay.enabled && config.overlay.backend !== "none";
+}
+
+/**
+ * Keep `overlay.backend` synchronized with the canonical `overlay.enabled`
+ * field: on -> `webview`, off -> `none`.
+ */
+export function syncOverlayEnabled(
+  overlay: AppConfig["overlay"],
+  enabled: boolean
+): AppConfig["overlay"] {
+  return {
+    ...overlay,
+    enabled,
+    backend: enabled ? "webview" : "none",
+  };
 }
 
 export interface SettingDefinition {
@@ -126,18 +151,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
       "Choose cloud transcription (Groq/OpenAI-compatible API) or an on-device model that runs inside Voxis.",
     descriptionKey: "settings.transcriptionSourceDesc",
     customComponent: "local-models-panel",
-  },
-  {
-    key: "cloud_provider",
-    visibleWhen: cloudOnly,
-    label: "Provider",
-    labelKey: "settings.provider",
-    widgetType: "select",
-    section: "Provider",
-    options: CLOUD_PROVIDER_OPTIONS,
-    description:
-      "An informational label only. Transcription routing follows the Custom Endpoint URL field below when it is set; otherwise the default Groq endpoint is always used, regardless of this selection.",
-    descriptionKey: "settings.cloudProviderDesc",
   },
   {
     key: "api_key",
@@ -230,17 +243,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     descriptionKey: "settings.maxRecordingMsDesc",
   },
   {
-    key: "shortcut_bindings",
-    label: "Shortcut bindings",
-    labelKey: "settings.shortcutBindings",
-    widgetType: "custom",
-    section: "Recording",
-    description:
-      "Map keys to different actions (raw transcribe / transcribe + LLM post-process). The legacy single Hotkey above stays for back-compat.",
-    descriptionKey: "settings.shortcutBindingsDesc",
-    customComponent: "shortcut-binding-list",
-  },
-  {
     key: "hotkey_mode",
     label: "Activation mode",
     labelKey: "settings.hotkeyMode",
@@ -253,17 +255,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
       { label: "Hold (legacy)", labelKey: "settings.options.hotkeyModeHold", value: "hold" },
       { label: "Toggle (tap to start/stop)", labelKey: "settings.options.hotkeyModeToggle", value: "toggle" },
     ],
-  },
-  {
-    key: "always_on_microphone",
-    label: "Always-on microphone",
-    labelKey: "settings.alwaysOnMicrophone",
-    widgetType: "custom",
-    section: "Recording",
-    description:
-      "Keep the audio capture stream alive between recordings to remove the cold-start delay on the first sample of each take.",
-    descriptionKey: "settings.alwaysOnMicrophoneDesc",
-    customComponent: "always-on-microphone",
   },
   {
     key: "audio_device",
@@ -283,15 +274,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     section: "Output",
     description: "Automatically type transcribed text",
     descriptionKey: "settings.autoTypeDesc",
-  },
-  {
-    key: "auto_enter",
-    label: "Auto-enter",
-    labelKey: "settings.autoEnter",
-    widgetType: "switch",
-    section: "Output",
-    description: "Press Enter after typing",
-    descriptionKey: "settings.autoEnterDesc",
   },
   {
     key: "append_trailing_space",
@@ -344,26 +326,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     customComponent: "audio-feedback",
   },
   {
-    key: "typing_delay",
-    // Inert/hidden (plan Task 6): Rust ignores it and the control is removed
-    // from the UI so invalid text cannot leak into save_config.
-    visibleWhen: () => false,
-    label: "Typing Delay (ms)",
-    labelKey: "settings.typingDelay",
-    widgetType: "input",
-    section: "Output",
-    placeholder: "12",
-  },
-  {
-    key: "notifications",
-    label: "Notifications",
-    labelKey: "settings.notifications",
-    widgetType: "switch",
-    section: "Output",
-    description: "Show desktop notifications",
-    descriptionKey: "settings.notificationsDesc",
-  },
-  {
     key: "paste_shortcuts",
     label: "Paste Shortcuts",
     labelKey: "settings.pasteShortcuts",
@@ -393,14 +355,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     options: OVERLAY_POSITION_OPTIONS,
   },
   {
-    key: "overlay.size",
-    label: "Size",
-    labelKey: "settings.overlaySize",
-    widgetType: "select",
-    section: "Overlay",
-    options: OVERLAY_SIZE_OPTIONS,
-  },
-  {
     key: "overlay.margin",
     label: "Margin (px)",
     labelKey: "settings.overlayMargin",
@@ -408,16 +362,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     section: "Overlay",
     numeric: { min: -1000, max: 1000, signed: true },
     placeholder: "30",
-  },
-  {
-    key: "overlay.audio_boost",
-    label: "Audio Sensitivity",
-    labelKey: "settings.audioSensitivity",
-    widgetType: "select",
-    section: "Overlay",
-    description: "Waveform sensitivity (higher = more responsive for quiet mics)",
-    descriptionKey: "settings.audioSensitivityDesc",
-    options: AUDIO_BOOST_OPTIONS,
   },
   {
     key: "overlay.theme",
@@ -428,16 +372,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     description: "Visualization preset (built-in and custom themes)",
     descriptionKey: "settings.themeDesc",
     customComponent: "theme-select",
-  },
-  {
-    key: "overlay.backend",
-    label: "Backend",
-    labelKey: "settings.overlayBackend",
-    widgetType: "custom",
-    section: "Overlay",
-    description: "Overlay rendering backend (advanced)",
-    descriptionKey: "settings.overlayBackendDesc",
-    customComponent: "overlay-backend-select",
   },
 
   // VAD section
@@ -564,15 +498,6 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
 
   // Advanced section
   {
-    key: "text_processing",
-    label: "Text Processing",
-    labelKey: "settings.textProcessing",
-    widgetType: "switch",
-    section: "Advanced",
-    description: "Apply dictionary replacements",
-    descriptionKey: "settings.textProcessingDesc",
-  },
-  {
     key: "debug",
     label: "Debug Mode",
     labelKey: "settings.debug",
@@ -588,6 +513,20 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "select",
     section: "Advanced",
     options: BACKEND_OPTIONS,
+  },
+  {
+    key: "always_on_microphone",
+    label: "Always-on microphone",
+    labelKey: "settings.alwaysOnMicrophone",
+    widgetType: "custom",
+    section: "Advanced",
+    description:
+      "Keep the audio capture stream alive between recordings to remove the cold-start delay on the first sample of each take.",
+    descriptionKey: "settings.alwaysOnMicrophoneDesc",
+    customComponent: "always-on-microphone",
+    disabledWhen: () => !isMac(),
+    getDisabledNoteKey: () =>
+      !isMac() ? "settings.alwaysOnMicrophoneUnsupported" : undefined,
   },
   {
     key: "crash_diagnostics_status",

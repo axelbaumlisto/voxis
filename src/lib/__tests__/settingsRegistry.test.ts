@@ -3,6 +3,8 @@ import {
   SETTINGS_REGISTRY,
   SECTION_KEY_MAP,
   isTranscriptionConfigured,
+  resolveOverlayEnabled,
+  syncOverlayEnabled,
   getSections,
   getSettingsBySection,
   SettingDefinition,
@@ -31,6 +33,11 @@ function resolveI18nKey(
 }
 
 describe("settingsRegistry.ts", () => {
+  const gatingCtx = {
+    config: {} as AppConfig,
+    activeLocalModel: null,
+  } as SettingsGatingContext;
+
   describe("isTranscriptionConfigured", () => {
     const cfg = (over: Partial<AppConfig>): AppConfig =>
       ({ ...mockConfigBase, ...over }) as AppConfig;
@@ -240,8 +247,8 @@ describe("settingsRegistry.ts", () => {
       expect(overlayKeys.length).toBeGreaterThan(0);
       expect(overlayKeys.some((s) => s.key === "overlay.enabled")).toBe(true);
       expect(overlayKeys.some((s) => s.key === "overlay.position")).toBe(true);
-      expect(overlayKeys.some((s) => s.key === "overlay.size")).toBe(true);
       expect(overlayKeys.some((s) => s.key === "overlay.margin")).toBe(true);
+      expect(overlayKeys.some((s) => s.key === "overlay.size")).toBe(false);
     });
 
     it("llm settings use nested keys", () => {
@@ -335,12 +342,13 @@ describe("settingsRegistry.ts", () => {
       expect(keys).toContain("hotkey");
     });
 
-    it("Output section has auto_type", () => {
+    it("Output section has auto_type and hides dead controls", () => {
       const settings = getSettingsBySection("Output");
       const keys = settings.map((s) => s.key);
       expect(keys).toContain("auto_type");
-      expect(keys).toContain("auto_enter");
-      expect(keys).toContain("notifications");
+      expect(keys).not.toContain("auto_enter");
+      expect(keys).not.toContain("typing_delay");
+      expect(keys).not.toContain("notifications");
     });
 
     it("Overlay section has overlay.enabled", () => {
@@ -358,14 +366,16 @@ describe("settingsRegistry.ts", () => {
       expect(setting?.options).toBeUndefined();
     });
 
-    it("overlay.backend uses the platform-aware custom selector", () => {
-      const setting = SETTINGS_REGISTRY.find((s) => s.key === "overlay.backend");
-      expect(setting).toBeDefined();
-      expect(setting?.widgetType).toBe("custom");
-      expect(setting?.customComponent).toBe("overlay-backend-select");
-      // Options for `overlay.backend` are owned by the custom component
-      // (so it can render per-option `disabled` based on platform).
-      expect(setting?.options).toBeUndefined();
+    it("merges overlay on/off into canonical overlay.enabled (no duplicate backend toggle)", () => {
+      const overlay = getSettingsBySection("Overlay");
+      const keys = overlay.map((s) => s.key);
+      expect(keys).toContain("overlay.enabled");
+      expect(keys).not.toContain("overlay.backend");
+      expect(keys).not.toContain("overlay.size");
+      expect(keys).not.toContain("overlay.audio_boost");
+      const enabled = SETTINGS_REGISTRY.find((s) => s.key === "overlay.enabled");
+      expect(enabled?.widgetType).toBe("switch");
+      expect(SETTINGS_REGISTRY.find((s) => s.key === "overlay.backend")).toBeUndefined();
     });
 
     it("LLM section has llm.enabled", () => {
@@ -390,15 +400,6 @@ describe("settingsRegistry.ts", () => {
   // Specific Settings Tests
   // ===========================================================================
   describe("specific settings validation", () => {
-    it("cloud_provider has groq and openai options", () => {
-      const setting = SETTINGS_REGISTRY.find((s) => s.key === "cloud_provider");
-      expect(setting).toBeDefined();
-      expect(setting?.widgetType).toBe("select");
-      const values = setting?.options?.map((o) => o.value);
-      expect(values).toContain("groq");
-      expect(values).toContain("openai");
-    });
-
     it("model has whisper model options", () => {
       const setting = SETTINGS_REGISTRY.find((s) => s.key === "model");
       expect(setting).toBeDefined();
@@ -435,15 +436,6 @@ describe("settingsRegistry.ts", () => {
       expect(values).toContain("top_left");
       expect(values).toContain("top_right");
       expect(values).toContain("center");
-    });
-
-    it("overlay.size has small, medium, large", () => {
-      const setting = SETTINGS_REGISTRY.find((s) => s.key === "overlay.size");
-      expect(setting).toBeDefined();
-      const values = setting?.options?.map((o) => o.value);
-      expect(values).toContain("small");
-      expect(values).toContain("medium");
-      expect(values).toContain("large");
     });
 
     it("backend has platform options", () => {
@@ -574,10 +566,117 @@ describe("settingsRegistry.ts", () => {
     });
   });
   // ===========================================================================
+  // Hidden dead controls + overlay toggle merge + always-on platform gating
+  // ===========================================================================
+  describe("Task 6: hidden dead controls", () => {
+    const hiddenKeys = [
+      "cloud_provider",
+      "overlay.size",
+      "overlay.audio_boost",
+      "overlay.backend",
+      "auto_enter",
+      "typing_delay",
+      "notifications",
+      "text_processing",
+      "shortcut_bindings",
+    ];
+
+    it("omits dead/duplicate controls from the registry entirely", () => {
+      const keys = SETTINGS_REGISTRY.map((s) => s.key);
+      for (const key of hiddenKeys) {
+        expect(keys, `${key} must not be rendered`).not.toContain(key);
+      }
+    });
+
+    it("keeps AppConfig fields untouched (only UI visibility changes)", () => {
+      // Fields are still part of the TS config type; registry hides them.
+      expect(SETTINGS_REGISTRY.find((s) => s.key === "auto_type")).toBeDefined();
+      expect(SETTINGS_REGISTRY.find((s) => s.key === "overlay.enabled")).toBeDefined();
+    });
+  });
+
+  describe("Task 6: overlay toggle merge", () => {
+    const overlayCfg = (enabled: boolean, backend: string): AppConfig =>
+      ({
+        ...({} as AppConfig),
+        overlay: { enabled, backend },
+      }) as AppConfig;
+
+    it("reads any non-'none' backend as on (legacy backend values too)", () => {
+      expect(resolveOverlayEnabled(overlayCfg(true, "webview"))).toBe(true);
+      expect(resolveOverlayEnabled(overlayCfg(true, "auto"))).toBe(true);
+      expect(resolveOverlayEnabled(overlayCfg(true, "nspanel"))).toBe(true);
+    });
+
+    it("reads 'none' backend or disabled enabled as off", () => {
+      expect(resolveOverlayEnabled(overlayCfg(true, "none"))).toBe(false);
+      expect(resolveOverlayEnabled(overlayCfg(false, "webview"))).toBe(false);
+      expect(resolveOverlayEnabled(overlayCfg(false, "none"))).toBe(false);
+    });
+
+    it("syncs backend on save: on -> webview, off -> none", () => {
+      const on = syncOverlayEnabled(overlayCfg(false, "none").overlay, true);
+      expect(on.enabled).toBe(true);
+      expect(on.backend).toBe("webview");
+      const off = syncOverlayEnabled(overlayCfg(true, "auto").overlay, false);
+      expect(off.enabled).toBe(false);
+      expect(off.backend).toBe("none");
+      // Other overlay fields are preserved.
+      expect(syncOverlayEnabled({ ...overlayCfg(true, "none").overlay, position: "top_left", margin: 12 }, false)).toMatchObject({
+        position: "top_left",
+        margin: 12,
+      });
+    });
+  });
+
+  describe("Task 6: always_on_microphone platform gating", () => {
+    const setPlatform = (platform: string) =>
+      Object.defineProperty(navigator, "platform", {
+        value: platform,
+        configurable: true,
+      });
+
+    it("lives in Advanced and is enabled on macOS", () => {
+      setPlatform("MacIntel");
+      try {
+        expect(getSettingsBySection("Advanced").map((s) => s.key)).toContain(
+          "always_on_microphone"
+        );
+        expect(getSettingsBySection("Recording").map((s) => s.key)).not.toContain(
+          "always_on_microphone"
+        );
+        const setting = SETTINGS_REGISTRY.find((s) => s.key === "always_on_microphone")!;
+        expect(setting.disabledWhen?.(gatingCtx)).toBe(false);
+        expect(setting.getDisabledNoteKey?.(gatingCtx)).toBeUndefined();
+      } finally {
+        setPlatform("");
+      }
+    });
+
+    it.each(["Linux x86_64", "Win32"])(
+      "is disabled with a reason on %s",
+      (platform) => {
+        setPlatform(platform);
+        try {
+          const setting = SETTINGS_REGISTRY.find(
+            (s) => s.key === "always_on_microphone"
+          )!;
+          expect(setting.disabledWhen?.(gatingCtx)).toBe(true);
+          expect(setting.getDisabledNoteKey?.(gatingCtx)).toBe(
+            "settings.alwaysOnMicrophoneUnsupported"
+          );
+        } finally {
+          setPlatform("");
+        }
+      }
+    );
+  });
+
+  // ===========================================================================
   // Local-provider gating (PLAN §4.10)
   // ===========================================================================
   describe("local-provider gating (PLAN §4.10)", () => {
-    const cloudKeys = ["cloud_provider", "api_key", "model", "api_url_override"];
+    const cloudKeys = ["api_key", "model", "api_url_override"];
 
     const installedModel = (
       overrides: Partial<LocalModelInfo> = {}

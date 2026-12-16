@@ -1008,6 +1008,105 @@ describe("SettingsPage", () => {
     });
   });
 
+  describe("Task 6: hidden controls + overlay toggle merge", () => {
+    it("hides dead/duplicate controls and the obsolete restart notice", async () => {
+      await renderWithConfig(numericConfig);
+      for (const key of [
+        "cloud_provider",
+        "overlay.size",
+        "overlay.audio_boost",
+        "overlay.backend",
+        "auto_enter",
+        "typing_delay",
+        "notifications",
+        "text_processing",
+        "shortcut_bindings",
+      ]) {
+        expect(
+          document.querySelector(`[data-setting-key="${key}"]`),
+          `${key} must be hidden`
+        ).toBeNull();
+      }
+      expect(screen.queryByText(/Requires restart/i)).not.toBeInTheDocument();
+    });
+
+    it("shows always_on_microphone in Advanced disabled with a reason off macOS", async () => {
+      const original = navigator.platform;
+      Object.defineProperty(navigator, "platform", {
+        value: "Linux x86_64",
+        configurable: true,
+      });
+      try {
+        await renderWithConfig(numericConfig);
+        expect(
+          screen.getByTestId("setting-disabled-always_on_microphone")
+        ).toBeInTheDocument();
+        expect(
+          screen.getByTestId("setting-disabled-note-always_on_microphone")
+        ).toHaveTextContent("Not supported on this platform");
+        expect(
+          screen.getByTestId("setting-disabled-always_on_microphone").closest(
+            ".settings-section"
+          )
+        ).toHaveTextContent("Advanced");
+      } finally {
+        Object.defineProperty(navigator, "platform", {
+          value: original,
+          configurable: true,
+        });
+      }
+    });
+
+    it("reads legacy backend as on and syncs overlay.backend on save", async () => {
+      await renderWithConfig({
+        ...numericConfig,
+        overlay: { ...numericConfig.overlay, enabled: true, backend: "none" },
+      });
+      const overlayHeading = screen
+        .getAllByText("Overlay")
+        .find((el) => el.classList.contains("settings-section-title"));
+      const overlaySection = overlayHeading?.closest(".settings-section");
+      const toggle = overlaySection?.querySelector(
+        'input[type="checkbox"]'
+      ) as HTMLInputElement;
+      expect(toggle.checked).toBe(false);
+
+      fireEvent.click(toggle);
+      expect(toggle.checked).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: /save/i }));
+      await waitFor(() => {
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "save_config",
+          expect.objectContaining({
+            config: expect.objectContaining({
+              overlay: expect.objectContaining({
+                enabled: true,
+                backend: "webview",
+              }),
+            }),
+          })
+        );
+      });
+    });
+
+    it("reads legacy non-'none' backend values as on", async () => {
+      await renderWithConfig({
+        ...numericConfig,
+        overlay: { ...numericConfig.overlay, enabled: true, backend: "auto" },
+      });
+      const overlayHeading = screen
+        .getAllByText("Overlay")
+        .find((el) => el.classList.contains("settings-section-title"));
+      const overlaySection = overlayHeading?.closest(".settings-section");
+      const toggle = overlaySection?.querySelector(
+        'input[type="checkbox"]'
+      ) as HTMLInputElement;
+      expect(toggle.checked).toBe(true);
+      // Normalized on load: canonical enabled + synced backend, still clean.
+      expect(screen.queryByTestId("settings-dirty")).not.toBeInTheDocument();
+    });
+  });
+
   it("reloads and previews selected overlay theme", async () => {
     render(<SettingsPage />);
 

@@ -8,9 +8,9 @@
  * user MUST see them at the point of decision (privacy-by-design).
  *
  * On macOS the backend stream is kept alive between recordings, so
- * the privacy note is accurate. On Linux and Windows the backend does
- * not yet honour the flag (the cpal stream is dropped on stop()), so
- * we display an informational note instead of the misleading warning.
+ * the privacy note is accurate. Linux/Windows registration marks the field
+ * disabled with an "unsupported on this platform" note via the registry
+ * gating; this component only renders the control and the macOS privacy note.
  */
 import { useTranslation } from "react-i18next";
 import FieldWrapper, { useFieldControlId } from "./FieldWrapper";
@@ -34,12 +34,7 @@ export default function AlwaysOnMicrophone({
     <FieldWrapper label={label} description={description}>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <AlwaysOnMicCheckbox label={label} value={value} onChange={onChange} />
-        {mac && value && (
-          <PrivacyNote />
-        )}
-        {!mac && (
-          <UnsupportedNote />
-        )}
+        {mac && value && <PrivacyNote />}
       </div>
     </FieldWrapper>
   );
@@ -65,26 +60,6 @@ function PrivacyNote() {
       {t("settings.alwaysOnMicrophonePrivacyBody")}{" "}
       <strong>{t("settings.alwaysOnMicrophonePrivacyEmphasis")}</strong>{" "}
       {t("settings.alwaysOnMicrophonePrivacyBattery")}
-    </div>
-  );
-}
-
-function UnsupportedNote() {
-  const { t } = useTranslation();
-  return (
-    <div
-      data-testid="always-on-microphone-unsupported"
-      role="note"
-      style={{
-        padding: "8px 12px",
-        border: "1px solid #888",
-        borderRadius: 4,
-        background: "rgba(128, 128, 128, 0.08)",
-        fontSize: "0.85em",
-        lineHeight: 1.4,
-      }}
-    >
-      {t("settings.alwaysOnMicrophoneUnsupported")}
     </div>
   );
 }
