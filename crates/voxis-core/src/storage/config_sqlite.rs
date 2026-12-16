@@ -3,7 +3,10 @@
 //! Stores config as key-value pairs in SQLite database.
 //! Replaces INI storage to avoid section conflicts and ensure reliability.
 
-use crate::config::{AppConfig, DictionaryConfig, LlmConfig, OverlayConfig, VadConfig};
+use crate::config::{
+    normalize_config, AppConfig, DictionaryConfig, LlmConfig, OverlayConfig, VadConfig,
+    VALID_RETENTION_PERIODS,
+};
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
 
@@ -225,10 +228,7 @@ impl ConfigSqliteStorage {
             }
         }
         if let Some(v) = self.get(&conn, "retention_period") {
-            if matches!(
-                v.as_str(),
-                "never" | "preserve_limit" | "days_3" | "weeks_2" | "months_3"
-            ) {
+            if VALID_RETENTION_PERIODS.contains(&v.as_str()) {
                 config.retention_period = v;
             }
         }
@@ -323,6 +323,11 @@ impl ConfigSqliteStorage {
                 config.dictionary.learning_threshold,
             ),
         };
+
+        // Normalize legacy/unsafe persisted combinations (e.g. legacy
+        // `preserve_limit` + 0 -> `never`) on every load path: get_config,
+        // setup and mark_first_run_complete all go through here.
+        normalize_config(&mut config);
 
         Ok(config)
     }
@@ -1420,6 +1425,107 @@ mod tests {
     /// a field to `AppConfig` without adding it here too is a compile
     /// error ("pattern does not mention field"), not just a maybe-caught
     /// runtime assertion.
+    #[test]
+    fn fresh_profile_loads_as_app_config_default_with_canonical_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = ConfigSqliteStorage::new(dir.path().join("config.db"));
+
+        let loaded = storage.load().unwrap();
+        let default = AppConfig::default();
+        assert_eq!(loaded, default, "fresh profile must equal AppConfig::default()");
+        assert_eq!(default.overlay.position, "bottom_center");
+        assert_eq!(default.overlay.theme, "metaballs3d");
+        assert!(crate::config::validate_config(&loaded).is_empty());
+    }
+
+    #[test]
+    fn first_run_completion_keeps_fresh_profile_equal_to_default_plus_flag() {
+        // Mirrors `mark_first_run_complete`: load a fresh profile, set only
+        // `first_run_completed`, save, reload.
+        let dir = tempfile::tempdir().unwrap();
+        let storage = ConfigSqliteStorage::new(dir.path().join("config.db"));
+
+        let mut config = storage.load().unwrap();
+        config.first_run_completed = true;
+        storage.save(&config).unwrap();
+
+        let loaded = storage.load().unwrap();
+        assert_eq!(
+            loaded,
+            AppConfig {
+                first_run_completed: true,
+                ..AppConfig::default()
+            }
+        );
+    }
+
+    #[test]
+    fn legacy_preserve_limit_zero_loads_as_never_and_keeps_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_storage = ConfigSqliteStorage::new(dir.path().join("config.db"));
+        let history_storage = super::super::history_sqlite::HistorySqliteStorage::new(
+            dir.path().join("history.db"),
+        );
+        for i in 0..3 {
+            history_storage
+                .add(&format!("entry {}", i), None, None)
+                .unwrap();
+        }
+
+        // A pre-fix config stored `preserve_limit` with limit 0.
+        let legacy = AppConfig {
+            retention_period: "preserve_limit".into(),
+            retention_limit: 0,
+            ..AppConfig::default()
+        };
+        config_storage.save(&legacy).unwrap();
+
+        let loaded = config_storage.load().unwrap();
+        assert_eq!(loaded.retention_period, "never");
+        assert_eq!(loaded.retention_limit, 0, "limit is preserved");
+        assert!(crate::config::validate_config(&loaded).is_empty());
+
+        // Startup cleanup using the loaded config must leave all rows intact.
+        let deleted = history_storage
+            .cleanup_by_retention(&loaded.retention_period, loaded.retention_limit as usize)
+            .unwrap();
+        assert_eq!(deleted, 0);
+        assert_eq!(history_storage.count().unwrap(), 3);
+    }
+
+    #[test]
+    fn corrupt_config_load_normalizes_and_does_not_block_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = ConfigSqliteStorage::new(dir.path().join("config.db"));
+        storage.save(&AppConfig::default()).unwrap();
+        {
+            let conn = storage.connect().unwrap();
+            for (key, value) in [
+                ("backend", "bogus"),
+                ("history_days", "0"),
+                ("overlay_size", "huge"),
+                ("typing_delay", "9999"),
+                ("retention_period", "preserve_limit"),
+                ("retention_limit", "0"),
+            ] {
+                storage.set(&conn, key, value).unwrap();
+            }
+        }
+
+        let loaded = storage.load().unwrap();
+        assert_eq!(loaded.retention_period, "never", "legacy 0 normalized");
+        assert_eq!(loaded.retention_limit, 0);
+        assert_eq!(loaded.backend, "bogus");
+        assert!(
+            crate::config::validate_config(&loaded).is_empty(),
+            "inert corrupt fields must not block Save; retention must be valid"
+        );
+
+        storage.save(&loaded).unwrap();
+        let reloaded = storage.load().unwrap();
+        assert_eq!(reloaded, loaded);
+    }
+
     #[test]
     fn every_app_config_field_round_trips_through_sqlite() {
         let saved = fully_non_default_app_config();

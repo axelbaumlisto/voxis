@@ -104,6 +104,16 @@ impl HistorySqliteStorage {
         match policy {
             "never" => Ok(0),
             "preserve_limit" => {
+                // Defense in depth: `LIMIT 0` would delete every row.
+                // Config load normalizes `preserve_limit` + 0 to `never`,
+                // and validation rejects saving it, but a direct caller
+                // must never be able to wipe history either.
+                if preserve_limit == 0 {
+                    tracing::warn!(
+                        "cleanup_by_retention: preserve_limit with limit 0; keeping all rows"
+                    );
+                    return Ok(0);
+                }
                 let conn = self.connect()?;
                 // Keep the N most recent ids; delete the rest.
                 let deleted = conn.execute(
@@ -458,6 +468,18 @@ mod tests {
         let deleted = storage.cleanup_by_retention("never", 100).unwrap();
         assert_eq!(deleted, 0);
         assert_eq!(storage.count().unwrap(), 5);
+    }
+
+    #[test]
+    fn retention_preserve_limit_zero_is_noop_and_keeps_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = HistorySqliteStorage::new(temp.path().join("h.db"));
+        for i in 0..3 {
+            storage.add(&format!("entry {}", i), None, None).unwrap();
+        }
+        let deleted = storage.cleanup_by_retention("preserve_limit", 0).unwrap();
+        assert_eq!(deleted, 0, "limit 0 must never delete history rows");
+        assert_eq!(storage.count().unwrap(), 3);
     }
 
     #[test]

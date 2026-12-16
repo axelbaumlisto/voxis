@@ -15,7 +15,9 @@ mod validation;
 
 // Re-export constants for backward compatibility
 pub use consts::*;
-pub use validation::{is_valid_hotkey, validate_config};
+pub use validation::{
+    is_valid_hotkey, normalize_config, validate_config, VALID_RETENTION_PERIODS,
+};
 
 use serde::{Deserialize, Serialize};
 

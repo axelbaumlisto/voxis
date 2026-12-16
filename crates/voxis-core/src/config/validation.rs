@@ -3,9 +3,13 @@
 //! DRY: Uses helper functions for common validation patterns.
 
 use super::{
-    AppConfig, COMBO_KEYS, VALID_BACKENDS, VALID_LANGUAGES, VALID_LEARNING_MODES, VALID_MODIFIERS,
-    VALID_OVERLAY_POSITIONS, VALID_OVERLAY_SIZES, VALID_SINGLE_HOTKEYS,
+    AppConfig, COMBO_KEYS, VALID_LANGUAGES, VALID_LEARNING_MODES, VALID_MODIFIERS,
+    VALID_OVERLAY_POSITIONS, VALID_PASTE_SHORTCUTS, VALID_SINGLE_HOTKEYS,
 };
+
+/// Valid history-retention policies (see `history_sqlite::cleanup_by_retention`).
+pub const VALID_RETENTION_PERIODS: &[&str] =
+    &["never", "preserve_limit", "days_3", "weeks_2", "months_3"];
 
 // =============================================================================
 // DRY Validation Helpers
@@ -21,8 +25,13 @@ fn validate_choice(field: &str, value: &str, choices: &[&str]) -> Option<Validat
 }
 
 /// Validate that a value is within a range (min..=max).
+/// Generic over numeric types so signed fields (`overlay.margin`) and
+/// unsigned ones share the same error shape.
 /// Returns Some(ValidationError) if invalid, None if valid.
-fn validate_range(field: &str, value: u32, min: u32, max: u32) -> Option<ValidationError> {
+fn validate_range<T>(field: &str, value: T, min: T, max: T) -> Option<ValidationError>
+where
+    T: PartialOrd + Copy + std::fmt::Display,
+{
     (value < min || value > max).then(|| ValidationError {
         field: field.into(),
         message: format!("{} must be {}-{}, got {}", field, min, max, value),
@@ -52,6 +61,52 @@ fn validate_zero_or_range(field: &str, value: u32, min: u32, max: u32) -> Option
             field, min, max, value
         ),
     })
+}
+
+/// Validate the optional custom transcription endpoint URL.
+/// `None` / blank means "use the default Groq endpoint" and is valid;
+/// otherwise it must parse as an absolute http(s) URL with a host
+/// (parity with `SettingsPage.tsx::isApiUrlOverrideValid`).
+fn validate_api_url_override(value: Option<&str>) -> Option<ValidationError> {
+    let Some(raw) = value else { return None };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let valid = reqwest::Url::parse(trimmed)
+        .map(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+        .unwrap_or(false);
+    (!valid).then(|| ValidationError {
+        field: "api_url_override".into(),
+        message: format!("Invalid api_url_override '{}': must be an http:// or https:// URL", raw),
+    })
+}
+
+/// Validate the comma-separated paste-shortcut list against the known choices.
+/// A list must contain at least one non-empty token and every token must be
+/// one of `VALID_PASTE_SHORTCUTS`.
+fn validate_paste_shortcuts(value: &str) -> Option<ValidationError> {
+    let mut tokens = value.split(',').map(str::trim).filter(|s| !s.is_empty()).peekable();
+    if tokens.peek().is_none() {
+        return Some(ValidationError {
+            field: "paste_shortcuts".into(),
+            message: "paste_shortcuts must list at least one shortcut".into(),
+        });
+    }
+    tokens.find_map(|token| validate_choice("paste_shortcuts", token, VALID_PASTE_SHORTCUTS))
+}
+
+/// Normalize legacy / unsafe persisted config values in place.
+///
+/// Called at the end of `ConfigSqliteStorage::load()` so every load path
+/// (`get_config`, setup, `mark_first_run_complete`) sees the safe shape.
+/// Legacy `retention_period = preserve_limit` with `retention_limit = 0`
+/// used to wipe all history on startup; sanitize it to `never` (the limit
+/// value is preserved for the UI/next save).
+pub fn normalize_config(config: &mut AppConfig) {
+    if config.retention_period == "preserve_limit" && config.retention_limit == 0 {
+        config.retention_period = "never".to_string();
+    }
 }
 
 /// Check if hotkey string is valid.
@@ -102,13 +157,14 @@ impl std::fmt::Display for ValidationError {
 pub fn validate_config(config: &AppConfig) -> Vec<ValidationError> {
     let mut errors = Vec::new();
 
-    // Choice validations
+    // Choice validations. Deliberately NOT validating inert/hidden fields
+    // (`backend`, `overlay.size`, `typing_delay`, `history_days`): a corrupt
+    // value there must never block Save of the rest of the config.
     errors.extend(validate_choice(
         "language",
         &config.language,
         VALID_LANGUAGES,
     ));
-    errors.extend(validate_choice("backend", &config.backend, VALID_BACKENDS));
     errors.extend(validate_choice(
         "dictionary.learning_mode",
         &config.dictionary.learning_mode,
@@ -120,20 +176,37 @@ pub fn validate_config(config: &AppConfig) -> Vec<ValidationError> {
         VALID_OVERLAY_POSITIONS,
     ));
     errors.extend(validate_choice(
-        "overlay.size",
-        &config.overlay.size,
-        VALID_OVERLAY_SIZES,
+        "retention_period",
+        &config.retention_period,
+        VALID_RETENTION_PERIODS,
     ));
 
     // Range validations
-    errors.extend(validate_max("typing_delay", config.typing_delay, 1000));
-    errors.extend(validate_range("history_days", config.history_days, 1, 365));
     errors.extend(validate_range(
         "dictionary.learning_threshold",
         config.dictionary.learning_threshold,
         1,
         100,
     ));
+    errors.extend(validate_max("hotkey_hold_ms", config.hotkey_hold_ms, 1000));
+    errors.extend(validate_range("overlay.margin", config.overlay.margin, -1000, 1000));
+    errors.extend(validate_max("vad.onset_frames", config.vad.onset_frames, 100));
+    errors.extend(validate_max("vad.hangover_frames", config.vad.hangover_frames, 100));
+    errors.extend(validate_max("vad.prefill_frames", config.vad.prefill_frames, 100));
+
+    // Cross-field retention: `preserve_limit` requires at least one entry;
+    // 0 would otherwise be a silent wipe (also guarded in cleanup).
+    if config.retention_period == "preserve_limit" && config.retention_limit == 0 {
+        errors.push(ValidationError {
+            field: "retention_limit".into(),
+            message: "retention_limit must be at least 1 when retention_period is preserve_limit"
+                .into(),
+        });
+    }
+
+    // Paste shortcuts / custom endpoint URL
+    errors.extend(validate_paste_shortcuts(&config.paste_shortcuts));
+    errors.extend(validate_api_url_override(config.api_url_override.as_deref()));
 
     // Recording guard (Layer 5): 0 = disabled, else must be in range.
     errors.extend(validate_zero_or_range(
@@ -230,28 +303,8 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_backend() {
-        assert_single_error(|c| c.backend = "invalid".into(), "backend");
-    }
-
-    #[test]
     fn test_invalid_hotkey_config() {
         assert_single_error(|c| c.hotkey = "invalid_key".into(), "hotkey");
-    }
-
-    #[test]
-    fn test_invalid_typing_delay() {
-        assert_single_error(|c| c.typing_delay = 2000, "typing_delay");
-    }
-
-    #[test]
-    fn test_invalid_history_days_zero() {
-        assert_single_error(|c| c.history_days = 0, "history_days");
-    }
-
-    #[test]
-    fn test_invalid_history_days_too_large() {
-        assert_single_error(|c| c.history_days = 500, "history_days");
     }
 
     #[test]
@@ -263,20 +316,238 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_overlay_size() {
-        assert_single_error(|c| c.overlay.size = "huge".into(), "overlay.size");
+    fn test_legacy_overlay_values_stay_valid() {
+        // Old profiles carry `bottom_left` / `default`; both remain valid.
+        let config = AppConfig {
+            overlay: super::super::OverlayConfig {
+                position: "bottom_left".into(),
+                theme: "default".into(),
+                ..AppConfig::default().overlay
+            },
+            ..AppConfig::default()
+        };
+        assert!(
+            validate_config(&config).is_empty(),
+            "legacy overlay values must stay valid"
+        );
+    }
+
+    #[test]
+    fn test_inert_fields_are_not_validated() {
+        // Corrupt values in hidden/inert fields must not block Save.
+        let config = AppConfig {
+            backend: "bogus".into(),
+            history_days: 0,
+            typing_delay: 9_999,
+            overlay: super::super::OverlayConfig {
+                size: "huge".into(),
+                ..AppConfig::default().overlay
+            },
+            ..AppConfig::default()
+        };
+        assert!(
+            validate_config(&config).is_empty(),
+            "inert/hidden fields must not produce validation errors"
+        );
     }
 
     #[test]
     fn test_multiple_errors() {
         let config = AppConfig {
             language: "invalid".into(),
-            backend: "invalid".into(),
+            dictionary: super::super::DictionaryConfig {
+                learning_mode: "invalid".into(),
+                ..AppConfig::default().dictionary
+            },
             hotkey: "invalid".into(),
             ..AppConfig::default()
         };
         let errors = validate_config(&config);
         assert_eq!(errors.len(), 3);
+    }
+
+    // =========================================================================
+    // Retention validation + normalization
+    // =========================================================================
+
+    #[test]
+    fn test_invalid_retention_period() {
+        assert_single_error(
+            |c| c.retention_period = "forever".into(),
+            "retention_period",
+        );
+    }
+
+    #[test]
+    fn test_preserve_limit_zero_rejected() {
+        assert_single_error(
+            |c| {
+                c.retention_period = "preserve_limit".into();
+                c.retention_limit = 0;
+            },
+            "retention_limit",
+        );
+    }
+
+    #[test]
+    fn test_preserve_limit_one_is_valid() {
+        let config = AppConfig {
+            retention_period: "preserve_limit".into(),
+            retention_limit: 1,
+            ..AppConfig::default()
+        };
+        assert!(validate_config(&config).is_empty());
+    }
+
+    #[test]
+    fn test_zero_limit_is_valid_for_non_preserve_policies() {
+        for policy in ["never", "days_3", "weeks_2", "months_3"] {
+            let config = AppConfig {
+                retention_period: policy.into(),
+                retention_limit: 0,
+                ..AppConfig::default()
+            };
+            assert!(
+                validate_config(&config).is_empty(),
+                "limit 0 must stay valid under '{policy}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_normalize_preserve_limit_zero_to_never_keeps_limit() {
+        let mut config = AppConfig {
+            retention_period: "preserve_limit".into(),
+            retention_limit: 0,
+            ..AppConfig::default()
+        };
+        normalize_config(&mut config);
+        assert_eq!(config.retention_period, "never");
+        assert_eq!(config.retention_limit, 0, "limit is preserved for the UI");
+        assert!(validate_config(&config).is_empty());
+    }
+
+    #[test]
+    fn test_normalize_leaves_valid_configs_unchanged() {
+        let mut config = AppConfig {
+            retention_period: "preserve_limit".into(),
+            retention_limit: 5,
+            ..AppConfig::default()
+        };
+        let before = config.clone();
+        normalize_config(&mut config);
+        assert_eq!(config, before);
+    }
+
+    // =========================================================================
+    // Range / enum validation for newly covered fields
+    // =========================================================================
+
+    #[test]
+    fn test_overlay_margin_range() {
+        for (margin, valid) in [(-1000, true), (0, true), (1000, true), (-1001, false), (1001, false)] {
+            let config = AppConfig {
+                overlay: super::super::OverlayConfig {
+                    margin,
+                    ..AppConfig::default().overlay
+                },
+                ..AppConfig::default()
+            };
+            let errors = validate_config(&config);
+            if valid {
+                assert!(errors.is_empty(), "margin {margin} should be valid: {errors:?}");
+            } else {
+                assert_eq!(errors.len(), 1, "margin {margin} should fail: {errors:?}");
+                assert_eq!(errors[0].field, "overlay.margin");
+            }
+        }
+    }
+
+    #[test]
+    fn test_hotkey_hold_ms_range() {
+        let errors = validate_config(&AppConfig {
+            hotkey_hold_ms: 0,
+            ..AppConfig::default()
+        });
+        assert!(errors.is_empty(), "0 = no debounce must be valid: {errors:?}");
+
+        let errors = validate_config(&AppConfig {
+            hotkey_hold_ms: 1000,
+            ..AppConfig::default()
+        });
+        assert!(errors.is_empty(), "upper edge must be valid: {errors:?}");
+
+        assert_single_error(|c| c.hotkey_hold_ms = 1001, "hotkey_hold_ms");
+    }
+
+    #[test]
+    fn test_vad_frame_ranges() {
+        assert_single_error(|c| c.vad.onset_frames = 101, "vad.onset_frames");
+        assert_single_error(|c| c.vad.hangover_frames = 101, "vad.hangover_frames");
+        assert_single_error(|c| c.vad.prefill_frames = 101, "vad.prefill_frames");
+
+        let config = AppConfig {
+            vad: super::super::VadConfig {
+                onset_frames: 0,
+                hangover_frames: 100,
+                prefill_frames: 100,
+                ..AppConfig::default().vad
+            },
+            ..AppConfig::default()
+        };
+        assert!(validate_config(&config).is_empty());
+    }
+
+    #[test]
+    fn test_paste_shortcuts_validation() {
+        for valid in ["ctrl_shift_v", "ctrl_shift_v,shift_insert", "ctrl_v, shift_insert"] {
+            let config = AppConfig {
+                paste_shortcuts: valid.into(),
+                ..AppConfig::default()
+            };
+            assert!(
+                validate_config(&config).is_empty(),
+                "'{valid}' should be valid"
+            );
+        }
+
+        for invalid in ["", "bogus", "ctrl_shift_v,bogus"] {
+            let errors = validate_config(&AppConfig {
+                paste_shortcuts: invalid.into(),
+                ..AppConfig::default()
+            });
+            assert_eq!(errors.len(), 1, "'{invalid}' should fail: {errors:?}");
+            assert_eq!(errors[0].field, "paste_shortcuts");
+        }
+    }
+
+    #[test]
+    fn test_api_url_override_validation() {
+        for valid in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("http://localhost:8000/v1/audio/transcriptions"),
+            Some("https://example.com/api"),
+        ] {
+            let config = AppConfig {
+                api_url_override: valid.map(str::to_string),
+                ..AppConfig::default()
+            };
+            assert!(
+                validate_config(&config).is_empty(),
+                "{valid:?} should be valid"
+            );
+        }
+
+        for invalid in ["not a url", "ftp://example.com", "example.com", "https://"] {
+            let errors = validate_config(&AppConfig {
+                api_url_override: Some(invalid.into()),
+                ..AppConfig::default()
+            });
+            assert_eq!(errors.len(), 1, "'{invalid}' should fail: {errors:?}");
+            assert_eq!(errors[0].field, "api_url_override");
+        }
     }
 
     // =========================================================================
@@ -312,6 +583,12 @@ mod tests {
 
         let above = validate_range("field", 11, 1, 10);
         assert!(above.is_some());
+    }
+
+    #[test]
+    fn test_validate_range_accepts_signed_values() {
+        assert!(validate_range("field", -10_i32, -10_i32, 10_i32).is_none());
+        assert!(validate_range("field", -11_i32, -10_i32, 10_i32).is_some());
     }
 
     #[test]

@@ -139,4 +139,34 @@ mod tests {
         let errors = crate::config::validate_config(&config);
         assert!(errors.is_empty(), "Valid hotkey should pass validation");
     }
+
+    /// Save validation contract: corrupt/inert fields from an old config.db
+    /// must not block saving the rest of the config.
+    #[test]
+    fn test_save_validation_ignores_corrupt_inert_fields() {
+        let mut config = AppConfig::default();
+        config.backend = "bogus".to_string();
+        config.history_days = 0;
+        config.overlay.size = "huge".to_string();
+        config.typing_delay = 9_999;
+
+        let errors = crate::config::validate_config(&config);
+        assert!(
+            errors.is_empty(),
+            "inert/hidden fields must not block Save: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn test_save_validation_rejects_preserve_limit_zero() {
+        let config = AppConfig {
+            retention_period: "preserve_limit".to_string(),
+            retention_limit: 0,
+            ..Default::default()
+        };
+
+        let errors = crate::config::validate_config(&config);
+        assert_eq!(errors.len(), 1, "expected 1 error, got {errors:?}");
+        assert_eq!(errors[0].field, "retention_limit");
+    }
 }
