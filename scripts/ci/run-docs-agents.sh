@@ -93,7 +93,11 @@ run_agent() {
       # can write its own cache/lock/session bookkeeping without touching the
       # host config. --no-session keeps it ephemeral regardless.
       cp -r /pi-agent-ro /tmp/agenthome/pi-agent
-      pi -p --no-session \
+      # -ne: the copied host pi config carries extensions (pi-subagents) that
+      # break against the image pi build (toToolDeclaration is not a function)
+      # and abort the run in under 60s. Docs agents use only built-in tools,
+      # so load no extensions.
+      pi -ne -p --no-session \
         --append-system-prompt "$(cat ".pi/agents/'"$name"'.md")" \
         "'"$prompt"' Produce the required outputs, then STOP."
     ' >/dev/null 2>&1 || { echo "WARNING: $name failed to start (advisory)"; return 0; }
@@ -136,6 +140,14 @@ run_agent() {
     if [ "$state" = "false" ]; then
       rc=$(docker inspect -f '{{.State.ExitCode}}' "$cname" 2>/dev/null || echo 0)
     fi
+  fi
+
+  # Diagnostics before teardown: when the agent exits non-zero, its output is
+  # the only way to see WHY (pi config/model/extension errors). Keep the tail
+  # short so the job log stays readable.
+  if [ "$rc" -ne 0 ]; then
+    echo "--- $name output (last 40 lines) ---"
+    docker logs --tail 40 "$cname" 2>&1 | sed 's/^/    /' || true
   fi
 
   # Single, namespace-scoped teardown: kills pi + vite + chromium in one shot.
