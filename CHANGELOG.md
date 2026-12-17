@@ -1,4 +1,4 @@
-## Unreleased
+## v0.3.2 (Voxis desktop)
 
 ### Fixed
 - **Round-6 UI polish (T32).** Built-in LLM prompts are shown in the UI
