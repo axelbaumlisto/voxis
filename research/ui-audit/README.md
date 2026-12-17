@@ -14,8 +14,8 @@ of scope for headless Chromium/Xvfb.
 | `e2e/fixtures/settingsMock.ts` | Settings-snapshot adapter over `installTauriMock` (deterministic locale/config/models, Cloud/Local, providers, prompts, themes, diagnostics). |
 | `scripts/container-smoke.sh` | Linux container gate: Arch/Debian + Xvfb + PulseAudio null-sink + TTS fixture WAV + xdotool, runs the real `voice` binary. Supports `--infra-only` for environments without a Linux binary. |
 | `research/ui-audit/snapshots/` | Committed golden PNG baselines (`<locale>/section-*.png`, full-page collapsed-Advanced shot) asserted pixel-for-pixel by `toHaveScreenshot` in `e2e/settings-snapshots.spec.ts`. Update intentionally with `--update-snapshots`. |
-| `research/ui-audit/container-smoke/` | Default container-smoke evidence dir (`run.log` + failure screenshots/OCR state). Durable committed run evidence: `2026-12-17-full-run.txt` (container log) + `2026-12-17-full-console.txt` (host console) — final Task 27 run, `PASS=53 FAIL=0 SKIP=5`. |
-| `research/ui-audit/manual-signoff/` | To be filled by the desktop-compositor sign-off run (checklist below). |
+| `research/ui-audit/container-smoke/` | Default container-smoke evidence dir (`run.log` + failure screenshots/OCR state). Durable committed run evidence: `2026-12-17-full-run.txt` (container log) + `2026-12-17-full-console.txt` (host console) — Task 27 run on a local release build, `PASS=53 FAIL=0 SKIP=5`; and `2026-12-18-v0.3.2-run.txt` (container log) + `2026-12-18-v0.3.2-console.txt` (host console) — shipped v0.3.2 Linux x64 release binary (`sha256 df37eaf…`), `PASS=53 FAIL=0 SKIP=5`. |
+| `research/ui-audit/manual-signoff/` | Desktop-compositor manual sign-off run (macOS 27.2.1 / Voxis 0.3.2, 2026-12-18): `CHECKLIST.md` + 18 screenshots. Result: 11 PASS, 1 FAIL (**overlay hover grips never appear on macOS preview → drag/resize unreachable**), 3 NOT VERIFIED (click-through, resize grip blocked by the same bug, update-check muted). |
 
 ## Settings snapshots (mocked IPC)
 
@@ -237,6 +237,28 @@ caveats; one real app bug was fixed:
     `scripts/container-smoke.sh` (missing from some Arch mirrors; the script
     continues without it and clipboard persistence stays an honest SKIP under
     Xvfb).
+  - **Shipped v0.3.2 release binary provenance (2026-12-18):** the actual
+    v0.3.2 Linux x64 GUI release artifact (`/tmp/voxis-release-032/voice`,
+    `voxis-linux-x64-gui`, 56,857,560 bytes, sha256
+    `df37eafad5a1ab7b140b9fdd104c1e03fefcbf3b32a7a2c71347ff4361d1a9ef`) was
+    run through the full container gate on `debian:trixie` (`--platform
+    linux/amd64`, `VOXIS_PLATFORM=linux/amd64`) with
+    `bash scripts/container-smoke.sh --image debian:trixie --binary
+    /tmp/voxis-release-032/voice --out /tmp/voxis-smoke-v032d`:
+    **PASS=53 FAIL=0 SKIP=5** (exit 0). Durable evidence:
+    `research/ui-audit/container-smoke/2026-12-18-v0.3.2-run.txt` (container
+    `run.log`) + `2026-12-18-v0.3.2-console.txt` (host console). Required two
+    script-only fixes for v0.3.2 (no app changes): (1) the no-tray Layout
+    footer now renders `Esc Quit`, which made the old case-insensitive
+    `Quit` OCR click hit the footer; `click_text` gained an `exclude` filter
+    (`Esc|Voxis|exits|Closing`) and `in-app Quit` tries exact-case `Quit`
+    matches 1..4 until the process exits; (2) clicking the red `button.danger`
+    (Delete model) used `xdotool mousemove --sync`, which blocks forever when
+    the pointer is already at the target — i.e. reopening the same Delete
+    button right after Escape cancelled the first ConfirmDialog — so clicks
+    now go through `click_xy` with a bounded `timeout` mousemove fallback, and
+    the Escape-cancel check now waits for the dialog text to disappear
+    (`wait_for_no_text "Delete local model" 4`) before reopening it.
 - **Script/OCR fixes (no app change needed):**
   - Provider-mode local: the "API Key" check false-matched the setup-card
     sentence `add a Cloud API key or install a Local model`; now asserts
@@ -310,7 +332,13 @@ compositor with a StatusNotifier host), not Xvfb. Save evidence under
 `research/ui-audit/manual-signoff/` as `NN-<item>.png` + `notes.md` containing
 date, OS/compositor, binary commit/version, and pass/fail per item.
 
-- [ ] **Overlay transparency** — idle overlay is fully hidden; during
+> **Latest run (2026-12-18, macOS 27.2.1, Voxis 0.3.2):** see
+> [`manual-signoff/CHECKLIST.md`](manual-signoff/CHECKLIST.md) — 11 PASS /
+> 1 FAIL / 3 NOT VERIFIED. The one FAIL is the macOS overlay preview never
+> showing the hover drag/resize grips. The checkboxes below track the
+> cross-platform checklist; per-item macOS evidence lives in CHECKLIST.md.
+
+- [~] **Overlay transparency** — idle overlay is fully hidden; during
   Recording/Transcribing the pill background is genuinely translucent/blurred
   with no black rectangle or opaque frame, text/icon/color readable. Evidence:
   screenshot over a colorful window, plus `NN-overlay-recording.png`,
@@ -320,25 +348,25 @@ date, OS/compositor, binary commit/version, and pass/fail per item.
   field/button behind the overlay); no click is swallowed by the overlay
   surface. Theme preview remains interactive/draggable only while visible.
   Evidence: notes + before/after click result.
-- [ ] **Drag grip** — open Settings → Overlay, preview the theme (or trigger
+- [!] **Drag grip** — open Settings → Overlay, preview the theme (or trigger
   Recording); the drag/resize grip exists only while the window is visible;
   dragging moves the overlay and persists custom position; resizing persists
   custom size; returning to idle hides the window again. Evidence:
   `NN-drag-grip.png` + resulting config values.
-- [ ] **Folder picker Ctrl+L** — Settings → Transcription → Local → Choose
+- [x] **Folder picker Ctrl+L** — Settings → Transcription → Local → Choose
   folder…: the GTK dialog opens; Ctrl+L accepts a typed path; the previously
   empty list/disabled Open state still allows selecting a valid model folder
   (or the documented wont-fix workaround is confirmed: paste the folder path
   into the Import input). Evidence: `NN-folder-picker.png`.
-- [ ] **Native select popup** — Settings selects (Language/Model/Position/
+- [x] **Native select popup** — Settings selects (Language/Model/Position/
   Theme) open OS-themed popups with currently selected value highlighted and
   all options reachable by keyboard; documented caveat: native popups stay
   OS-themed (no custom combobox). Evidence: `NN-native-select.png`.
-- [ ] **History-search blackout** — type into History search while the
+- [x] **History-search blackout** — type into History search while the
   History page is open (WebKitGTK/X11): confirm no intermittent black/blank
   frame or lost focus; search results/counter update. Evidence:
   `NN-history-search.png` + notes on attempt count.
-- [ ] **Margin-field black-frame repro** — Settings → Overlay → Margin (px):
+- [x] **Margin-field black-frame repro** — Settings → Overlay → Margin (px):
   type/clear/enter values repeatedly and save; confirm no transient black
   frame / full-window repaint flash (WebKitGTK/X11), numeric validation inline
   still works, and invalid values block Save. Evidence: notes + screenshot

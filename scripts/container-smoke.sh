@@ -528,24 +528,30 @@ wait_for_no_text() {
   done
 }
 
-# click_text <needle> [nth] [ymin:xmin] [matchcase]
+# click_text <needle> [nth] [ymin:xmin] [matchcase] [exclude]
 #   nth: 1-based occurrence (default 1), or "last"
 #   region fractions filter the line center within the screen (e.g. "0.8:0.5"
 #   for the pinned Save button in the bottom-right footer).
 #   matchcase "1": require exact-case needle (excludes lowercase error prose
 #   such as "Could not export diagnostics..." when clicking "Export Diagnostics").
+#   exclude: pipe-separated substrings; skip OCR lines containing any of them
+#   (e.g. "Esc|Voxis" to avoid the Layout footer's "Esc Quit" label and the
+#   "Quit Voxis" row label when targeting the Settings Quit button).
 click_text() {
-  local needle="$1" nth="${2:-1}" region="${3:-}" matchcase="${4:-0}" coords
+  local needle="$1" nth="${2:-1}" region="${3:-}" matchcase="${4:-0}" exclude="${5:-}" coords
   ocr_prepare
   rm -f "$TMP/ocr.tsv" "$TMP/ocr-color.tsv"
   tesseract "$TMP/screen-2x.png" "$TMP/ocr" -l "$OCR_LANG" --psm 11 tsv >/dev/null 2>&1 || true
   tesseract "$TMP/screen-2x-color.png" "$TMP/ocr-color" -l "$OCR_LANG" --psm 6 tsv >/dev/null 2>&1 || true
-  coords="$(python3 - "$TMP/ocr.tsv" "$TMP/ocr-color.tsv" "$needle" "$nth" "$region" "$matchcase" <<'PY'
+  coords="$(python3 - "$TMP/ocr.tsv" "$TMP/ocr-color.tsv" "$needle" "$nth" "$region" "$matchcase" "$exclude" <<'PY'
 import csv, sys
-paths, needle, nth, region, matchcase = [sys.argv[1], sys.argv[2]], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6] == "1"
+paths, needle, nth, region, matchcase, exclude = [sys.argv[1], sys.argv[2]], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6] == "1", sys.argv[7]
 needle_cmp = needle if matchcase else needle.lower()
+exclude_parts = [p if matchcase else p.lower() for p in exclude.split("|") if p]
 def line_matches(text: str) -> bool:
     hay = text if matchcase else text.lower()
+    if any(p in hay for p in exclude_parts):
+        return False
     return needle_cmp in hay
 lines = {}
 line_order = []
@@ -614,7 +620,18 @@ PY
     return 1
   fi
   # shellcheck disable=SC2086
-  xdotool mousemove --sync $coords click 1
+  click_xy $coords
+}
+
+# Move the pointer and left-click at X Y. Bounded: `xdotool mousemove --sync`
+# blocks forever when the pointer is already at the target (e.g. reopening the
+# same Delete button after Escape), so never use the bare --sync chain here.
+click_xy() {
+  local x="$1" y="$2"
+  timeout 2 xdotool mousemove --sync "$x" "$y" 2>/dev/null \
+    || timeout 2 xdotool mousemove "$x" "$y" 2>/dev/null || true
+  sleep 0.1
+  timeout 3 xdotool click 1 2>/dev/null || true
   sleep 0.3
 }
 
@@ -679,8 +696,7 @@ PYBUTTON
     return 1
   fi
   # shellcheck disable=SC2086
-  xdotool mousemove --sync $coords click 1
-  sleep 0.3
+  click_xy $coords
 }
 
 # Retry click_text until `marker` text appears (focus rings / transient OCR
@@ -696,8 +712,8 @@ click_until_text() {
   done
   if [ -n "$fallback" ]; then
     # shellcheck disable=SC2086
-    xdotool mousemove --sync $fallback click 1
-    sleep 0.4
+    click_xy $fallback
+    sleep 0.1
     if wait_for_text "$marker" 4; then return 0; fi
   fi
   return 1
@@ -747,11 +763,16 @@ fit_main_window() {
   [ -n "$MAIN_WID" ] || return 1
   xdotool windowmove "$MAIN_WID" 0 0 2>/dev/null || true
   xdotool windowsize "$MAIN_WID" 1280 860 2>/dev/null || true
-  xdotool windowfocus --sync "$MAIN_WID" 2>/dev/null || true
+  timeout 2 xdotool windowfocus --sync "$MAIN_WID" 2>/dev/null \
+    || timeout 2 xdotool windowfocus "$MAIN_WID" 2>/dev/null || true
   sleep 0.6
 }
 
-focus_main() { [ -n "$MAIN_WID" ] && xdotool windowfocus --sync "$MAIN_WID" 2>/dev/null || true; }
+focus_main() {
+  [ -n "$MAIN_WID" ] || return 0
+  timeout 2 xdotool windowfocus --sync "$MAIN_WID" 2>/dev/null \
+    || timeout 2 xdotool windowfocus "$MAIN_WID" 2>/dev/null || true
+}
 
 # ---- config / history / dictionary fixture helpers --------------------------
 sql_escape() { printf '%s' "$1" | sed "s/'/''/g"; }
@@ -1854,24 +1875,27 @@ check_local_models_and_provider() {
   if click_red_button "0:150:430:900"; then
     if wait_for_text "Delete local model" 5; then
       xdotool key Escape
-      sleep 0.4
-      if screen_has "Tiny Test Model"; then
-        pass "local model delete confirm cancel" "Escape keeps model card"
+      if wait_for_no_text "Delete local model" 4 && screen_has "Tiny Test Model"; then
+        pass "local model delete confirm cancel" "Escape closes dialog and keeps model card"
       else
-        fail "local model delete confirm cancel" "model disappeared after Escape"
+        fail "local model delete confirm cancel" "dialog stayed open or model disappeared after Escape"
+        save_evidence "local-delete-cancel-failed.png"
       fi
-      click_red_button "0:150:430:900" || true
-      sleep 0.5
-      if wait_for_text "Delete local model" 5; then
-        confirm_dialog_accept
-        sleep 1
-        if ! screen_has "Tiny Test Model"; then
-          pass "local model delete" "model removed after in-app confirm"
+      if click_red_button "0:150:430:900"; then
+        sleep 0.5
+        if wait_for_text "Delete local model" 5; then
+          confirm_dialog_accept
+          sleep 1
+          if ! screen_has "Tiny Test Model"; then
+            pass "local model delete" "model removed after in-app confirm"
+          else
+            fail "local model delete" "model still shown after confirm"
+          fi
         else
-          fail "local model delete" "model still shown after confirm"
+          fail "local model delete" "ConfirmDialog not shown after reopen"
         fi
       else
-        fail "local model delete" "ConfirmDialog not shown after reopen"
+        fail "local model delete" "Delete button not clickable after cancel"
       fi
     else
       fail "local model delete confirm" "ConfirmDialog not shown"
@@ -2114,12 +2138,27 @@ check_tray_single_instance_quit() {
       if screen_has "Quit Voxis"; then found_quit=1; break; fi
       scroll_content 5
     done
-    if [ "$found_adv" -eq 1 ] && [ "$found_quit" -eq 1 ] && click_text "Quit" last >/dev/null 2>&1; then
-      if wait_app_exit 8; then
-        pass "in-app Quit" "Advanced/About Quit exits the process"
-      else
-        fail "in-app Quit" "process stayed alive after Quit"
-      fi
+    # The Layout footer renders "Esc Quit" in no-tray mode (new in v0.3.2),
+    # so exclude footer ("Esc") and prose/row-label ("Quit Voxis", "Quit exits")
+    # lines and target the standalone Settings Quit button (exact-case "Quit").
+    # Try each remaining match (nth=1..last) because OCR can split the footer
+    # key/label into separate lines; the first click that exits wins.
+    local quit_clicked=0 quit_exited=0
+    if [ "$found_adv" -eq 1 ] && [ "$found_quit" -eq 1 ]; then
+      for i in 1 2 3 4; do
+        if ! click_text "Quit" "$i" "" 1 "Esc|Voxis|exits|Closing" >/dev/null 2>&1; then
+          break
+        fi
+        quit_clicked=1
+        if wait_app_exit 4; then quit_exited=1; break; fi
+      done
+    fi
+    if [ "$quit_exited" -eq 1 ]; then
+      pass "in-app Quit" "Advanced/About Quit exits the process"
+    elif [ "$quit_clicked" -eq 1 ]; then
+      cp "$TMP/screen.png" "$EVIDENCE_DIR/in-app-quit-fail.png" 2>/dev/null || true
+      ocr_text > "$EVIDENCE_DIR/in-app-quit-fail-ocr.txt" 2>/dev/null || true
+      fail "in-app Quit" "process stayed alive after Quit"
     else
       fail "in-app Quit" "Advanced/About or Quit entry not found/clickable"
     fi
