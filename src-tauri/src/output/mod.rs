@@ -23,22 +23,24 @@
 pub enum OutputMode {
     /// Simulated keystrokes (auto-type enabled and another app has focus).
     AutoType,
-    /// Clipboard copy + paste shortcut (auto-type disabled).
+    /// Clipboard copy + paste shortcut (auto-type disabled, another app focused).
     ClipboardPaste,
-    /// Clipboard copy only: auto-type is enabled but a Voxis window has focus,
-    /// so typing/pasting would inject the transcription into our own UI.
+    /// Clipboard copy only: a Voxis window has focus, so typing/pasting would
+    /// inject the transcription into our own UI (applies to both auto-type and
+    /// paste modes).
     ClipboardOnly,
 }
 
 /// Pick the output path for a finalized transcription.
 ///
-/// Own-window guard: if auto-type is on but Voxis itself is focused, fall back
-/// to clipboard-only so the text is not lost and never lands in our own UI.
+/// Own-window guard: whenever Voxis itself is focused, fall back to
+/// clipboard-only (in both auto-type and clipboard-paste modes) so text is not
+/// lost and never lands in our own UI.
 pub fn resolve_output_mode(auto_type: bool, own_window_focused: bool) -> OutputMode {
-    if !auto_type {
-        OutputMode::ClipboardPaste
-    } else if own_window_focused {
+    if own_window_focused {
         OutputMode::ClipboardOnly
+    } else if !auto_type {
+        OutputMode::ClipboardPaste
     } else {
         OutputMode::AutoType
     }

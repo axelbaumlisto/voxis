@@ -1,22 +1,29 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { getConfig, saveConfig, AppConfig } from "../lib/commands";
-import { getErrorMessage } from "../lib/errors";
+import { AppErrorPayload, normalizeError } from "../lib/errors";
 import { withRetry } from "../lib/retry";
 
 /** How long the transient "Saved" confirmation stays visible. */
 const SAVED_CONFIRMATION_MS = 3000;
 
+/**
+ * Settings error state: structured payloads keep their `code` so the page can
+ * localize them via `describeError` (e.g. `config_validation`); legacy
+ * unstructured errors remain sanitized detail strings.
+ */
+type SettingsError = string | AppErrorPayload;
+
 /** UI state for settings (consolidated - DRY). */
 interface SettingsUIState {
   loading: boolean;
-  error: string | null;
+  error: SettingsError | null;
   saving: boolean;
 }
 
 interface UseSettingsResult {
   config: AppConfig | null;
   loading: boolean;
-  error: string | null;
+  error: SettingsError | null;
   saving: boolean;
   /** True briefly after a successful save (transient "Saved" confirmation). */
   saved: boolean;
@@ -110,7 +117,7 @@ export function useSettings(): UseSettingsResult {
       setConfig(cfg);
       setOriginalConfig(cfg);
     } catch (err) {
-      setUi((prev) => ({ ...prev, error: getErrorMessage(err) }));
+      setUi((prev) => ({ ...prev, error: normalizeError(err) }));
     } finally {
       setUi((prev) => ({ ...prev, loading: false }));
     }
@@ -166,7 +173,7 @@ export function useSettings(): UseSettingsResult {
       // Emit custom event for Layout to pick up
       window.dispatchEvent(new CustomEvent("config-saved"));
     } catch (err) {
-      setUi((prev) => ({ ...prev, error: getErrorMessage(err) }));
+      setUi((prev) => ({ ...prev, error: normalizeError(err) }));
       throw err;
     } finally {
       setUi((prev) => ({ ...prev, saving: false }));
@@ -191,6 +198,41 @@ export function useSettings(): UseSettingsResult {
     reload: load,
     hasChanges,
   };
+}
+
+/**
+ * Module-level registration of the mounted Settings unsaved-changes guard so
+ * non-anchor navigation (keyboard shortcuts in Layout) can route through the
+ * same confirm dialog. One Settings page is mounted at a time.
+ */
+interface SettingsLeaveGuardRegistration {
+  isDirty: () => boolean;
+  isConfirmOpen: () => boolean;
+  requestLeave: (proceed: () => void) => void;
+}
+
+let activeSettingsLeaveGuard: SettingsLeaveGuardRegistration | null = null;
+
+/**
+ * Run a navigation action through the mounted Settings unsaved-changes guard.
+ *
+ * - No Settings guard mounted / clean Settings: run `proceed` immediately.
+ * - Dirty Settings: show the in-page confirm dialog instead of discarding.
+ * - Confirm dialog already open: ignore further navigation shortcuts so they
+ *   cannot silently replace the pending destination.
+ */
+export function runGuardedSettingsNavigation(proceed: () => void): void {
+  const guard = activeSettingsLeaveGuard;
+  if (!guard) {
+    proceed();
+    return;
+  }
+  if (guard.isConfirmOpen()) return;
+  if (!guard.isDirty()) {
+    proceed();
+    return;
+  }
+  guard.requestLeave(proceed);
 }
 
 /** API for the in-page unsaved-changes confirmation (used by SettingsPage and T9). */
@@ -230,6 +272,8 @@ export function useUnsavedChangesGuard(dirty: boolean): UnsavedChangesGuard {
   const allowNextRef = useRef(false);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  const confirmOpenRef = useRef(isConfirmOpen);
+  confirmOpenRef.current = isConfirmOpen;
 
   const cancelLeave = useCallback(() => {
     pendingActionRef.current = null;
@@ -257,6 +301,21 @@ export function useUnsavedChangesGuard(dirty: boolean): UnsavedChangesGuard {
       allowNextRef.current = false;
     }
   }, []);
+
+  // Register this guard for programmatic (shortcut) navigation while mounted.
+  useEffect(() => {
+    const registration: SettingsLeaveGuardRegistration = {
+      isDirty: () => dirtyRef.current,
+      isConfirmOpen: () => confirmOpenRef.current,
+      requestLeave,
+    };
+    activeSettingsLeaveGuard = registration;
+    return () => {
+      if (activeSettingsLeaveGuard === registration) {
+        activeSettingsLeaveGuard = null;
+      }
+    };
+  }, [requestLeave]);
 
   useEffect(() => {
     if (!dirty) return;

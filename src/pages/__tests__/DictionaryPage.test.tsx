@@ -1,8 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, beforeAll } from "vitest";
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import DictionaryPage from "../DictionaryPage";
+import i18next from "i18next";
+import type { TFunction } from "i18next";
+import DictionaryPage, { describePendingError } from "../DictionaryPage";
 import { mockInvoke, mockDictionaryEntries, mockConfig, resetMocks } from "../../test/mocks/tauri";
+import en from "../../i18n/locales/en.json";
+import ru from "../../i18n/locales/ru.json";
 
 describe("DictionaryPage", () => {
   beforeEach(() => {
@@ -454,6 +458,45 @@ describe("DictionaryPage", () => {
     expect(settingsLink).toHaveTextContent("Open Settings");
   });
 
+  it("maps the structured missing_api_key rejection to localized copy + Settings link", async () => {
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_dictionary") return mockDictionaryEntries;
+      if (cmd === "get_config") return { ...mockConfig, dictionary: { ...mockConfig.dictionary } };
+      if (cmd === "get_pending_suggestions") return [];
+      if (cmd === "reprocess_history_for_suggestions") {
+        throw new Error(
+          JSON.stringify({
+            code: "missing_api_key",
+            detail: "API key not configured",
+          })
+        );
+      }
+      return undefined;
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/dictionary"]}>
+        <DictionaryPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate from History" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("pending-error")).toHaveTextContent(
+        "No LLM API key configured. Add one in Settings to generate suggestions."
+      );
+    });
+    expect(screen.getByTestId("pending-error-settings")).toHaveAttribute(
+      "href",
+      "/settings"
+    );
+  });
+
   it("clears the Generate from History error when the learning mode changes", async () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "get_dictionary") return mockDictionaryEntries;
@@ -568,5 +611,44 @@ describe("DictionaryPage", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("pending-error")).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("describePendingError EN/RU", () => {
+  let enT: i18next.i18n;
+  let ruT: i18next.i18n;
+
+  beforeAll(async () => {
+    enT = i18next.createInstance();
+    await enT.init({
+      lng: "en",
+      resources: { en: { translation: en } },
+      interpolation: { escapeValue: false },
+    });
+    ruT = i18next.createInstance();
+    await ruT.init({
+      lng: "ru",
+      resources: { ru: { translation: ru } },
+      interpolation: { escapeValue: false },
+    });
+  });
+
+  it("localizes structured missing_api_key and detail-only API-key errors in both locales", () => {
+    const structured = JSON.stringify({
+      code: "missing_api_key",
+      detail: "API key not configured",
+    });
+    for (const error of [structured, "API key not configured"]) {
+      const enTf = enT.t.bind(enT) as TFunction;
+      const ruTf = ruT.t.bind(ruT) as TFunction;
+      expect(describePendingError(enTf, error)).toEqual({
+        text: "No LLM API key configured. Add one in Settings to generate suggestions.",
+        showSettings: true,
+      });
+      expect(describePendingError(ruTf, error)).toEqual({
+        text: "API-ключ LLM не настроен. Добавьте его в Настройках, чтобы генерировать предложения.",
+        showSettings: true,
+      });
+    }
   });
 });

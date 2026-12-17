@@ -1,8 +1,12 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import FieldWrapper, { useFieldControlId } from "./FieldWrapper";
 import { useVisualizationThemes } from "../../hooks/useVisualizationThemes";
-import { exportBuiltinTheme, previewVisualizationTheme } from "../../lib/commands";
+import {
+  exportBuiltinTheme,
+  hideOverlay,
+  previewVisualizationTheme,
+} from "../../lib/commands";
 import { getErrorMessage } from "../../lib/errors";
 import type { SettingOption } from "../../lib/settingsRegistry";
 
@@ -22,6 +26,27 @@ function ThemeSelect({ label, description, value, onChange }: ThemeSelectProps) 
   const [exporting, setExporting] = useState(false);
   const [exportPath, setExportPath] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  // Theme preview shows the interactive idle overlay; hide it again when the
+  // picker unmounts (leaving Settings) so it never lingers over the desktop.
+  const previewStartedRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  const hidePreviewOverlay = () => {
+    previewStartedRef.current = false;
+    void hideOverlay().catch(() => {
+      // Non-Tauri environment / already hidden — nothing else to clean up.
+    });
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (previewStartedRef.current) {
+        hidePreviewOverlay();
+      }
+    };
+  }, []);
 
   const helperText = loading
     ? t("settings.themeLoading")
@@ -36,6 +61,12 @@ function ThemeSelect({ label, description, value, onChange }: ThemeSelectProps) 
       setPreviewing(true);
       setPreviewError(null);
       await previewVisualizationTheme(themeId, reloadFromDisk);
+      previewStartedRef.current = true;
+      if (!mountedRef.current) {
+        // Unmounted while the preview command was in flight: hide immediately.
+        hidePreviewOverlay();
+        return;
+      }
       if (reloadFromDisk) {
         await reload();
       }

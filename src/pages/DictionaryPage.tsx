@@ -12,11 +12,12 @@ import "../styles/dictionary.css";
 
 /**
  * Localize a pending-suggestions error. Structured errors go through the shared
- * `describeError` table; the backend still emits the legacy plain-text
- * "API key not configured" error for `reprocess_history_for_suggestions`, which
- * we map to a localized, actionable message with a Settings link.
+ * `describeError` table; legacy/unstructured API-key messages are matched
+ * broadly (the backend now emits the structured `missing_api_key` payload, but
+ * older plain strings and already-detail-only hook state must still map to the
+ * localized, actionable message with a Settings link).
  */
-function describePendingError(
+export function describePendingError(
   t: TFunction,
   error: string
 ): { text: string; showSettings: boolean } {
@@ -24,7 +25,7 @@ function describePendingError(
   const detail = described.detail || error;
   const missingKey =
     described.code === "missing_api_key" ||
-    /api key.*not configured|no groq api key/i.test(detail);
+    /api key.*(?:not )?configured|no (?:groq |llm )?api key/i.test(detail);
   if (missingKey) {
     return { text: t("dictionary.generateNeedsApiKey"), showSettings: true };
   }

@@ -60,13 +60,14 @@ pub fn finalize_output(
             }
         }
         OutputMode::ClipboardOnly => {
-            // Auto-type suppressed because a Voxis window is focused: keep the
-            // transcription on the clipboard instead of typing into our own UI.
+            // Typing/pasting suppressed because a Voxis window is focused: keep
+            // the transcription on the clipboard instead of injecting into our
+            // own UI.
             if let Err(e) = output.copy_to_clipboard(text) {
                 tracing::error!("Failed to copy to clipboard: {}", e);
             } else {
                 tracing::info!(
-                    "Auto-type skipped because a Voxis window is focused; copied text to clipboard"
+                    "Typing/pasting skipped because a Voxis window is focused; copied text to clipboard"
                 );
             }
         }

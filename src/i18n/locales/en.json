@@ -325,7 +325,7 @@
     "resetToDefault": "Reset to default",
     "testingMicrophone": "Testing…",
     "vadToggle": "Voice activity filter (skip silence)",
-    "vadToggleDesc": "Remove silence from recordings before transcription. Enabling uses the Silero model when installed, otherwise the threshold filter.",
+    "vadToggleDesc": "Remove silence from recordings before transcription. Enabling uses the bundled Silero model.",
     "llmPostProcessing": "LLM post-processing",
     "llmPostProcessingDesc": "Fix grammar and punctuation with an LLM after transcription.",
     "llmModel": "LLM Model",

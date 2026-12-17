@@ -1,6 +1,10 @@
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { useSettings } from "../useSettings";
+import {
+  useSettings,
+  useUnsavedChangesGuard,
+  runGuardedSettingsNavigation,
+} from "../useSettings";
 import { mockInvoke, mockConfig } from "../../test/mocks/tauri";
 
 describe("useSettings", () => {
@@ -247,5 +251,80 @@ describe("useSettings", () => {
 
     expect(result.current.config?.llm.enabled).toBe(true);
     expect(result.current.config?.llm.model).toBe("gpt-4o");
+  });
+
+  describe("shared settings leave guard", () => {
+    it("blocks programmatic navigation while dirty and proceeds after confirm", () => {
+      const { result, unmount } = renderHook(() =>
+        useUnsavedChangesGuard(true)
+      );
+      const proceed = vi.fn();
+
+      act(() => {
+        runGuardedSettingsNavigation(proceed);
+      });
+      expect(proceed).not.toHaveBeenCalled();
+      expect(result.current.isConfirmOpen).toBe(true);
+
+      // Further requests while the dialog is open are ignored.
+      const second = vi.fn();
+      act(() => {
+        runGuardedSettingsNavigation(second);
+      });
+      expect(second).not.toHaveBeenCalled();
+      expect(proceed).not.toHaveBeenCalled();
+
+      act(() => {
+        result.current.confirmLeave();
+      });
+      expect(proceed).toHaveBeenCalledTimes(1);
+      expect(second).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it("runs programmatic navigation immediately when clean or unmounted", () => {
+      const { unmount } = renderHook(() => useUnsavedChangesGuard(false));
+      const proceed = vi.fn();
+      runGuardedSettingsNavigation(proceed);
+      expect(proceed).toHaveBeenCalledTimes(1);
+      unmount();
+
+      const afterUnmount = vi.fn();
+      runGuardedSettingsNavigation(afterUnmount);
+      expect(afterUnmount).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps structured config_validation errors for describeError", async () => {
+      mockInvoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "save_config") {
+          throw new Error(
+            JSON.stringify({
+              code: "config_validation",
+              detail: "language: invalid language 'xx'",
+            })
+          );
+        }
+        return mockConfig;
+      });
+
+      const { result } = renderHook(() => useSettings());
+      await waitFor(() => {
+        expect(result.current.loading).toBe(false);
+      });
+      act(() => {
+        result.current.updateConfig({ language: "xx" });
+      });
+      await act(async () => {
+        try {
+          await result.current.save();
+        } catch {
+          // expected
+        }
+      });
+      expect(result.current.error).toEqual({
+        code: "config_validation",
+        detail: "language: invalid language 'xx'",
+      });
+    });
   });
 });

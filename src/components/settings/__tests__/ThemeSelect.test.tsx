@@ -13,7 +13,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, fireEvent, screen, waitFor } from "@testing-library/react";
 import ThemeSelect from "../ThemeSelect";
-import { exportBuiltinTheme } from "../../../lib/commands";
+import {
+  exportBuiltinTheme,
+  hideOverlay,
+  previewVisualizationTheme,
+} from "../../../lib/commands";
 
 const reloadThemes = vi.fn().mockResolvedValue(undefined);
 
@@ -38,6 +42,7 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("../../../lib/commands", () => ({
   previewVisualizationTheme: vi.fn().mockResolvedValue(undefined),
+  hideOverlay: vi.fn().mockResolvedValue(undefined),
   exportBuiltinTheme: vi.fn(),
 }));
 
@@ -132,6 +137,31 @@ describe("ThemeSelect (dropdown)", () => {
     });
     expect(screen.queryByTestId("theme-export-result")).toBeNull();
     expect(reloadThemes).not.toHaveBeenCalled();
+  });
+
+  it("hides the preview overlay when unmounted after a preview", async () => {
+    const { unmount } = render(
+      <ThemeSelect label="Theme" value="winamp_classic" onChange={() => {}} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "settings.preview" }));
+    await waitFor(() => {
+      expect(previewVisualizationTheme).toHaveBeenCalledWith(
+        "winamp_classic",
+        false,
+      );
+    });
+
+    unmount();
+    expect(hideOverlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not hide the overlay on unmount when no preview was started", () => {
+    const { unmount } = render(
+      <ThemeSelect label="Theme" value="winamp_classic" onChange={() => {}} />,
+    );
+    unmount();
+    expect(hideOverlay).not.toHaveBeenCalled();
   });
 
   it("clears the export result when the selection changes", async () => {

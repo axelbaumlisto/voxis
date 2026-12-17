@@ -7,7 +7,6 @@ import {
   syncOverlayEnabled,
   resolveVadEnabled,
   applyVadToggle,
-  isSileroVadInstalled,
   getSections,
   getSettingsBySection,
   SettingDefinition,
@@ -868,17 +867,6 @@ describe("settingsRegistry.ts", () => {
   // Task 10: VAD single toggle writes both fields + legacy migration
   // ===========================================================================
   describe("Task 10: VAD single toggle", () => {
-    const models = (sileroInstalled: boolean): LocalModelInfo[] =>
-      sileroInstalled
-        ? ([
-            {
-              id: "silero-vad",
-              name: "Silero VAD",
-              status: { status: "installed", path: "/tmp/silero", size: 1 },
-            },
-          ] as unknown as LocalModelInfo[])
-        : ([] as LocalModelInfo[]);
-
     it("reads OFF for legacy enabled=true/backend=none", () => {
       expect(resolveVadEnabled({ enabled: true, backend: "none" })).toBe(false);
       expect(resolveVadEnabled({ enabled: false, backend: "silero" })).toBe(false);
@@ -891,30 +879,24 @@ describe("settingsRegistry.ts", () => {
       expect(resolveVadEnabled({ enabled: true, backend: "silero" })).toBe(true);
     });
 
-    it("detects installed Silero model only when its status is installed", () => {
-      expect(isSileroVadInstalled(models(true))).toBe(true);
-      expect(isSileroVadInstalled(models(false))).toBe(false);
-      expect(
-        isSileroVadInstalled([
-          {
-            id: "silero-vad",
-            status: { status: "not_installed" },
-          } as unknown as LocalModelInfo,
-        ])
-      ).toBe(false);
-    });
-
-    it("ON writes enabled=true and backend silero/threshold; OFF writes enabled=false + none", () => {
+    it("ON always writes enabled=true + backend=silero; OFF writes enabled=false + none", () => {
       const base = { threshold: 0.5, onset_frames: 3, hangover_frames: 5, prefill_frames: 6 };
       expect(
-        applyVadToggle({ ...base, enabled: true, backend: "none" }, true, true)
+        applyVadToggle({ ...base, enabled: true, backend: "none" }, true)
       ).toMatchObject({ enabled: true, backend: "silero" });
       expect(
-        applyVadToggle({ ...base, enabled: false, backend: "silero" }, true, false)
-      ).toMatchObject({ enabled: true, backend: "threshold" });
+        applyVadToggle({ ...base, enabled: false, backend: "threshold" }, true)
+      ).toMatchObject({ enabled: true, backend: "silero" });
       expect(
-        applyVadToggle({ ...base, enabled: true, backend: "silero" }, false, true)
+        applyVadToggle({ ...base, enabled: true, backend: "silero" }, false)
       ).toMatchObject({ enabled: false, backend: "none" });
+    });
+
+    it("documents the VAD toggle as bundled Silero (not model-catalog gated)", () => {
+      const setting = SETTINGS_REGISTRY.find((s) => s.key === "vad.enabled");
+      expect(setting?.descriptionKey).toBe("settings.vadToggleDesc");
+      expect(en.settings.vadToggleDesc).toContain("bundled Silero");
+      expect(ru.settings.vadToggleDesc).toContain("Silero");
     });
   });
 

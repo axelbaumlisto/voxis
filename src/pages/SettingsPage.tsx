@@ -19,7 +19,6 @@ import {
   applyVadToggle,
   getSections,
   getSettingsBySection,
-  isSileroVadInstalled,
   isTranscriptionConfigured,
   resolveOverlayEnabled,
   resolveVadEnabled,
@@ -179,6 +178,9 @@ function SettingsPage() {
   const audioDeviceErrorText = audioDeviceError
     ? describeError(t, audioDeviceError).text
     : null;
+  // Localize both load and save errors through the shared error table
+  // (`config_validation` etc.); raw detail stays available as a tooltip.
+  const describedSettingsError = error ? describeError(t, error) : null;
 
   // Raw text drafts for numeric inputs. Valid integers update config as
   // numbers; blank / lone "-" stay transient drafts only (never in AppConfig).
@@ -362,8 +364,8 @@ function SettingsPage() {
     markConfigSaved({ overlay });
   }, [config, updateConfig, markConfigSaved]);
 
-  // Installed models are used for local-provider gating AND for the VAD
-  // toggle's Silero-available check, so fetch them regardless of provider.
+  // Installed models are used for local-provider gating, so fetch them
+  // regardless of provider.
   useEffect(() => {
     let cancelled = false;
     listLocalModels()
@@ -478,7 +480,9 @@ function SettingsPage() {
         </header>
         <div className="card">
           <p style={{ color: "var(--error)" }}>
-            {t("settings.failedToLoad", { error })}
+            {t("settings.failedToLoad", {
+              error: describedSettingsError?.text ?? "",
+            })}
           </p>
         </div>
       </div>
@@ -818,11 +822,7 @@ function SettingsPage() {
           });
         } else if (setting.key === "vad.enabled") {
           updateConfig({
-            vad: applyVadToggle(
-              config.vad,
-              Boolean(v),
-              isSileroVadInstalled(localModels)
-            ),
+            vad: applyVadToggle(config.vad, Boolean(v)),
           });
         } else {
           updateNestedConfig(setting.key, v);
@@ -1088,13 +1088,14 @@ function SettingsPage() {
           )}
         </div>
         <div className="settings-footer-actions">
-          {error && (
+          {describedSettingsError && (
             <span
               className="settings-error"
               role="alert"
               data-testid="settings-error"
+              title={describedSettingsError.detail || undefined}
             >
-              {error}
+              {describedSettingsError.text}
             </span>
           )}
           {saveDisabledReason && (

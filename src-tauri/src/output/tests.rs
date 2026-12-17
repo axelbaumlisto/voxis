@@ -125,8 +125,9 @@ fn test_resolve_output_mode_clipboard_only_when_own_window_focused() {
 #[test]
 fn test_resolve_output_mode_clipboard_paste_when_auto_type_disabled() {
     assert_eq!(resolve_output_mode(false, false), OutputMode::ClipboardPaste);
-    // Disabled auto-type already pastes via clipboard; focus is irrelevant.
-    assert_eq!(resolve_output_mode(false, true), OutputMode::ClipboardPaste);
+    // With auto-type disabled, focusing Voxis itself must still suppress the
+    // paste shortcut into our own UI: clipboard-only for both modes.
+    assert_eq!(resolve_output_mode(false, true), OutputMode::ClipboardOnly);
 }
 
 // --- T-A7 \xb7 append_trailing_space ----------------------------------------

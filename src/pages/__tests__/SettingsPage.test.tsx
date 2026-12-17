@@ -532,6 +532,37 @@ describe("SettingsPage", () => {
       expect(screen.getByRole("button", { name: /save/i })).not.toBeDisabled();
     });
 
+    it("localizes structured config_validation save errors and keeps detail in a tooltip", async () => {
+      const detail =
+        "retention_limit: retention_limit must be at least 1 when retention_period is preserve_limit";
+      const base = mockInvoke.getMockImplementation()!;
+      mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_config") return numericConfig;
+        if (cmd === "save_config") {
+          throw new Error(
+            JSON.stringify({ code: "config_validation", detail })
+          );
+        }
+        return base(cmd, args);
+      });
+
+      render(<SettingsPage />);
+      await waitFor(() => {
+        expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+      });
+
+      await makeDirty();
+      fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+      const alert = await screen.findByTestId("settings-error");
+      expect(alert).toHaveTextContent(
+        "Some settings are invalid. Fix them and save again."
+      );
+      expect(alert).not.toHaveTextContent(detail);
+      expect(alert).toHaveAttribute("title", detail);
+      expect(screen.getByTestId("settings-dirty")).toBeInTheDocument();
+    });
+
     it("disables Save with a reason while saving", async () => {
       const base = mockInvoke.getMockImplementation()!;
       let resolveSave: (() => void) | null = null;
@@ -1676,7 +1707,7 @@ describe("SettingsPage", () => {
             config: expect.objectContaining({
               vad: expect.objectContaining({
                 enabled: true,
-                backend: "threshold",
+                backend: "silero",
               }),
             }),
           })
@@ -1684,31 +1715,36 @@ describe("SettingsPage", () => {
       });
     });
 
-    it("uses silero when a Silero VAD model is installed and disables both fields when OFF", async () => {
-      const base = mockInvoke.getMockImplementation()!;
-      mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === "get_config") return { ...numericConfig, vad: { ...numericConfig.vad, enabled: true, backend: "silero" } };
-        if (cmd === "local_models_list") {
-          return [
-            {
-              id: "silero-vad",
-              name: "Silero VAD",
-              size_bytes: 1,
-              license: "MIT",
-              languages: [],
-              capabilities: { translate: false },
-              status: { status: "installed", path: "/tmp/silero", size: 1, verified: true },
-              is_active: false,
-              is_builtin: true,
-              update_available: false,
-            },
-          ];
-        }
-        return base(cmd, args);
+    it("always selects bundled Silero on enable (no model-catalog dependency) and disables both fields when OFF", async () => {
+      // No fake `silero-vad` catalog entry: Silero ships as a bundled resource,
+      // so the toggle must still persist `backend: "silero"`.
+      await renderWithConfig({
+        ...numericConfig,
+        vad: { ...numericConfig.vad, enabled: false, backend: "none" },
       });
-      render(<SettingsPage />);
+      const toggle = document.querySelector(
+        '[data-setting-key="vad.enabled"] input[type="checkbox"]'
+      ) as HTMLInputElement;
+      expect(toggle.checked).toBe(false);
+
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole("button", { name: /Save/i }));
       await waitFor(() => {
-        expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+        expect(mockInvoke).toHaveBeenCalledWith(
+          "save_config",
+          expect.objectContaining({
+            config: expect.objectContaining({
+              vad: expect.objectContaining({ enabled: true, backend: "silero" }),
+            }),
+          })
+        );
+      });
+    });
+
+    it("disables both VAD fields when toggled OFF", async () => {
+      await renderWithConfig({
+        ...numericConfig,
+        vad: { ...numericConfig.vad, enabled: true, backend: "silero" },
       });
       const toggle = document.querySelector(
         '[data-setting-key="vad.enabled"] input[type="checkbox"]'

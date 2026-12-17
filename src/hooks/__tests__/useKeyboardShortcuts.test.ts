@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { renderHook, act } from "@testing-library/react";
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
+import { useUnsavedChangesGuard } from "../useSettings";
 
 // Mock react-router-dom
 const mockNavigate = vi.fn();
@@ -150,6 +151,50 @@ describe("useKeyboardShortcuts", () => {
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(mockClose).not.toHaveBeenCalled();
     expect(mockCopyToClipboard).not.toHaveBeenCalled();
+  });
+
+  it("routes the History shortcut through the dirty Settings guard instead of discarding", () => {
+    const { result, unmount } = renderHook(() => {
+      const guard = useUnsavedChangesGuard(true);
+      useKeyboardShortcuts(null);
+      return guard;
+    });
+    expect(keydownHandler).not.toBeNull();
+
+    act(() => {
+      keydownHandler!(new KeyboardEvent("keydown", { key: "h" }));
+    });
+
+    // Guard required: confirm dialog opens, no navigation yet.
+    expect(result.current.isConfirmOpen).toBe(true);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    // While the confirm dialog is open, another nav shortcut must not silently
+    // replace the pending destination or discard edits.
+    act(() => {
+      keydownHandler!(new KeyboardEvent("keydown", { key: "w" }));
+    });
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      result.current.confirmLeave();
+    });
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith("/history");
+    unmount();
+  });
+
+  it("navigates normally when Settings is clean", () => {
+    renderHook(() => {
+      useUnsavedChangesGuard(false);
+      useKeyboardShortcuts(null);
+    });
+    expect(keydownHandler).not.toBeNull();
+
+    act(() => {
+      keydownHandler!(new KeyboardEvent("keydown", { key: "h" }));
+    });
+    expect(mockNavigate).toHaveBeenCalledWith("/history");
   });
 
   it("updates context when dependencies change", () => {

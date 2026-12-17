@@ -9,7 +9,7 @@
 //!   live post-processing pipeline uses.
 
 use crate::config::BATCH_SUGGESTIONS_PROMPT;
-use crate::error::BoxedIntoCommandError;
+use crate::error::{BoxedIntoCommandError, ErrorPayload};
 use crate::learning::{CorrectionTracker, LearningMode};
 use crate::llm::provider::{build_llm_provider_with_key, LlmProvider};
 use crate::llm::{parser, DictionarySuggestion, LlmResult};
@@ -299,6 +299,12 @@ pub fn reject_suggestion_by_source(
     )
 }
 
+/// Structured command error for a missing LLM API key, mapped by the frontend
+/// `missing_api_key` error code to localized copy + the Settings link.
+fn missing_api_key_error() -> String {
+    ErrorPayload::new("missing_api_key", "API key not configured").to_command_error()
+}
+
 /// Reprocess history entries through LLM to generate suggestions.
 #[tauri::command]
 #[specta::specta]
@@ -311,7 +317,7 @@ pub async fn reprocess_history_for_suggestions(
     let config = factory.config().load().unwrap_or_default();
 
     if batch_api_key(&config).is_none() {
-        return Err("No LLM API key configured. Add one in Settings.".to_string());
+        return Err(missing_api_key_error());
     }
 
     let entries = factory.history().load(limit).cmd_err()?;
@@ -327,8 +333,7 @@ pub async fn reprocess_history_for_suggestions(
 
     // Process batch through LLM via trait abstraction (OCP/DIP).
     let batch_input = collect_history_texts(&entries);
-    let provider = build_batch_provider(&config)
-        .ok_or_else(|| "LLM API key not configured".to_string())?;
+    let provider = build_batch_provider(&config).ok_or_else(missing_api_key_error)?;
     let result =
         process_batch_via_provider(provider.as_ref(), BATCH_SUGGESTIONS_PROMPT, &batch_input)
             .await?;
@@ -354,6 +359,14 @@ pub async fn reprocess_history_for_suggestions(
 mod tests {
     use super::*;
     use crate::storage::SuggestionStatus;
+
+    #[test]
+    fn test_missing_api_key_error_is_structured() {
+        let encoded = missing_api_key_error();
+        let payload: ErrorPayload = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(payload.code, "missing_api_key");
+        assert_eq!(payload.detail, "API key not configured");
+    }
 
     #[test]
     fn test_pending_suggestion_from_tracked() {

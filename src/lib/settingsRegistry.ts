@@ -94,27 +94,14 @@ export function resolveVadEnabled(
 }
 
 /**
- * Whether the bundled Silero VAD model is available among the installed
- * models passed by the Settings page. Only an installed `silero*` entry counts;
- * otherwise the threshold backend is used.
- */
-export function isSileroVadInstalled(models: LocalModelInfo[]): boolean {
-  return models.some(
-    (model) =>
-      model.id.toLowerCase().includes("silero") &&
-      model.status.status === "installed"
-  );
-}
-
-/**
  * Apply the VAD toggle to BOTH persisted fields (`vad.enabled` + `vad.backend`):
- * ON -> `enabled=true`, backend `silero` when the Silero model is installed
- * (else `threshold`); OFF -> `enabled=false`, backend `none`.
+ * ON -> `enabled=true`, backend `silero` (the Silero ONNX model is bundled with
+ * the app; `build_vad` degrades gracefully to no filtering if it cannot load);
+ * OFF -> `enabled=false`, backend `none`.
  */
 export function applyVadToggle(
   vad: AppConfig["vad"],
-  enabled: boolean,
-  sileroInstalled: boolean
+  enabled: boolean
 ): AppConfig["vad"] {
   if (!enabled) {
     return { ...(vad as AppConfig["vad"]), enabled: false, backend: "none" };
@@ -122,7 +109,7 @@ export function applyVadToggle(
   return {
     ...(vad as AppConfig["vad"]),
     enabled: true,
-    backend: sileroInstalled ? "silero" : "threshold",
+    backend: "silero",
   };
 }
 
@@ -319,7 +306,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "switch",
     section: "Recording",
     description:
-      "Remove silence from recordings before transcription. Writes both the VAD switch and its backend (Silero when installed, otherwise Threshold).",
+      "Remove silence from recordings before transcription. Writes both the VAD switch and its bundled Silero backend.",
     descriptionKey: "settings.vadToggleDesc",
   },
 

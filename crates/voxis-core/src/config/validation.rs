@@ -68,7 +68,7 @@ fn validate_zero_or_range(field: &str, value: u32, min: u32, max: u32) -> Option
 /// otherwise it must parse as an absolute http(s) URL with a host
 /// (parity with `SettingsPage.tsx::isApiUrlOverrideValid`).
 fn validate_api_url_override(value: Option<&str>) -> Option<ValidationError> {
-    let Some(raw) = value else { return None };
+    let raw = value?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
