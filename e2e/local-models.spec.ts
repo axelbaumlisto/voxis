@@ -20,7 +20,7 @@ interface MockModel {
   status:
     | { status: "not_installed" }
     | { status: "installed"; path: string; size: number; verified: boolean }
-    | { status: "broken"; reason: string }
+    | { status: "broken"; reason_code: string; reason: string }
     | { status: "downloading"; bytes: number; total: number };
   is_active: boolean;
   is_builtin: boolean;

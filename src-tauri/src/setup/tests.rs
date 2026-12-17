@@ -563,6 +563,12 @@ fn test_tray_quit_dirty_handshake_forces_on_second_request() {
     assert_eq!(state.take_pending(), None);
 }
 
+#[cfg(unix)]
+fn test_instance_socket(config_dir: &Path) -> PathBuf {
+    let paths = super::instance_paths(config_dir);
+    paths.primary_socket.unwrap_or(paths.fallback_socket)
+}
+
 #[test]
 #[cfg(unix)]
 fn test_tray_single_instance_no_existing_returns_false() {
@@ -578,7 +584,7 @@ fn test_tray_single_instance_handoff_requests_show() {
     use std::sync::Arc;
 
     let tmp = tempfile::TempDir::new().unwrap();
-    let path = super::instance_socket_path(tmp.path());
+    let path = test_instance_socket(tmp.path());
     let _ = std::fs::remove_file(&path);
     let listener = super::bind_instance_socket(&path).unwrap();
     let shown = Arc::new(AtomicBool::new(false));
@@ -602,7 +608,7 @@ fn test_tray_single_instance_handoff_requests_show() {
 #[cfg(unix)]
 fn test_tray_single_instance_replaces_stale_socket() {
     let tmp = tempfile::TempDir::new().unwrap();
-    let path = super::instance_socket_path(tmp.path());
+    let path = test_instance_socket(tmp.path());
     let _ = std::fs::remove_file(&path);
     // A leftover file that is not a live listener is stale, not a blocker.
     std::fs::write(&path, "stale").unwrap();
@@ -618,7 +624,7 @@ fn test_tray_single_instance_replaces_stale_socket() {
 fn test_tray_single_instance_long_config_path_uses_short_hashed_socket() {
     let tmp = tempfile::TempDir::new().unwrap();
     let long_config = tmp.path().join("x".repeat(400));
-    let path = super::instance_socket_path(&long_config);
+    let path = test_instance_socket(&long_config);
     assert!(
         super::unix_socket_path_fits(&path),
         "socket path must fit sun_path: {path:?}"
@@ -642,13 +648,11 @@ fn test_tray_single_instance_long_temp_dir_falls_back_to_tmp() {
     let tmp = tempfile::TempDir::new().unwrap();
     let long_primary = tmp.path().join("p".repeat(150));
     let long_config = tmp.path().join("c".repeat(300));
-    let path = super::instance_socket_path_with_fallback(
-        &long_primary,
-        Path::new("/tmp"),
-        &long_config,
-    );
+    let paths = super::instance_paths_in(&long_primary, Path::new("/tmp"), &long_config);
+    assert_eq!(paths.primary_socket, None);
+    let path = &paths.sockets[0];
     assert!(path.starts_with("/tmp"), "expected /tmp fallback, got {path:?}");
-    assert!(super::unix_socket_path_fits(&path));
+    assert!(super::unix_socket_path_fits(path));
 }
 
 #[test]
@@ -657,63 +661,10 @@ fn test_tray_single_instance_socket_paths_differ_per_config_dir() {
     let tmp = tempfile::TempDir::new().unwrap();
     let a = tmp.path().join("config-a");
     let b = tmp.path().join("config-b");
-    assert_ne!(super::instance_socket_path(&a), super::instance_socket_path(&b));
-}
-
-#[test]
-#[cfg(unix)]
-fn test_tray_single_instance_pid_lock_fallback_stale_and_live() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let missing_socket = tmp.path().join("missing.sock");
-    let pid_path = tmp.path().join("fallback.pid");
-
-    // A dead pid from an exited child is stale: remove the lock and do not
-    // treat it as a running instance.
-    let mut exited = std::process::Command::new("sh")
-        .args(["-c", "exit 0"])
-        .spawn()
-        .unwrap();
-    let dead_pid = exited.id();
-    let _ = exited.wait();
-    std::fs::write(&pid_path, dead_pid.to_string()).unwrap();
-    assert!(!super::pid_is_other_live(dead_pid));
-    assert!(!super::handoff_with_paths(
-        std::slice::from_ref(&missing_socket),
-        std::slice::from_ref(&pid_path)
-    ));
-    assert!(!pid_path.exists(), "stale pid lock must be removed");
-
-    // An unrelated live process (PID reuse case) must NOT be signaled: the
-    // verifier rejects it and the stale pid lock is removed.
-    let mut unrelated = std::process::Command::new("sleep").arg("5").spawn().unwrap();
-    std::fs::write(&pid_path, unrelated.id().to_string()).unwrap();
-    assert_eq!(super::process_looks_like_voxis(unrelated.id()), Some(false));
-    assert!(!super::handoff_with_paths(
-        std::slice::from_ref(&missing_socket),
-        std::slice::from_ref(&pid_path)
-    ));
-    assert!(!pid_path.exists());
-    assert!(
-        unrelated.try_wait().unwrap().is_none(),
-        "unrelated process must stay alive (no SIGUSR1)"
+    assert_ne!(
+        super::instance_paths(&a).sockets,
+        super::instance_paths(&b).sockets
     );
-    let _ = unrelated.kill();
-    let _ = unrelated.wait();
-
-    // A verified live owner receives SIGUSR1 (fallback re-show) and handoff
-    // succeeds.
-    let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
-    std::fs::write(&pid_path, child.id().to_string()).unwrap();
-    assert!(super::pid_is_other_live(child.id()));
-    assert!(super::handoff_with_paths_and_verifier(
-        std::slice::from_ref(&missing_socket),
-        std::slice::from_ref(&pid_path),
-        |_| Some(true)
-    ));
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&pid_path);
 }
 
 #[test]
@@ -721,17 +672,13 @@ fn test_tray_single_instance_pid_lock_fallback_stale_and_live() {
 fn test_tray_single_instance_cleanup_removes_only_owned_files() {
     let tmp = tempfile::TempDir::new().unwrap();
     let owned_socket = tmp.path().join("owned.sock");
-    let owned_pid = tmp.path().join("owned.pid");
     let unowned = tmp.path().join("unowned.sock");
     std::fs::write(&owned_socket, "s").unwrap();
-    std::fs::write(&owned_pid, "p").unwrap();
     std::fs::write(&unowned, "u").unwrap();
     super::record_owned_instance_file(&owned_socket);
-    super::record_owned_instance_file(&owned_pid);
 
     super::cleanup_instance_files();
     assert!(!owned_socket.exists(), "owned socket must be removed on exit");
-    assert!(!owned_pid.exists(), "owned pid lock must be removed on exit");
     assert!(unowned.exists(), "unowned files must not be touched");
     let _ = std::fs::remove_file(unowned);
 }

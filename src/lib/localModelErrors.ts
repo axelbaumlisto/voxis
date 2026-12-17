@@ -58,50 +58,21 @@ export function localModelErrorText(t: TFunction, err: unknown): string {
 }
 
 /**
- * Translate the backend's `Broken { reason }` detail into human localized copy.
+ * Translate a structured broken-model status into human localized copy.
  *
- * Residual debt: the store's reasons are English parser/verifier strings
- * (including raw serde JSON errors from untrusted manifests). Known classes map
- * to the same error table as command rejections; anything unknown is sanitized
- * (no paths/secrets) and shown as a fallback. Moving classification into Rust
- * (a structured reason code) is tracked as a follow-up.
+ * The backend emits a stable `reason_code` derived from the store/manifest
+ * error taxonomy (`settings.localModels.errors.<code>`); the raw detail is
+ * only a sanitized fallback for unknown codes (no English-prose parsing).
  */
-export function brokenReasonText(t: TFunction, reason: string): string {
-  const text = reason.trim();
-  if (
-    /^invalid manifest JSON:/i.test(text) ||
-    /^invalid JSON:/i.test(text) ||
-    /^unsupported manifest schema/i.test(text) ||
-    /^unsupported engine /i.test(text) ||
-    /^invalid (?:path|sha256|size|url|model id|config)/i.test(text) ||
-    /^config entry /i.test(text) ||
-    /^languages must not be empty/i.test(text) ||
-    /^runtime\./i.test(text) ||
-    /^bundled catalog is invalid/i.test(text) ||
-    /^failed to read manifest/i.test(text)
-  ) {
-    return t("settings.localModels.errors.invalid_manifest");
+export function brokenReasonText(
+  t: TFunction,
+  reasonCode: string,
+  reason: string
+): string {
+  const key = `settings.localModels.errors.${reasonCode}`;
+  const translated = t(key);
+  if (translated && translated !== key) {
+    return translated;
   }
-  if (/^unsupported architecture/i.test(text)) {
-    return t("settings.localModels.errors.unsupported_architecture");
-  }
-  if (/^unsupported runtime\.provider/i.test(text)) {
-    return t("settings.localModels.errors.invalid_manifest");
-  }
-  if (
-    /^missing file /i.test(text) ||
-    /is not a regular file/i.test(text)
-  ) {
-    return t("settings.localModels.errors.missing_file");
-  }
-  if (/^sha256 mismatch/i.test(text)) {
-    return t("settings.localModels.errors.sha_mismatch");
-  }
-  if (/size mismatch/i.test(text)) {
-    return t("settings.localModels.errors.size_mismatch");
-  }
-  if (/manifest id .* does not match folder/i.test(text)) {
-    return t("settings.localModels.errors.invalid_model");
-  }
-  return sanitizeErrorDetail(text);
+  return sanitizeErrorDetail(reason);
 }

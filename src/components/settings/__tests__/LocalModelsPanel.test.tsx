@@ -102,7 +102,11 @@ const brokenModel: LocalModelInfo = {
   license: "",
   languages: [],
   capabilities: { translate: false },
-  status: { status: "broken", reason: "sha256 mismatch for 'encoder.onnx'" },
+  status: {
+    status: "broken",
+    reason_code: "sha_mismatch",
+    reason: "sha256 mismatch for 'encoder.onnx'",
+  },
   is_active: false,
   is_builtin: false,
   in_catalog: false,
@@ -1516,6 +1520,7 @@ describe("LocalModelsPanel micro-UX (Task 12)", () => {
     ...gigaamNotInstalled,
     status: {
       status: "broken",
+      reason_code: "missing_file",
       reason: "missing file 'encoder.int8.onnx'",
     },
   };
@@ -1617,7 +1622,7 @@ describe("LocalModelsPanel micro-UX (Task 12)", () => {
     });
   });
 
-  it("maps raw manifest JSON broken reasons to human localized copy", async () => {
+  it("renders invalid_manifest reason_code as localized copy without raw JSON", async () => {
     mockListOnly([
       {
         ...brokenModel,
@@ -1625,6 +1630,7 @@ describe("LocalModelsPanel micro-UX (Task 12)", () => {
         name: "broken-json",
         status: {
           status: "broken",
+          reason_code: "invalid_manifest",
           reason: "invalid manifest JSON: key must be a string at line 1 column 3",
         },
       },
@@ -1639,6 +1645,30 @@ describe("LocalModelsPanel micro-UX (Task 12)", () => {
     );
     expect(reason).not.toHaveTextContent(/line 1 column/i);
     expect(reason).not.toHaveTextContent(/serde|JSON/i);
+    // Raw sanitized detail is still available for tooltip/fallback.
+    expect(reason.getAttribute("title")).toContain("invalid manifest JSON");
+  });
+
+  it("falls back to sanitized raw reason for an unknown reason_code", async () => {
+    mockListOnly([
+      {
+        ...brokenModel,
+        id: "broken-unknown",
+        name: "broken-unknown",
+        status: {
+          status: "broken",
+          reason_code: "some_future_code",
+          reason: "failed to read /Users/alice/.config/voxis/models/x/manifest.json",
+        },
+      },
+    ]);
+    renderPanel();
+
+    const reason = await screen.findByTestId(
+      "local-model-broken-reason-broken-unknown"
+    );
+    expect(reason).toHaveTextContent("failed to read [path]");
+    expect(reason).not.toHaveTextContent(/\/Users\/alice/);
   });
 
   it("collapses long language lists to the first three plus +N", async () => {
@@ -1905,7 +1935,11 @@ describe("LocalModelsPanel micro-UX (Task 12)", () => {
       name: "Remote Only Model",
       is_builtin: false,
       in_catalog: true,
-      status: { status: "broken", reason: "missing file 'encoder.onnx'" },
+      status: {
+        status: "broken",
+        reason_code: "missing_file",
+        reason: "missing file 'encoder.onnx'",
+      },
     };
     mockListOnly([remoteCatalogBroken]);
     renderPanel();
@@ -1927,23 +1961,33 @@ describe("LocalModelsPanel micro-UX (Task 12)", () => {
     });
   });
 
-  it("maps unsupported architecture, runtime.provider and non-regular-file broken reasons", async () => {
-    const makeBroken = (id: string, reason: string): LocalModelInfo => ({
+  it("renders unsupported architecture, runtime.provider and non-regular-file reason codes", async () => {
+    const makeBroken = (
+      id: string,
+      reason_code: string,
+      reason: string
+    ): LocalModelInfo => ({
       ...brokenModel,
       id,
       name: id,
-      status: { status: "broken", reason },
+      status: { status: "broken", reason_code, reason },
     });
     mockListOnly([
       makeBroken(
         "bad-arch",
+        "unsupported_architecture",
         "unsupported architecture 'ctc' (expected one of: nemo_transducer, whisper)"
       ),
       makeBroken(
         "bad-provider",
+        "invalid_manifest",
         "unsupported runtime.provider 'cuda' (expected 'cpu' or 'coreml')"
       ),
-      makeBroken("not-file", "file 'encoder.onnx' is not a regular file"),
+      makeBroken(
+        "not-file",
+        "missing_file",
+        "file 'encoder.onnx' is not a regular file"
+      ),
     ]);
     renderPanel();
 

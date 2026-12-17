@@ -170,7 +170,7 @@ export interface LocalModelCapabilities {
 export type LocalModelStatus =
   | { status: "not_installed" }
   | { status: "installed"; path: string; size: number; verified: boolean }
-  | { status: "broken"; reason: string }
+  | { status: "broken"; reason_code: string; reason: string }
   | { status: "downloading"; bytes: number; total: number };
 
 export interface LocalModelInfo {

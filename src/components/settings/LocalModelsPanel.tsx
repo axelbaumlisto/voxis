@@ -6,7 +6,7 @@ import {
   brokenReasonText,
   localModelErrorText,
 } from "../../lib/localModelErrors";
-import { parseAppError } from "../../lib/errors";
+import { parseAppError, sanitizeErrorDetail } from "../../lib/errors";
 import {
   LocalModelsProvider,
   useLocalModelsService,
@@ -598,12 +598,13 @@ function LocalModelsPanelWithService({
                     <span
                       className="local-models-languages"
                       data-testid={`local-model-broken-reason-${model.id}`}
+                      title={sanitizeErrorDetail(status.reason)}
                       style={{
                         color: "var(--error)",
                         fontSize: "var(--font-xs)",
                       }}
                     >
-                      {brokenReasonText(t, status.reason)}
+                      {brokenReasonText(t, status.reason_code, status.reason)}
                     </span>
                   )}
 

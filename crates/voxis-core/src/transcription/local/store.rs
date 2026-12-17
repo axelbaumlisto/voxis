@@ -38,7 +38,58 @@ pub enum ModelStatus {
         /// matches the current `manifest.json` (written by install/import/verify).
         verified: bool,
     },
-    Broken { reason: String },
+    Broken {
+        /// Stable, language-independent reason code matching the frontend
+        /// error table (`settings.localModels.errors.<reason_code>`), derived
+        /// from the store/manifest error taxonomy.
+        reason_code: String,
+        /// Human-readable detail for logs and the unknown-code fallback.
+        reason: String,
+    },
+}
+
+/// Internal structured broken-model reason: stable code + raw detail.
+///
+/// The code is derived from the existing [`ManifestError::code`] taxonomy or
+/// the store's verifier classification (`size_mismatch`, `missing_file`,
+/// `invalid_model`, `invalid_manifest`); `detail` keeps the English detail for
+/// logs / fallback display and is sanitized before reaching the frontend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BrokenReason {
+    code: &'static str,
+    detail: String,
+}
+
+impl BrokenReason {
+    fn new(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: detail.into(),
+        }
+    }
+
+    /// Manifest id inside the folder does not match the folder/model id.
+    fn id_mismatch(manifest_id: &str, folder: &str) -> Self {
+        Self::new(
+            "invalid_model",
+            format!("manifest id '{manifest_id}' does not match folder '{folder}'"),
+        )
+    }
+}
+
+impl From<ManifestError> for BrokenReason {
+    fn from(err: ManifestError) -> Self {
+        Self::new(err.code(), err.to_string())
+    }
+}
+
+impl From<BrokenReason> for ModelStatus {
+    fn from(broken: BrokenReason) -> Self {
+        ModelStatus::Broken {
+            reason_code: broken.code.to_string(),
+            reason: broken.detail,
+        }
+    }
 }
 
 /// Entry returned by [`ModelStore::list`].
@@ -244,20 +295,10 @@ impl ModelStore {
                         Some(m.version.as_str()),
                     ),
                     Ok(m) => (
-                        ModelStatus::Broken {
-                            reason: format!(
-                                "manifest id '{}' does not match folder '{}'",
-                                m.id, disk_model.folder
-                            ),
-                        },
+                        BrokenReason::id_mismatch(&m.id, &disk_model.folder).into(),
                         None,
                     ),
-                    Err(reason) => (
-                        ModelStatus::Broken {
-                            reason: reason.clone(),
-                        },
-                        None,
-                    ),
+                    Err(broken) => (broken.clone().into(), None),
                 },
             };
             // A remote update is actionable until the installed manifest is
@@ -291,12 +332,7 @@ impl ModelStore {
             let info = match &disk_model.parsed {
                 Ok(m) => {
                     let status = if m.id != disk_model.folder {
-                        ModelStatus::Broken {
-                            reason: format!(
-                                "manifest id '{}' does not match folder '{}'",
-                                m.id, disk_model.folder
-                            ),
-                        }
+                        BrokenReason::id_mismatch(&m.id, &disk_model.folder).into()
                     } else {
                         status_from_verified_dir(
                             &disk_model.dir,
@@ -320,16 +356,14 @@ impl ModelStore {
                         update_available: false,
                     }
                 }
-                Err(reason) => LocalModelInfo {
+                Err(broken) => LocalModelInfo {
                     id: disk_model.folder.clone(),
                     name: disk_model.folder.clone(),
                     size_bytes: 0,
                     license: String::new(),
                     languages: Vec::new(),
                     capabilities: ModelCapabilities { translate: false },
-                    status: ModelStatus::Broken {
-                        reason: reason.clone(),
-                    },
+                    status: broken.clone().into(),
                     is_builtin: false,
                     in_catalog: false,
                     update_available: false,
@@ -868,11 +902,14 @@ impl ModelStore {
             let raw = fs::read_to_string(&manifest_path);
             let (parsed, manifest_sha) = match raw {
                 Ok(raw) => (
-                    LocalModelManifest::parse(&raw).map_err(|e| e.to_string()),
+                    LocalModelManifest::parse(&raw).map_err(BrokenReason::from),
                     Some(sha256_hex_bytes(raw.as_bytes())),
                 ),
                 Err(e) => (
-                    Err(format!("failed to read manifest.json: {e}")),
+                    Err(BrokenReason::new(
+                        "invalid_manifest",
+                        format!("failed to read manifest.json: {e}"),
+                    )),
                     None,
                 ),
             };
@@ -908,7 +945,7 @@ impl ModelStore {
 struct DiskModel {
     folder: String,
     dir: PathBuf,
-    parsed: Result<LocalModelManifest, String>,
+    parsed: Result<LocalModelManifest, BrokenReason>,
     /// SHA-256 of the raw `manifest.json` bytes, used to validate `.verified`.
     manifest_sha: Option<String>,
 }
@@ -929,7 +966,7 @@ fn status_from_verified_dir(
                 verified,
             }
         }
-        Err(reason) => ModelStatus::Broken { reason },
+        Err(broken) => broken.into(),
     }
 }
 
@@ -1027,24 +1064,39 @@ fn cleanup_stale_old_backup(old: &Path) -> Result<(), StoreError> {
 
 /// Cheap status check for `list()`: confirms each declared file exists and
 /// matches its declared size (sha256 is verified at install/import time).
-fn verify_dir_sizes(dir: &Path, manifest: &LocalModelManifest) -> Result<u64, String> {
+fn verify_dir_sizes(dir: &Path, manifest: &LocalModelManifest) -> Result<u64, BrokenReason> {
     let mut total = 0u64;
     for file in &manifest.files {
         let path = dir.join(&file.path);
         match fs::metadata(&path) {
             Ok(meta) if meta.is_file() => {
                 if meta.len() != file.size {
-                    return Err(format!(
-                        "file '{}': size mismatch (expected {} bytes, found {})",
-                        file.path,
-                        file.size,
-                        meta.len()
+                    return Err(BrokenReason::new(
+                        "size_mismatch",
+                        format!(
+                            "file '{}': size mismatch (expected {} bytes, found {})",
+                            file.path,
+                            file.size,
+                            meta.len()
+                        ),
                     ));
                 }
                 total = total.saturating_add(meta.len());
             }
-            Ok(_) => return Err(format!("file '{}' is not a regular file", file.path)),
-            Err(_) => return Err(format!("missing file '{}'", file.path)),
+            // A non-regular entry is treated like a missing model file (same
+            // code/copy as the previous frontend regex table).
+            Ok(_) => {
+                return Err(BrokenReason::new(
+                    "missing_file",
+                    format!("file '{}' is not a regular file", file.path),
+                ))
+            }
+            Err(_) => {
+                return Err(BrokenReason::new(
+                    "missing_file",
+                    format!("missing file '{}'", file.path),
+                ))
+            }
         }
     }
     Ok(total)
@@ -3824,12 +3876,18 @@ mod tests {
         let broken = by_id("broken-json").expect("broken-json listed");
         assert!(!broken.is_builtin);
         assert!(!broken.in_catalog);
-        assert!(matches!(broken.status, ModelStatus::Broken { .. }));
+        assert!(matches!(
+            &broken.status,
+            ModelStatus::Broken { reason_code, reason }
+                if reason_code == "invalid_manifest" && !reason.is_empty()
+        ));
 
         let broken_missing = by_id("broken-missing").expect("broken-missing listed");
-        assert!(
-            matches!(&broken_missing.status, ModelStatus::Broken { reason } if reason.contains("encoder.onnx"))
-        );
+        assert!(matches!(
+            &broken_missing.status,
+            ModelStatus::Broken { reason_code, reason }
+                if reason_code == "missing_file" && reason.contains("encoder.onnx")
+        ));
 
         let installed = by_id("user-model").expect("user-model listed");
         assert!(!installed.is_builtin);
@@ -3852,13 +3910,93 @@ mod tests {
         assert!(gigaam_entries[0].is_builtin);
         assert!(gigaam_entries[0].in_catalog);
         assert!(matches!(
-            gigaam_entries[0].status,
-            ModelStatus::Broken { .. }
+            &gigaam_entries[0].status,
+            ModelStatus::Broken { reason_code, .. } if reason_code == "invalid_manifest"
         ));
 
         assert!(by_id("ignored").is_none());
         assert!(by_id("stale.tmp").is_none());
         assert!(by_id("stale.old").is_none());
+    }
+
+    #[test]
+    fn list_broken_status_carries_structured_reason_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let write_manifest = |folder: &str, manifest: &LocalModelManifest| {
+            write_file(
+                &dir.path().join(folder).join("manifest.json"),
+                serde_json::to_string(manifest).unwrap().as_bytes(),
+            );
+        };
+
+        // Invalid manifest JSON -> invalid_manifest.
+        write_file(&dir.path().join("bad-json/manifest.json"), b"{not json");
+
+        // Unsupported architecture -> unsupported_architecture.
+        let mut bad_arch = test_manifest(
+            "bad-arch",
+            vec![file_entry("encoder.onnx", b"abc", None)],
+        );
+        bad_arch.architecture = "ctc".to_string();
+        write_manifest("bad-arch", &bad_arch);
+
+        // Unsupported runtime.provider -> invalid_manifest (ManifestError::code).
+        let mut bad_provider = test_manifest(
+            "bad-provider",
+            vec![file_entry("encoder.onnx", b"abc", None)],
+        );
+        bad_provider.runtime.provider = "cuda".to_string();
+        write_manifest("bad-provider", &bad_provider);
+
+        // Manifest id does not match its folder -> invalid_model.
+        let mismatch = test_manifest(
+            "other-id",
+            vec![file_entry("encoder.onnx", b"abc", None)],
+        );
+        write_manifest("mismatch", &mismatch);
+
+        // File size does not match manifest -> size_mismatch.
+        let sized = test_manifest(
+            "size-mismatch",
+            vec![file_entry("encoder.onnx", b"abcde", None)],
+        );
+        write_manifest("size-mismatch", &sized);
+        write_file(&dir.path().join("size-mismatch/encoder.onnx"), b"abc");
+
+        // Non-regular file entry -> missing_file (same class as absent file).
+        let not_file = test_manifest(
+            "not-file",
+            vec![file_entry("encoder.onnx", b"abc", None)],
+        );
+        write_manifest("not-file", &not_file);
+        std::fs::create_dir_all(dir.path().join("not-file/encoder.onnx")).unwrap();
+
+        // Missing file -> missing_file.
+        let missing = test_manifest(
+            "missing",
+            vec![file_entry("encoder.onnx", b"abc", None)],
+        );
+        write_manifest("missing", &missing);
+
+        let listed = store.list().unwrap();
+        let reason_code = |id: &str| match &listed
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("{id} not listed"))
+            .status
+        {
+            ModelStatus::Broken { reason_code, .. } => reason_code.clone(),
+            other => panic!("{id}: expected Broken, got {other:?}"),
+        };
+
+        assert_eq!(reason_code("bad-json"), "invalid_manifest");
+        assert_eq!(reason_code("bad-arch"), "unsupported_architecture");
+        assert_eq!(reason_code("bad-provider"), "invalid_manifest");
+        assert_eq!(reason_code("mismatch"), "invalid_model");
+        assert_eq!(reason_code("size-mismatch"), "size_mismatch");
+        assert_eq!(reason_code("not-file"), "missing_file");
+        assert_eq!(reason_code("missing"), "missing_file");
     }
 
     #[tokio::test]

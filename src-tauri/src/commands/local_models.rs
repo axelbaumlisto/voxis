@@ -62,7 +62,12 @@ pub enum LocalModelStatus {
         /// changes or verification fails.
         verified: bool,
     },
-    Broken { reason: String },
+    Broken {
+        /// Stable reason code matching `settings.localModels.errors.*`.
+        reason_code: String,
+        /// Sanitized human-readable detail for tooltip/fallback display.
+        reason: String,
+    },
     Downloading { bytes: u64, total: u64 },
 }
 
@@ -210,7 +215,13 @@ fn status_to_dto(status: ModelStatus) -> LocalModelStatus {
             size,
             verified,
         },
-        ModelStatus::Broken { reason } => LocalModelStatus::Broken { reason },
+        ModelStatus::Broken {
+            reason_code,
+            reason,
+        } => LocalModelStatus::Broken {
+            reason_code,
+            reason: crate::error::sanitize_detail(&reason),
+        },
     }
 }
 

@@ -1340,7 +1340,7 @@ export type LocalModelInstallOutcome = { outcome: "installed"; model: LocalModel
 /**
  * On-disk status of a local model.
  */
-export type LocalModelStatus = { status: "not_installed" } | { status: "installed"; path: string; size: number; verified: boolean } | { status: "broken"; reason: string } | { status: "downloading"; bytes: number; total: number }
+export type LocalModelStatus = { status: "not_installed" } | { status: "installed"; path: string; size: number; verified: boolean } | { status: "broken"; reason_code: string; reason: string } | { status: "downloading"; bytes: number; total: number }
 /**
  * Recording overlay settings.
  */

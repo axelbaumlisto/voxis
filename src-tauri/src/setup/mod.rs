@@ -55,7 +55,7 @@ pub fn quit_app(app: &AppHandle) {
     app.exit(0);
 }
 
-/// Paths this process actually created (socket or pid lock) for cleanup.
+/// Paths this process actually created (instance socket) for cleanup.
 #[cfg(unix)]
 static OWNED_INSTANCE_FILES: std::sync::Mutex<Vec<std::path::PathBuf>> =
     std::sync::Mutex::new(Vec::new());
@@ -70,7 +70,7 @@ fn record_owned_instance_file(path: &Path) {
     }
 }
 
-/// Remove only our own single-instance socket / pid lock on graceful exit.
+/// Remove only our own single-instance socket on graceful exit.
 /// A race-handoff duplicate never records ownership, so it never deletes the
 /// live instance's files.
 #[cfg(unix)]
@@ -89,13 +89,16 @@ pub fn cleanup_instance_files() {
 #[cfg(not(unix))]
 pub fn cleanup_instance_files() {}
 
-/// Offline single-instance fallback (no `tauri-plugin-single-instance`).
+/// Offline single-instance support (no `tauri-plugin-single-instance`).
 ///
 /// The lock/IPC key is a short hash of the config directory placed in the OS
 /// temp dir (not inside the config dir): this works even when the config path
 /// is unwritable or longer than the Unix socket path limit (`sun_path`,
-/// ~104 bytes). A bound Unix socket is the lock + re-show IPC; if binding is
-/// impossible we fall back to a hashed pid lock + SIGUSR1 re-show.
+/// ~104 bytes). A bound Unix socket is both the lock and the re-show IPC.
+/// If no socket can be bound the app starts without the single-instance guard
+/// (KISS: the old pid-lock + SIGUSR1 fallback needed subprocess PID
+/// verification to avoid signalling a reused PID and could not re-show the
+/// existing window when that verification was unavailable).
 #[cfg(unix)]
 const UNIX_SOCKET_PATH_MAX: usize = 100;
 
@@ -128,86 +131,50 @@ fn unix_socket_path_fits(path: &Path) -> bool {
     path.as_os_str().as_bytes().len() <= UNIX_SOCKET_PATH_MAX
 }
 
-/// Pick the short hashed socket path; if even the primary temp dir is too long
-/// for `sun_path`, fall back to `/tmp`.
-#[cfg(all(unix, test))]
-fn instance_socket_path_with_fallback(
+/// Resolved single-instance paths for one config directory.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InstancePaths {
+    /// Primary socket path to bind, or `None` when the primary temp dir path
+    /// is too long for `sun_path` (then `/tmp` is used directly).
+    primary_socket: Option<std::path::PathBuf>,
+    /// `/tmp` fallback socket path.
+    fallback_socket: std::path::PathBuf,
+    /// Socket paths to try when handing off to a live instance (primary
+    /// first when usable, deduplicated).
+    sockets: Vec<std::path::PathBuf>,
+}
+
+/// Single source of truth for instance path selection, parameterized by base
+/// dirs so production and tests exercise the same logic.
+#[cfg(unix)]
+fn instance_paths_in(
     primary_dir: &Path,
     fallback_dir: &Path,
     config_dir: &Path,
-) -> std::path::PathBuf {
-    let primary = instance_file_path_in(primary_dir, config_dir, "sock");
-    if unix_socket_path_fits(&primary) {
-        primary
-    } else {
-        instance_file_path_in(fallback_dir, config_dir, "sock")
-    }
-}
-
-#[cfg(all(unix, test))]
-fn instance_socket_path(config_dir: &Path) -> std::path::PathBuf {
-    instance_socket_path_with_fallback(&std::env::temp_dir(), Path::new("/tmp"), config_dir)
-}
-
-/// Canonical primary socket path, or `None` when the temp dir is too long for
-/// `sun_path` (then `/tmp` is used directly).
-#[cfg(unix)]
-fn instance_primary_socket_path_in(
-    primary_dir: &Path,
-    config_dir: &Path,
-) -> Option<std::path::PathBuf> {
-    let primary = instance_file_path_in(primary_dir, config_dir, "sock");
-    unix_socket_path_fits(&primary).then_some(primary)
-}
-
-#[cfg(unix)]
-fn primary_socket_path(config_dir: &Path) -> Option<std::path::PathBuf> {
-    instance_primary_socket_path_in(&std::env::temp_dir(), config_dir)
-}
-
-#[cfg(unix)]
-fn fallback_socket_path(config_dir: &Path) -> std::path::PathBuf {
-    instance_file_path_in(Path::new("/tmp"), config_dir, "sock")
-}
-
-#[cfg(unix)]
-fn instance_socket_candidates(config_dir: &Path) -> Vec<std::path::PathBuf> {
-    match primary_socket_path(config_dir) {
-        Some(primary) => {
-            let fallback = fallback_socket_path(config_dir);
-            if fallback != primary {
-                vec![primary, fallback]
-            } else {
-                vec![primary]
-            }
+) -> InstancePaths {
+    let fallback_socket = instance_file_path_in(fallback_dir, config_dir, "sock");
+    let primary_socket = {
+        let primary = instance_file_path_in(primary_dir, config_dir, "sock");
+        unix_socket_path_fits(&primary).then_some(primary)
+    };
+    let sockets = match &primary_socket {
+        Some(primary) if *primary != fallback_socket => {
+            vec![primary.clone(), fallback_socket.clone()]
         }
-        None => vec![fallback_socket_path(config_dir)],
+        Some(primary) => vec![primary.clone()],
+        None => vec![fallback_socket.clone()],
+    };
+    InstancePaths {
+        primary_socket,
+        fallback_socket,
+        sockets,
     }
 }
 
 #[cfg(unix)]
-fn pid_lock_path_with_fallback(
-    primary_dir: &Path,
-    fallback_dir: &Path,
-    config_dir: &Path,
-) -> std::path::PathBuf {
-    let primary = instance_file_path_in(primary_dir, config_dir, "pid");
-    if unix_socket_path_fits(&primary) {
-        primary
-    } else {
-        instance_file_path_in(fallback_dir, config_dir, "pid")
-    }
-}
-
-#[cfg(unix)]
-fn pid_lock_candidates(config_dir: &Path) -> Vec<std::path::PathBuf> {
-    let primary = pid_lock_path_with_fallback(&std::env::temp_dir(), Path::new("/tmp"), config_dir);
-    let fallback = instance_file_path_in(Path::new("/tmp"), config_dir, "pid");
-    if fallback != primary {
-        vec![primary, fallback]
-    } else {
-        vec![primary]
-    }
+fn instance_paths(config_dir: &Path) -> InstancePaths {
+    instance_paths_in(&std::env::temp_dir(), Path::new("/tmp"), config_dir)
 }
 
 #[cfg(unix)]
@@ -225,124 +192,14 @@ fn send_show_request(socket_path: &Path) -> bool {
     }
 }
 
-#[cfg(unix)]
-fn read_pid_lock(path: &Path) -> Option<u32> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
-}
-
-#[cfg(unix)]
-fn pid_is_other_live(pid: u32) -> bool {
-    if pid == 0 || pid == std::process::id() {
-        return false;
-    }
-    // SAFETY: kill(pid, 0) is a query-only liveness probe (no signal sent).
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    if rc == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(unix)]
-fn notify_pid_lock_owner(pid: u32) -> bool {
-    // SAFETY: SIGUSR1 is handled by the fallback listener's show hook.
-    unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) == 0 }
-}
-
-/// Best-effort process-name check before sending SIGUSR1 to a pid-lock owner.
-///
-/// Pid files can outlive a crashed instance and the OS may reuse that pid for
-/// an unrelated process; never signal unless the executable still looks like
-/// Voxis. `None` means the check itself was unavailable (we then avoid
-/// signalling while keeping the single-instance guard).
-#[cfg(unix)]
-fn process_looks_like_voxis(pid: u32) -> Option<bool> {
-    let looks_like = |name: &str| {
-        let lower = name.trim().to_ascii_lowercase();
-        let base = lower.rsplit('/').next().unwrap_or(&lower);
-        base.starts_with("voice") || base.starts_with("voxis")
-    };
-
-    #[cfg(target_os = "linux")]
-    {
-        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-        Some(looks_like(&comm))
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        let output = std::process::Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "comm="])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let name = String::from_utf8_lossy(&output.stdout);
-        if name.trim().is_empty() {
-            return None;
-        }
-        Some(looks_like(&name))
-    }
-}
-
-#[cfg(unix)]
-fn handoff_with_paths(
-    socket_paths: &[std::path::PathBuf],
-    pid_lock_paths: &[std::path::PathBuf],
-) -> bool {
-    handoff_with_paths_and_verifier(socket_paths, pid_lock_paths, process_looks_like_voxis)
-}
-
-#[cfg(unix)]
-fn handoff_with_paths_and_verifier(
-    socket_paths: &[std::path::PathBuf],
-    pid_lock_paths: &[std::path::PathBuf],
-    verify_owner: impl Fn(u32) -> Option<bool>,
-) -> bool {
-    // Socket-first: the short hashed socket is the primary IPC and has no
-    // PID-reuse hazard.
-    for socket in socket_paths {
-        if send_show_request(socket) {
-            return true;
-        }
-    }
-    for pid_lock_path in pid_lock_paths {
-        if let Some(pid) = read_pid_lock(pid_lock_path) {
-            if pid_is_other_live(pid) {
-                match verify_owner(pid) {
-                    Some(true) => {
-                        let _ = notify_pid_lock_owner(pid);
-                        return true;
-                    }
-                    Some(false) => {
-                        // PID was reused by an unrelated process: treat the
-                        // lock as stale, never signal it.
-                        let _ = std::fs::remove_file(pid_lock_path);
-                    }
-                    None => {
-                        tracing::debug!(
-                            "pid lock owner {pid} could not be verified; not signaling"
-                        );
-                        return true;
-                    }
-                }
-            } else {
-                // Stale pid lock from a crashed instance: remove and continue.
-                let _ = std::fs::remove_file(pid_lock_path);
-            }
-        }
-    }
-    false
-}
-
 /// Returns true when an existing instance accepted the `show` request and the
 /// current process should exit without starting a second app.
 #[cfg(unix)]
 pub fn handoff_to_existing_instance(config_dir: &Path) -> bool {
-    let sockets = instance_socket_candidates(config_dir);
-    let pid_paths = pid_lock_candidates(config_dir);
-    handoff_with_paths(&sockets, &pid_paths)
+    instance_paths(config_dir)
+        .sockets
+        .iter()
+        .any(|socket| send_show_request(socket))
 }
 
 #[cfg(not(unix))]
@@ -375,7 +232,7 @@ fn bind_instance_socket(path: &Path) -> std::io::Result<std::os::unix::net::Unix
         }
         Ok(_) => {
             // Explicit non-socket (e.g. directory): path error, not in-use;
-            // callers may fall back to /tmp or the pid lock.
+            // callers may fall back to /tmp.
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "instance socket path exists and is not a socket",
@@ -385,68 +242,6 @@ fn bind_instance_socket(path: &Path) -> std::io::Result<std::os::unix::net::Unix
         Err(error) => return Err(error),
     }
     UnixListener::bind(path)
-}
-
-#[cfg(unix)]
-static SHOW_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-
-#[cfg(unix)]
-extern "C" fn handle_show_signal(_signal: libc::c_int) {
-    SHOW_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-#[cfg(unix)]
-fn write_pid_lock(path: &Path) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, std::process::id().to_string())
-}
-
-/// Last-resort fallback when no socket path is bindable: install a SIGUSR1
-/// show hook, then publish our pid in a short hashed lockfile.
-#[cfg(unix)]
-fn install_pid_lock_fallback(app: &App, pid_lock_paths: &[std::path::PathBuf]) {
-    // SAFETY: the handler only stores an atomic flag (async-signal-safe).
-    unsafe {
-        libc::signal(
-            libc::SIGUSR1,
-            handle_show_signal as *const () as libc::sighandler_t,
-        );
-    }
-    let handle = app.handle().clone();
-    std::thread::spawn(move || {
-        crate::diagnostics::fatal::install_thread_altstack_best_effort();
-        loop {
-            if SHOW_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                show_main_window(&handle);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(150));
-        }
-    });
-    let mut last_error = None;
-    let mut written = None;
-    for path in pid_lock_paths {
-        match write_pid_lock(path) {
-            Ok(()) => {
-                written = Some(path);
-                break;
-            }
-            Err(error) => last_error = Some(error),
-        }
-    }
-    if let Some(path) = written {
-        record_owned_instance_file(path);
-        tracing::warn!(
-            "single-instance socket unavailable; using pid lock fallback at {:?}",
-            path
-        );
-    } else {
-        tracing::warn!(
-            "single-instance pid lock fallback failed: {last_error:?}"
-        );
-    }
 }
 
 #[cfg(unix)]
@@ -526,16 +321,18 @@ fn acquire_instance_listener(
 ///
 /// Returns `false` when a startup race handed off to an already-running
 /// instance (the caller must stop configuring/skipping setup); `true` when
-/// this process owns the instance (socket or pid-lock fallback).
+/// this process owns the instance socket (or when no socket is bindable and
+/// the app starts without the best-effort guard).
 #[cfg(unix)]
 pub fn start_instance_listener(app: &App) -> bool {
     let config_dir = app.state::<storage::AppPaths>().config_dir().clone();
-    let primary = primary_socket_path(&config_dir);
-    let fallback = fallback_socket_path(&config_dir);
+    let paths = instance_paths(&config_dir);
 
-    match acquire_instance_listener(primary.as_deref(), &fallback, || {
-        handoff_to_existing_instance(&config_dir)
-    }) {
+    match acquire_instance_listener(
+        paths.primary_socket.as_deref(),
+        &paths.fallback_socket,
+        || handoff_to_existing_instance(&config_dir),
+    ) {
         AcquireInstance::Listener(listener, path) => {
             record_owned_instance_file(&path);
             tracing::debug!("single-instance listener at {:?}", path);
@@ -554,7 +351,7 @@ pub fn start_instance_listener(app: &App) -> bool {
                 .unwrap_or(false)
             {
                 // Another instance already owns the canonical socket; never
-                // start a concurrent fallback/pid-lock instance.
+                // start a concurrent instance on another path.
                 let _ = handoff_to_existing_instance(&config_dir);
                 tracing::warn!(
                     "single-instance socket already in use; exiting duplicate without fallback"
@@ -563,18 +360,11 @@ pub fn start_instance_listener(app: &App) -> bool {
                 return false;
             }
 
-            // Path/permission failure on all socket paths: maybe a pid-lock
-            // instance exists; otherwise become the pid-lock owner.
-            if handoff_to_existing_instance(&config_dir) {
-                tracing::info!("Existing Voxis instance accepted pid-lock handoff; exiting duplicate");
-                quit_app(app.handle());
-                return false;
-            }
-            let pid_paths = pid_lock_candidates(&config_dir);
+            // Path/permission failure on all socket paths: start normally
+            // without the best-effort single-instance guard.
             tracing::warn!(
-                "single-instance socket unavailable ({error:?}); trying pid-lock fallback"
+                "single-instance socket unavailable ({error:?}); continuing without single-instance guard"
             );
-            install_pid_lock_fallback(app, &pid_paths);
             true
         }
     }
