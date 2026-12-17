@@ -12,7 +12,7 @@ The app records audio from a selected input device, transcribes it through a clo
 ## Features
 
 * Built-in on-device transcription with no server, Python, or Docker: GigaAM-v4 for Russian/English (~247 MB) and optional Whisper large-v3-turbo for 99 languages + translate (~1.04 GB).
-* Local mode keeps audio on your machine; manage models in **Settings → Provider → Local (on-device)**.
+* Local mode keeps audio on your machine; manage models in **Settings → Transcription → Local (on-device)**.
 * Cloud transcription through any OpenAI-compatible `/audio/transcriptions` endpoint (Groq by default) or the built-in local engine.
 * Native hotkeys, VAD, dictionary replacements, LLM post-processing, history, and editable overlay themes.
 

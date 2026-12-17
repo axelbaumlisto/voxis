@@ -2,7 +2,7 @@
 
 > **TL;DR — Voxis can transcribe entirely on-device with a model running
 > inside the app process (no separate server, no Python). Pick a model in
-> Settings → Provider → Local, or import your own (folder or HTTPS
+> Settings → Transcription → Local, or import your own (folder or HTTPS
 > manifest). The cloud transcription path (Groq / OpenAI-compatible
 > `api_url_override`, see [SELF_HOSTED_TRANSCRIPTION.md](SELF_HOSTED_TRANSCRIPTION.md))
 > is unchanged.**
@@ -14,7 +14,7 @@
 > **1.04 GB**, covers 99 languages and can translate to English, but is much
 > slower on CPU. Models live in the app's config directory under
 > `models/<id>/` (for example `~/.config/voxis/models/<id>/` on Linux), and
-> you manage them in **Settings → Provider → Local (on-device)**.
+> you manage them in **Settings → Transcription → Local (on-device)**.
 
 This document is the reference for the local transcription feature: how it
 is wired into the configuration, the bundled model catalog, the
@@ -102,7 +102,7 @@ Notes:
 
 ---
 
-## Settings UI (Settings → Provider → Local)
+## Settings UI (Settings → Transcription → Local)
 
 The panel (`src/components/settings/LocalModelsPanel.tsx`) is the primary UI
 for local models:
@@ -264,7 +264,7 @@ catalog** pinned at build time in `crates/voxis-core/src/config/consts.rs`:
   access is ever needed to list/install builtin models using the builtin
   catalog).
 - **Refresh command.** `local_catalog_refresh` (button **"Check catalog
-  updates"** in Settings → Provider → Local) enforces `https://`, downloads,
+  updates"** in Settings → Transcription → Local) enforces `https://`, downloads,
   verifies the SHA-256 pin, validates and saves the catalog, then returns
   `{ models, updates_available }` with the refreshed list. Errors use the
   standard structured error shape: `catalog_unavailable` (feature not
@@ -498,7 +498,7 @@ tens of milliseconds each.
 
 ## Bring your own model (BYO)
 
-Settings → Provider → Local → **Import model** accepts either a local
+Settings → Transcription → Local → **Import model** accepts either a local
 folder path or an `https://` URL to a manifest. `http://` URLs are
 rejected.
 

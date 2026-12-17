@@ -70,14 +70,14 @@ Voxis uses cloud transcription by default. For the default Groq endpoint:
 1. Create/sign in to a Groq account at [console.groq.com](https://console.groq.com/).
 2. Open **API Keys** in the Groq Console.
 3. Create a new key and copy it once.
-4. Paste it into **Settings → Provider → API Key**.
+4. Paste it into **Settings → Transcription → API Key**.
 5. Use the default `whisper-large-v3` transcription model or select `whisper-large-v3-turbo` in Settings.
 
 Key format:
 
 - Paste the raw key only — no `Bearer ` prefix, no quotes, no extra spaces.
 - Groq keys usually look like `gsk_...`.
-- OpenAI keys usually look like `sk-...`; that is only an OpenAI credential-format example. The Settings UI includes OpenAI, but the current transcription client uses the default Groq-compatible transcription endpoint unless a Custom Endpoint URL is set in Settings → Provider → "Custom Endpoint URL (Advanced)" (stored as `api_url_override`; also settable by tests or a custom build).
+- OpenAI keys usually look like `sk-...`; that is only an OpenAI credential-format example. The legacy `cloud_provider` label is no longer a Settings control; the transcription client uses the default Groq-compatible endpoint unless a Custom Endpoint URL is set in Settings → Transcription (stored as `api_url_override`; also settable by tests or a custom build).
 
 Check current Groq access limits/pricing in the Groq Console.
 

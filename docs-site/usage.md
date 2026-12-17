@@ -21,7 +21,7 @@ The overlay mirrors idle, recording, transcribing, and error states. It also sup
 
 Voxis can transcribe offline with a model running inside the app process (no server, Python, or Docker).
 
-1. Open **Settings → Provider** and choose **Local (on-device)** under **Transcription source**.
+1. Open **Settings → Transcription** and choose **Local (on-device)** under **Transcription source**.
 2. In **Local models**, click **Download** on a catalog model. **GigaAM-v4** (Russian/English, ~247 MB) is the recommended default; **Whisper large-v3-turbo** (~1.04 GB) covers 99 languages and can translate to English, but is much slower on CPU. The first download needs an internet connection; after that, transcription stays on your device.
 3. Model cards show **Not installed**, **Downloading N%**, **Installed**, or **Broken** (with the reason). Wait for **Installed**, then click **Select** (it becomes **Active**). If Local is selected with no active installed model, a banner prompts you to choose or download one.
 4. Downloads keep running while you navigate elsewhere in the app; the global download indicator outside Settings shows the model, percent, and a Cancel button.

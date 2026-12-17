@@ -23,7 +23,7 @@ now also has a built-in local ASR path — see
 
 Since the local-ASR feature landed, Voxis can run ASR models *inside the
 app process* via the embedded sherpa-onnx runtime, with no external server
-and no Python. Choose **Settings → Provider → Local (on-device)**, download
+and no Python. Choose **Settings → Transcription → Local (on-device)**, download
 a catalog model (e.g. GigaAM-v4 RNN-T int8 for Russian/English), or import
 your own model folder / HTTPS manifest. Audio never leaves the machine on
 this path.
@@ -92,8 +92,8 @@ OpenAI's own `/v1/audio/transcriptions` and by the projects listed below.
 
 ## Known cloud endpoints
 
-Set **Settings → Provider → API Key** and, for anything other than Groq,
-set **Settings → Provider → "Custom Endpoint URL (Advanced)"** (stored as
+Set **Settings → Transcription → API Key** and, for anything other than Groq,
+set **Settings → Transcription → "Custom Endpoint URL"** (stored as
 `api_url_override`; also settable by tests or a custom build):
 
 | Provider | URL | Notes |
@@ -107,10 +107,10 @@ set **Settings → Provider → "Custom Endpoint URL (Advanced)"** (stored as
 ## Self-hosted / fully offline options
 
 If you want transcription with no cloud dependency at all, you have two
-choices: use the built-in in-process local models (Settings → Provider →
+choices: use the built-in in-process local models (Settings → Transcription →
 Local, no server needed — see [LOCAL_MODELS.md](LOCAL_MODELS.md)), or
-self-host a Whisper-compatible server and point the **Custom Endpoint URL
-(Advanced)** field (Settings → Provider, stored as `api_url_override`) at
+self-host a Whisper-compatible server and point the **Custom Endpoint URL**
+field (Settings → Transcription, stored as `api_url_override`) at
 `http://localhost:<port>/v1/audio/transcriptions` (adjust the path to match
 the server you choose).
 

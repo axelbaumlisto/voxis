@@ -19,8 +19,8 @@ and the cloud client does not ship a provider-specific SDK per vendor or a
 platform-native transcription backend by design; built-in local models are a
 separate in-process path described below.
 
-You can set this endpoint directly in the app: Settings → Provider →
-"Custom Endpoint URL (Advanced)" (stored as `api_url_override`), which
+You can set this endpoint directly in the app: Settings → Transcription →
+"Custom Endpoint URL" (stored as `api_url_override`), which
 validates the URL client-side and offers a one-click preset for the
 self-hosted `speaches` setup described below. The same field can also be
 set by tests or a custom build. See the full write-up linked below for
@@ -30,7 +30,7 @@ exact steps, verified endpoints, and worked examples.
 
 Voxis can run ASR models *inside the app process* via the embedded
 sherpa-onnx runtime, with no external server and no Python. Choose
-**Settings → Provider → Local (on-device)**, download a catalog model (e.g.
+**Settings → Transcription → Local (on-device)**, download a catalog model (e.g.
 GigaAM-v4 RNN-T int8 for Russian/English, ~247 MB, or Whisper large-v3-turbo
 for 99 languages, ~1.04 GB and slow on CPU), or import your own model folder /
 HTTPS manifest. Audio never leaves the machine on this path.

@@ -15,7 +15,7 @@ Zero-lag native hotkeys, Rust CPAL audio core, a Whisper-compatible transcriptio
 
 By default, recorded audio is sent to Groq's cloud API for transcription using a Whisper-compatible client — audio leaves your machine on every recording. To keep audio off third-party servers, Voxis offers two paths:
 
-- **Local (on-device) — built in, no server required.** Open **Settings → Provider → Local (on-device)** and download a model. Voxis runs transcription inside the app process via embedded sherpa-onnx; in Local mode audio stays on your device and no API key is needed. The default **GigaAM-v4** model (Russian/English, ~247 MB) works on any modern laptop CPU; optional **Whisper large-v3-turbo** (~1.04 GB) adds 99 languages and translate-to-English but is slow on CPU. No Docker or Python is needed; only the model download uses the network.
+- **Local (on-device) — built in, no server required.** Open **Settings → Transcription → Local (on-device)** and download a model. Voxis runs transcription inside the app process via embedded sherpa-onnx; in Local mode audio stays on your device and no API key is needed. The default **GigaAM-v4** model (Russian/English, ~247 MB) works on any modern laptop CPU; optional **Whisper large-v3-turbo** (~1.04 GB) adds 99 languages and translate-to-English but is slow on CPU. No Docker or Python is needed; only the model download uses the network.
 - **Self-hosted endpoint.** Point the provider option `api_url_override` (the `apiUrlOverride` field of the provider settings) at any OpenAI-compatible `/audio/transcriptions` server (e.g. a self-hosted whisper.cpp or `speaches` container); once set, no audio reaches Groq or any other third-party cloud server. See [docs/SELF_HOSTED_TRANSCRIPTION.md](docs/SELF_HOSTED_TRANSCRIPTION.md).
 
 See [SECURITY.md](SECURITY.md) for credential and data-storage guidance.
@@ -60,7 +60,7 @@ bun run lint                      # ESLint
 
 Voxis uses cloud transcription by default. For the default Groq endpoint,
 create a key in the [Groq Console](https://console.groq.com/) and paste the raw
-key into **Settings → Provider → API Key**. Groq keys usually look like
+key into **Settings → Transcription → API Key**. Groq keys usually look like
 `gsk_...`; paste only the key, without `Bearer`, quotes, or extra spaces. Check
 current access limits/pricing in the Groq Console.
 
@@ -68,12 +68,11 @@ In Cloud mode the default transcription model is `whisper-large-v3`; Settings
 also offers `whisper-large-v3-turbo`. In Local mode Voxis uses the installed
 local model you select (default catalog model `gigaam-v4-rnnt-int8`, GigaAM-v4
 RU/EN ~247 MB; optional `whisper-large-v3-turbo-int8` for 99 languages and
-translate, ~1.04 GB) and does not need a cloud API key. The cloud Provider
-dropdown stores Groq/OpenAI labels, but
-the current transcription path uses the default Groq-compatible endpoint unless
-a Custom Endpoint URL is set in Settings → Provider → "Custom Endpoint URL
-(Advanced)" (stored as `api_url_override`; also settable by tests or a custom
-build). OpenAI keys often start
+translate, ~1.04 GB) and does not need a cloud API key. The legacy `cloud_provider`
+label is stored for compatibility but is no longer a Settings control; the
+current transcription path uses the default Groq-compatible endpoint unless a
+Custom Endpoint URL is set in Settings → Transcription (stored as
+`api_url_override`; also settable by tests or a custom build). OpenAI keys often start
 with `sk-...`; that is only an OpenAI credential example, not the expected key
 for default Groq transcription. Optional LLM post-processing has separate
 provider/model/API-key settings.
@@ -96,7 +95,7 @@ changes required. This is intentional: the cloud client deliberately does
 HTTP shape) or a platform-native (e.g. macOS `SpeechAnalyzer`) transcription
 backend, to keep the client small and avoid multiplying platform-specific code
 paths. Fully on-device transcription without any server is a separate built-in
-path: embedded sherpa-onnx models in **Settings → Provider → Local (on-device)**
+path: embedded sherpa-onnx models in **Settings → Transcription → Local (on-device)**
 (no Docker, Python, or API key; audio stays on the machine) — see
 [docs/LOCAL_MODELS.md](docs/LOCAL_MODELS.md).
 
