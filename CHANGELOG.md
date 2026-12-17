@@ -1,3 +1,84 @@
+## v0.3.0 (Voxis desktop)
+
+### Added
+- **Settings redesign (6 sections + collapsed Advanced & About).** Transcription
+  (Cloud/Local, honest custom-endpoint field with docs link), Recording & Hotkey,
+  Output (incl. Audio Feedback and LLM post-processing card), Overlay, History &
+  Privacy (retention + `history_enabled`), Advanced & About. Working features that
+  had lost their UI (audio feedback, diagnostics export, profile export, update
+  check, always-on microphone) are back in the right place; dead/duplicate
+  controls removed from the UI (fields stay in config for compatibility).
+- **Local models micro-UX**: clear error codes and localized broken-model reasons
+  (`reason_code`), re-download for broken catalog models, reinstall flow for
+  repeated catalog-id import, honest "not configured in this build" catalog notice,
+  real on-disk size, language list collapse, import `Importing…` state, concurrent
+  download indicator fixes.
+- **First-run outcome**: onboarding setup card when no provider is configured,
+  History guidance + Settings link, typed `missing_api_key`/`missing_local_model`
+  errors with "Open Settings", "Run onboarding again" action.
+- **Structured errors**: `{code, detail}` payloads for error events and command
+  rejections with EN/RU localization, single no-reflow error surface (contrast
+  ≥4.5:1), status priority Recording/Transcribing > error, stale-error clearing.
+- **In-app ConfirmDialog** for History Clear/per-entry delete, Dictionary delete,
+  Local model delete and unsaved-settings discard (no native `window.confirm`).
+- **Tray & window lifecycle**: localized tray menu/rebuild on language change,
+  Copy Last Message gating, Post-processing toggle sync, non-fatal tray setup on
+  Linux without StatusNotifier, close/Esc hide-to-tray or quit contract with
+  dirty-settings guard, offline single-instance handoff, in-app Quit.
+- **Failed transcription metadata**: real `language` and `duration` (from WAV)
+  persisted and shown in failed-history cards.
+- **Verification harness**: mocked Playwright settings snapshots EN/RU as a real
+  pixel-regression gate (`toHaveScreenshot`), full Linux container smoke script
+  (`scripts/container-smoke.sh`) with Xvfb + PulseAudio + TTS fixture + OCR/xdotool.
+
+### Changed
+- **Default overlay position is bottom-center and default theme is `metaballs3d`**
+  (was bottom-left / `default`). Existing profiles keep stored values.
+- Numeric settings validate ranges inline + server-side (parity test); Save UX
+  pinned header/footer with dirty/saved/saving states, unsaved-changes guard for
+  links, Escape, keyboard navigation shortcuts and close/quit.
+- Settings layout/a11y: `align-items: start`, ≥44px switch rows, ≥32px icon
+  buttons, ≥12px text, focus-visible, reduced-motion (incl. all overlay themes),
+  RU pluralization and copy pass.
+- Local model import/verify/delete flows; `local_model_set_active` command removed
+  (Select is dirty+Save).
+- Local ASR broken-reason classification moved from English regexes into Rust
+  structured codes; `suggestions` honor `llm.api_url`/`llm.model`; `llm.api_key`
+  copy made honest (fallback only in suggestions); own-window auto-type guard
+  covers both typing and paste modes (clipboard-only).
+
+### Fixed
+- **Linux overlay startup crash** (`set_ignore_cursor_events` on hidden/unrealized
+  GTK window panicked in tao) — realize GTK widget on main thread before applying
+  click-through.
+- **Esc on Linux without a tray did nothing** — missing `core:window:allow-close`
+  capability.
+- **`retention_limit=0` wiped the entire history** — guard + cross-field validation
+  + load normalization (`preserve_limit`+0 → `never`).
+- **Corrupt inert config values blocked every save** — load-time sanitization and
+  save validation only for active fields.
+- **Concurrent breadcrumbs ring writes could lose the newest record** — CAS
+  publication fix; parallel test flakiness fixed (hotplug latch, recorder/orchestrator
+  fake streams).
+- **VAD toggle always fell back to threshold** — Silero VAD is bundled; ON now
+  writes `enabled=true, backend=silero`, OFF `false/none`.
+- **Theme preview left idle overlay visible/interactive after leaving Settings** —
+  ThemeSelect unmount cleanup.
+- **Keyboard shortcuts H/W/S bypassed Settings unsaved guard** — guard now applies.
+- **Generate from History without API key showed raw English** — structured
+  `missing_api_key` + RU localization + Open Settings link.
+- **Auto-type into own window** — both AutoType and ClipboardPaste modes skip
+  typing/paste when a Voxis window is focused (clipboard-only).
+- **Onboarding taught AltGr** while actual default hotkey is Right Ctrl; mic test
+  false-positive when no audio devices — real capture probe with explicit error.
+- **ConfirmDialog / native dialogs**: History Clear and Dictionary delete no
+  longer rely on native `window.confirm` (silently true in containers).
+- `vad.prefill_frames` placeholder 2→6; `shortcut_bindings` hidden; `cloud_provider`
+  informational select removed; overlay backend merged into `overlay.enabled`;
+  stale "Requires restart" note removed.
+- Windows cross-check (`cargo xwin check -p voice`) and macOS desktop build/launch
+  verified for this release.
+
 ## Unreleased
 
 ### Changed
