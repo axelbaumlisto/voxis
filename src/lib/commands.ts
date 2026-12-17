@@ -724,10 +724,6 @@ export async function removeLocalModel(id: string): Promise<void> {
   return invoke<void>("local_model_remove", { id });
 }
 
-export async function setActiveLocalModel(id: string): Promise<void> {
-  return invoke<void>("local_model_set_active", { id });
-}
-
 export async function verifyLocalModel(id: string): Promise<void> {
   return invoke<void>("local_model_verify", { id });
 }

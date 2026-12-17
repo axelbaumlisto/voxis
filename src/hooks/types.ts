@@ -9,14 +9,6 @@ export interface AsyncState<T> {
 }
 
 /**
- * Extended async state with setters for manual updates.
- */
-export interface AsyncStateWithSetters<T> extends AsyncState<T> {
-  setData: React.Dispatch<React.SetStateAction<T>>;
-  setError: React.Dispatch<React.SetStateAction<string | null>>;
-}
-
-/**
  * Standard interface for CRUD operations on collections.
  *
  * @template T - The entity type
@@ -52,23 +44,3 @@ export interface CrudHookResult<T, IdType, CreateInput, UpdateInput>
   /** The items collection (alias for data for clarity) */
   items?: T[];
 }
-
-/**
- * Helper type for hooks that use numeric IDs.
- */
-export type NumericCrudHookResult<T, CreateInput, UpdateInput> = CrudHookResult<
-  T,
-  number,
-  CreateInput,
-  UpdateInput
->;
-
-/**
- * Helper type for hooks that use string IDs.
- */
-export type StringCrudHookResult<T, CreateInput, UpdateInput> = CrudHookResult<
-  T,
-  string,
-  CreateInput,
-  UpdateInput
->;
