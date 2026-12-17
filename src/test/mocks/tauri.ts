@@ -257,6 +257,12 @@ export function setupDefaultMocks() {
       // LLM Provider commands
       case "get_llm_providers":
         return [...mockLlmProviders];
+      case "list_llm_prompts":
+        return [];
+      case "get_active_llm_prompt_id":
+        return null;
+      case "is_tray_available":
+        return true;
       case "add_llm_provider":
         return undefined;
       case "update_llm_provider":

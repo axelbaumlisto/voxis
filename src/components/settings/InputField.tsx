@@ -8,6 +8,7 @@ function InputControl(props: {
   onBlur?: () => void;
   placeholder?: string;
   readonly: boolean;
+  title?: string;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
@@ -23,6 +24,7 @@ function InputControl(props: {
       onBlur={props.onBlur}
       placeholder={props.placeholder}
       readOnly={props.readonly}
+      title={props.title ?? (props.readonly && props.value ? props.value : undefined)}
       aria-readonly={props.readonly || undefined}
       aria-invalid={props.ariaInvalid}
       aria-describedby={props.ariaDescribedBy}
@@ -40,6 +42,8 @@ interface InputFieldProps {
   description?: string;
   type?: "text" | "number";
   readonly?: boolean;
+  /** Tooltip for the full value (e.g. a clipped read-only URL). */
+  title?: string;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
@@ -54,6 +58,7 @@ function InputField({
   description,
   type = "text",
   readonly = false,
+  title,
   ariaInvalid,
   ariaDescribedBy,
   inputMode,
@@ -67,6 +72,7 @@ function InputField({
         onBlur={onBlur}
         placeholder={placeholder}
         readonly={readonly}
+        title={title}
         ariaInvalid={ariaInvalid}
         ariaDescribedBy={ariaDescribedBy}
         inputMode={inputMode}

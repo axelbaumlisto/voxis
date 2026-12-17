@@ -80,14 +80,7 @@ export default function UpdateNotice({ label, description }: UpdateNoticeProps) 
           <div
             data-testid="check-for-update-result"
             role="status"
-            style={{
-              padding: "8px 12px",
-              border: "1px solid var(--border, #2a2a2a)",
-              borderRadius: 4,
-              fontSize: "0.85em",
-              lineHeight: 1.4,
-              wordBreak: "break-word",
-            }}
+            className="settings-update-result"
           >
             {result.update_available ? (
               <>

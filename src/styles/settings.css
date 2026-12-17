@@ -20,6 +20,9 @@
   top: 0;
   z-index: 2;
   background: var(--bg);
+  /* Soft scroll-edge fade (M4): cards scrolling under the pinned header fade
+     into the background instead of showing a hard-sliced sliver. */
+  box-shadow: 0 10px 10px -6px var(--bg);
 }
 
 .settings-page-body {
@@ -109,6 +112,19 @@
   font-size: var(--font-sm);
 }
 
+/* Update-check result: muted status row, not button-like (L6). */
+.settings-update-result {
+  color: var(--fg-muted);
+  font-size: var(--font-sm);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.settings-update-result a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 /* Settings Grid */
 .settings-grid {
   display: grid;
@@ -177,6 +193,9 @@
 .llm-prompt-row select {
   flex: 1 1 140px;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .llm-prompt-row button,
@@ -196,6 +215,9 @@
 .llm-prompt-manager__toolbar select {
   flex: 1 1 160px;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .llm-prompt-manager__list {
@@ -330,6 +352,7 @@
   border-style: dashed;
   color: var(--fg-muted);
   cursor: default;
+  text-overflow: ellipsis;
 }
 
 .settings-field-input[readonly]:hover,
@@ -476,6 +499,7 @@
 
 .theme-preview-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--spacing-xs);
 }
 
@@ -486,6 +510,7 @@
   font-size: var(--font-sm);
   padding: 4px 8px;
   min-height: 32px;
+  white-space: nowrap;
   cursor: pointer;
 }
 

@@ -145,6 +145,24 @@ describe("Layout", () => {
         expect(screen.getByText("c")).toBeInTheDocument();
         expect(screen.getByText("Esc")).toBeInTheDocument();
       });
+      await waitFor(() => {
+        expect(screen.getByText("Hide")).toBeInTheDocument();
+      });
+    });
+
+    it("labels the Escape hint as Quit when no tray host is available", async () => {
+      mockInvoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "is_tray_available") return false;
+        if (cmd === "check_permissions") return [];
+        if (cmd === "check_secure_input") return { enabled: false, holder_pid: null, holder_name: null };
+        if (cmd === "get_config") return { ...mockConfig };
+        return undefined;
+      });
+      renderLayout();
+      await waitFor(() => {
+        expect(screen.getByText("Quit")).toBeInTheDocument();
+      });
+      expect(screen.queryByText("Hide")).not.toBeInTheDocument();
     });
   });
 

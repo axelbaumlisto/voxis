@@ -956,9 +956,13 @@ function SettingsPage() {
                     <p id="settings-setup-card-title">
                       {t("settings.setupCardTitle")}
                     </p>
-                    <p className="settings-setup-card-body">
-                      {t("settings.setupCardBody")}
-                    </p>
+                    {/* In Local mode the amber no-model warning already states
+                        the same guidance; keep the card to title + actions. */}
+                    {config.active_provider !== "local" && (
+                      <p className="settings-setup-card-body">
+                        {t("settings.setupCardBody")}
+                      </p>
+                    )}
                     <div className="settings-setup-card-actions">
                       <button
                         type="button"

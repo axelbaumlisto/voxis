@@ -540,6 +540,19 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
 }
 
 // =============================================================================
+// Tray availability
+// =============================================================================
+
+/**
+ * Whether a tray icon is actually hosted in this run. False on Linux sessions
+ * without a StatusNotifier/AppIndicator host, where close/Esc quits instead of
+ * hiding. Used to label the footer Escape shortcut truthfully.
+ */
+export async function isTrayAvailable(): Promise<boolean> {
+  return invoke<boolean>("is_tray_available");
+}
+
+// =============================================================================
 // LLM Provider Commands
 // =============================================================================
 

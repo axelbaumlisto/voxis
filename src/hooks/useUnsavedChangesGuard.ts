@@ -146,6 +146,13 @@ export function useUnsavedChangesGuard(dirty: boolean): UnsavedChangesGuard {
         cancelLeave();
         return;
       }
+      // A modal opened on top of Settings (e.g. the prompt manager) owns
+      // Escape: let its own handler close it first instead of stacking the
+      // page-level unsaved-changes dialog over it. Check the DOM, not just
+      // the event target — focus may be outside the modal subtree.
+      if (document.querySelector("[role='dialog'], .modal-overlay")) {
+        return;
+      }
       const target = e.target as Element | null;
       if (
         target?.closest?.("input, textarea, [role='dialog'], .modal-overlay")

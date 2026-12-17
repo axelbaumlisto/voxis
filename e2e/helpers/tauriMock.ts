@@ -239,6 +239,9 @@ function browserInstallTauriMock(opts: {
       case "is_first_run":
         return false;
 
+      case "is_tray_available":
+        return true;
+
       case "plugin:app|version":
         return "0.3.0";
 

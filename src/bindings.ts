@@ -38,6 +38,17 @@ async quitApp() : Promise<void> {
     await TAURI_INVOKE("quit_app");
 },
 /**
+ * Whether a system tray icon is actually available in this run.
+ * 
+ * True when setup built a hosted tray icon, false when it was skipped
+ * (e.g. no StatusNotifier/AppIndicator host on Linux). The frontend uses it
+ * to label the Escape shortcut truthfully — "Hide" with a tray, "Quit"
+ * without one (same contract as the Rust close handler).
+ */
+async isTrayAvailable() : Promise<boolean> {
+    return await TAURI_INVOKE("is_tray_available");
+},
+/**
  * Get transcription history.
  */
 async getHistory(limit: number | null) : Promise<Result<HistoryEntry[], string>> {

@@ -973,6 +973,33 @@ describe("SettingsPage", () => {
       window.removeEventListener("keydown", replayListener);
     });
 
+    it("Escape inside the Manage prompts modal closes the modal without opening the unsaved dialog", async () => {
+      await renderWithConfig({
+        ...numericConfig,
+        llm: { ...numericConfig.llm, enabled: true },
+      });
+      await makeDirty();
+      fireEvent.click(screen.getByTestId("llm-prompt-manage"));
+      expect(screen.getByTestId("llm-prompt-manager-modal")).toBeInTheDocument();
+
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      });
+
+      expect(
+        screen.queryByTestId("llm-prompt-manager-modal")
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("dialog", { name: "Unsaved changes" })
+      ).not.toBeInTheDocument();
+    });
+
     it("cancels the confirm dialog with Escape without discarding", async () => {
       await renderWithConfig(numericConfig);
       await makeDirty();
@@ -1067,7 +1094,14 @@ describe("SettingsPage", () => {
         local_backend: "gigaam-v4-rnnt-int8",
       });
       await waitFor(() => {
-        expect(screen.getByTestId("settings-setup-card")).toBeInTheDocument();
+        const card = screen.getByTestId("settings-setup-card");
+        expect(card).toBeInTheDocument();
+        // L4: the Local no-model banner already carries the guidance, so the
+        // card keeps only its title + actions.
+        expect(card).not.toHaveTextContent(
+          /Choose how Voxis transcribes/i
+        );
+        expect(card.querySelector(".settings-setup-card-body")).toBeNull();
       });
     });
 

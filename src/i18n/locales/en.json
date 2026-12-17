@@ -355,6 +355,24 @@
     "llmPromptBody": "Prompt text",
     "llmPromptDefaultName": "New prompt",
     "llmPromptDefaultBody": "Fix grammar and punctuation in transcribed speech.",
+    "llmBuiltinPrompts": {
+      "fix_grammar": {
+        "name": "Fix grammar",
+        "body": "Fix grammar and punctuation in transcribed speech. Return ONLY the corrected text, no commentary."
+      },
+      "email_tone": {
+        "name": "Email tone",
+        "body": "Rewrite the transcribed speech as a polite professional email body. Preserve the user's intent. Return ONLY the rewritten text."
+      },
+      "bullet_list": {
+        "name": "Bullet list",
+        "body": "Turn the transcribed speech into a concise bullet list (one '- ' per point). Preserve the order. Return ONLY the list."
+      },
+      "summarize": {
+        "name": "Summarize",
+        "body": "Summarize the transcribed speech in 1–3 sentences. Return ONLY the summary."
+      }
+    },
     "providerName": "Name",
     "providerNamePlaceholder": "e.g., My Provider",
     "providerId": "ID",
@@ -415,6 +433,7 @@
     "skip": "Skip setup",
     "continueAnyway": "Continue anyway",
     "micBody": "Click below to test audio capture. Your OS may ask for microphone permission if it hasn't already.",
+    "micBodyNonMac": "Click below to test audio capture. If no device is found, connect a microphone and try again.",
     "testMicrophone": "Test microphone",
     "micGranted": "✅ Microphone capture is ready",
     "micFailed": "⚠ Microphone test failed: {{error}}",
@@ -501,6 +520,7 @@
     "dictionary": "Dictionary",
     "settings": "Settings",
     "copy": "Copy",
-    "hide": "Hide"
+    "hide": "Hide",
+    "quit": "Quit"
   }
 }

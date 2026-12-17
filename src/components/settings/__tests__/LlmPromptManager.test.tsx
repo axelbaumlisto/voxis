@@ -124,6 +124,77 @@ describe("LlmPromptManager", () => {
     );
   });
 
+  it("shows localized builtin prompt name/body and keeps stored values on edit", async () => {
+    listMock.mockReturnValue(
+      ok([
+        {
+          id: "fix_grammar",
+          name: "Fix grammar",
+          prompt:
+            "Fix grammar and punctuation in transcribed speech. Return ONLY the corrected text, no commentary.",
+        },
+        {
+          id: "email_tone",
+          name: "My edited name",
+          prompt: "My edited body",
+        },
+      ]),
+    );
+    render(<LlmPromptManager />);
+    await openManager();
+
+    await waitFor(() =>
+      expect(screen.getByTestId("llm-prompt-body-fix_grammar")).toHaveValue(
+        en.settings.llmBuiltinPrompts.fix_grammar.body,
+      ),
+    );
+    expect(screen.getByTestId("llm-prompt-name-fix_grammar")).toHaveValue(
+      en.settings.llmBuiltinPrompts.fix_grammar.name,
+    );
+    // User-edited row is never overwritten by the localized default.
+    expect(screen.getByTestId("llm-prompt-name-email_tone")).toHaveValue(
+      "My edited name",
+    );
+    expect(screen.getByTestId("llm-prompt-body-email_tone")).toHaveValue(
+      "My edited body",
+    );
+
+    // Editing the localized body writes the typed text with the stored name.
+    fireEvent.change(screen.getByTestId("llm-prompt-body-fix_grammar"), {
+      target: { value: "Customized body" },
+    });
+    await waitFor(() =>
+      expect(updateMock).toHaveBeenCalledWith(
+        "fix_grammar",
+        "Fix grammar",
+        "Customized body",
+      ),
+    );
+  });
+
+  it("has localized RU builtin prompt names/bodies and a full-name title on selects", async () => {
+    for (const id of ["fix_grammar", "email_tone", "bullet_list", "summarize"] as const) {
+      expect(ru.settings.llmBuiltinPrompts[id].name).toBeTruthy();
+      expect(ru.settings.llmBuiltinPrompts[id].body).toBeTruthy();
+      expect(ru.settings.llmBuiltinPrompts[id].name).not.toBe(
+        en.settings.llmBuiltinPrompts[id].name,
+      );
+      expect(ru.settings.llmBuiltinPrompts[id].body).not.toBe(
+        en.settings.llmBuiltinPrompts[id].body,
+      );
+    }
+    expect(en.settings.llmBuiltinPrompts.fix_grammar.name).toBe("Fix grammar");
+
+    getActiveMock.mockReturnValue(ok("email_tone"));
+    render(<LlmPromptManager />);
+    await waitFor(() =>
+      expect(screen.getByTestId("llm-prompt-active-select")).toHaveAttribute(
+        "title",
+        "Email tone",
+      ),
+    );
+  });
+
   it("has localized RU default prompt name and body", () => {
     expect(ru.settings.llmPromptDefaultName).toBeTruthy();
     expect(ru.settings.llmPromptDefaultBody).toBeTruthy();

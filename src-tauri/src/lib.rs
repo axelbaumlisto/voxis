@@ -105,6 +105,7 @@ pub fn specta_bindings_builder() -> tauri_specta::Builder<tauri::Wry> {
         crate::commands::config::save_config,
         // app lifecycle
         crate::commands::app::quit_app,
+        crate::commands::app::is_tray_available,
         // history
         crate::commands::history::get_history,
         crate::commands::history::add_history_entry,

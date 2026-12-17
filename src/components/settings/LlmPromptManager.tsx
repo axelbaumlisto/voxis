@@ -17,11 +17,55 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { commands } from "../../bindings";
 import type { LlmPrompt } from "../../bindings";
 import { unwrapResult } from "../../lib/commandResult";
 
 type LoadState = "idle" | "loading" | "error";
+
+/**
+ * English defaults seeded by the Rust registry
+ * (`crates/voxis-core/src/llm/prompts/mod.rs::default_prompts`).
+ * A builtin prompt whose stored name/body still equals its seed is shown in
+ * the UI locale (`settings.llmBuiltinPrompts.<id>.name|body`); once the user
+ * edits it, the stored text wins (never overwrite user content with a
+ * translation, and never persist the translation on its own).
+ */
+const BUILTIN_PROMPT_DEFAULTS: Record<string, { name: string; body: string }> = {
+  fix_grammar: {
+    name: "Fix grammar",
+    body: "Fix grammar and punctuation in transcribed speech. Return ONLY the corrected text, no commentary.",
+  },
+  email_tone: {
+    name: "Email tone",
+    body: "Rewrite the transcribed speech as a polite professional email body. Preserve the user's intent. Return ONLY the rewritten text.",
+  },
+  bullet_list: {
+    name: "Bullet list",
+    body: "Turn the transcribed speech into a concise bullet list (one '- ' per point). Preserve the order. Return ONLY the list.",
+  },
+  summarize: {
+    name: "Summarize",
+    body: "Summarize the transcribed speech in 1\u20133 sentences. Return ONLY the summary.",
+  },
+};
+
+/** Localized display fields for a prompt row; stored values stay untouched. */
+function displayPrompt(p: LlmPrompt, t: TFunction): { name: string; body: string } {
+  const builtin = BUILTIN_PROMPT_DEFAULTS[p.id];
+  if (!builtin) return { name: p.name, body: p.prompt };
+  return {
+    name:
+      p.name === builtin.name
+        ? t(`settings.llmBuiltinPrompts.${p.id}.name`)
+        : p.name,
+    body:
+      p.prompt === builtin.body
+        ? t(`settings.llmBuiltinPrompts.${p.id}.body`)
+        : p.prompt,
+  };
+}
 
 export interface LlmPromptManagerProps {
   /** When false the editor is rendered read-only — useful for previews. */
@@ -49,6 +93,11 @@ export default function LlmPromptManager({
   const [state, setState] = useState<LoadState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [managerOpen, setManagerOpen] = useState(false);
+  const displayed = (p: LlmPrompt) => displayPrompt(p, t);
+  const activePrompt = prompts.find((p) => p.id === activeId);
+  const activeTitle = activePrompt
+    ? displayed(activePrompt).name
+    : t("settings.llmPromptLegacy");
 
   const refresh = useCallback(async () => {
     setState("loading");
@@ -145,13 +194,14 @@ export default function LlmPromptManager({
           className="settings-field-input"
           data-testid="llm-prompt-active-select"
           value={activeId ?? ""}
+          title={activeTitle}
           onChange={(e) => void onSelectActive(e.target.value || null)}
           disabled={!editable || state === "loading"}
         >
           <option value="">{t("settings.llmPromptLegacy")}</option>
           {prompts.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.name}
+              {displayed(p).name}
             </option>
           ))}
         </select>
@@ -198,13 +248,14 @@ export default function LlmPromptManager({
                   id="llm-prompt-active-modal"
                   className="settings-field-input"
                   value={activeId ?? ""}
+                  title={activeTitle}
                   onChange={(e) => void onSelectActive(e.target.value || null)}
                   disabled={!editable || state === "loading"}
                 >
                   <option value="">{t("settings.llmPromptLegacy")}</option>
                   {prompts.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name}
+                      {displayed(p).name}
                     </option>
                   ))}
                 </select>
@@ -228,7 +279,9 @@ export default function LlmPromptManager({
               )}
 
               <ul className="llm-prompt-manager__list">
-                {prompts.map((p) => (
+                {prompts.map((p) => {
+                  const shown = displayed(p);
+                  return (
                   <li
                     key={p.id}
                     data-testid={`llm-prompt-row-${p.id}`}
@@ -238,7 +291,7 @@ export default function LlmPromptManager({
                       <input
                         type="text"
                         className="settings-field-input"
-                        value={p.name}
+                        value={shown.name}
                         data-testid={`llm-prompt-name-${p.id}`}
                         aria-label={t("settings.llmPromptName")}
                         onChange={(e) => void onUpdate(p.id, e.target.value, p.prompt)}
@@ -247,7 +300,7 @@ export default function LlmPromptManager({
                       <textarea
                         rows={3}
                         className="settings-field-input settings-textarea"
-                        value={p.prompt}
+                        value={shown.body}
                         data-testid={`llm-prompt-body-${p.id}`}
                         aria-label={t("settings.llmPromptBody")}
                         onChange={(e) => void onUpdate(p.id, p.name, e.target.value)}
@@ -265,7 +318,8 @@ export default function LlmPromptManager({
                       </button>
                     )}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </div>
           </div>

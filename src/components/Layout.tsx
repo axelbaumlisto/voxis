@@ -19,6 +19,7 @@ import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import {
   checkPermissions,
   checkSecureInput,
+  isTrayAvailable,
   openPermissionSettings,
   requestMicrophonePermission,
   requestAccessibilityPermission,
@@ -50,6 +51,23 @@ function Layout() {
 
   // Get shortcuts for footer display
   const footerShortcuts = getFooterShortcuts();
+  // Esc hides to tray when a tray is hosted, otherwise it quits (matches the
+  // Rust close contract). Default true until the one-shot query resolves so
+  // the footer never flickers from "Quit" to "Hide" on desktop.
+  const [trayAvailable, setTrayAvailable] = useState(true);
+  useEffect(() => {
+    let active = true;
+    isTrayAvailable()
+      .then((available) => {
+        if (active) setTrayAvailable(available);
+      })
+      .catch(() => {
+        // Non-Tauri/test environments: keep the desktop default.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Permission state
   const [permissions, setPermissions] = useState<PermissionInfo[]>([]);
@@ -233,7 +251,12 @@ function Layout() {
       <footer className="footer">
         {footerShortcuts.map((shortcut) => (
           <span key={shortcut.key}>
-            <span className="footer-key">{shortcut.keyLabel}</span> {t(shortcut.labelKey)}
+            <span className="footer-key">{shortcut.keyLabel}</span>{" "}
+            {t(
+              shortcut.code === "Escape" && !trayAvailable
+                ? "nav.quit"
+                : shortcut.labelKey
+            )}
           </span>
         ))}
       </footer>

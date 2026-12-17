@@ -482,6 +482,7 @@ pub fn command_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 
         commands::config::get_config,
         commands::config::save_config,
         commands::app::quit_app,
+        commands::app::is_tray_available,
         commands::history::get_history,
         commands::history::add_history_entry,
         commands::history::clear_history,

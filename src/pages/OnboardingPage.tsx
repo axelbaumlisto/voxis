@@ -20,6 +20,7 @@ import { commands } from "../bindings";
 import { unwrapResult } from "../lib/commandResult";
 import { describeError } from "../lib/errors";
 import { useHotkeyDisplay } from "../hooks/useHotkeyDisplay";
+import { isMac } from "../lib/platform";
 
 type Step = 0 | 1 | 2;
 
@@ -136,7 +137,11 @@ export default function OnboardingPage() {
                 label: t("onboarding.stepMicrophone"),
               })}
             </h2>
-            <p>{t("onboarding.micBody")}</p>
+            <p>
+              {isMac()
+                ? t("onboarding.micBody")
+                : t("onboarding.micBodyNonMac")}
+            </p>
             <div className="onboarding-actions">
               <button
                 type="button"
