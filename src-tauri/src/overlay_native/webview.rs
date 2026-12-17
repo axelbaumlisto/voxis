@@ -905,7 +905,7 @@ mod tests {
         // Visible REC/Transcribing/Queued status surfaces are click-through:
         // clicks pass to the application underneath.
         assert!(active_surface_click_through());
-        assert!(CLICK_THROUGH);
+        const _: () = assert!(CLICK_THROUGH);
         for state in [
             OverlayState::Recording,
             OverlayState::Transcribing,
@@ -916,7 +916,7 @@ mod tests {
         // Theme preview is the one interactive visible surface so the
         // drag/resize grips can receive pointer input.
         assert!(!preview_surface_click_through());
-        assert!(!PREVIEW_INTERACTIVE);
+        const _: () = assert!(!PREVIEW_INTERACTIVE);
     }
 
     #[test]

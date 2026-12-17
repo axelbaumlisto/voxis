@@ -144,6 +144,7 @@ mod tests {
     /// Save validation contract: corrupt/inert fields from an old config.db
     /// must not block saving the rest of the config.
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn test_save_validation_ignores_corrupt_inert_fields() {
         let mut config = AppConfig::default();
         config.backend = "bogus".to_string();

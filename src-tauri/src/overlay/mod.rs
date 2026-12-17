@@ -220,7 +220,7 @@ mod tests {
         // Both legacy show_overlay (active) and hide_overlay cleanup route
         // through the webview click-through policy: true (status-only legacy
         // overlay; theme preview is the interactive exception elsewhere).
-        assert!(CLICK_THROUGH);
+        const _: () = assert!(CLICK_THROUGH);
         assert!(active_surface_click_through());
     }
 

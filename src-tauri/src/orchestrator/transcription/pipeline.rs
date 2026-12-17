@@ -37,7 +37,7 @@ pub(crate) fn failed_provider_label(config: &AppConfig) -> String {
 /// Language label persisted with failed audio: the configured language unless
 /// it is `"auto"` (then the attempted language is unknown, so `None`).
 pub(crate) fn failed_language(config: &AppConfig) -> Option<&str> {
-    (config.language != "auto").then(|| config.language.as_str())
+    (config.language != "auto").then_some(config.language.as_str())
 }
 
 /// Actual audio duration in seconds derived from the saved WAV bytes.
