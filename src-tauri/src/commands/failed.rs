@@ -95,8 +95,22 @@ pub async fn retry_transcription(
 
 #[cfg(test)]
 mod tests {
-    use crate::storage::{AppPaths, FailedAudioStorage, HistorySqliteStorage};
+    use crate::storage::{AppPaths, FailedAudioParams, FailedAudioStorage, HistorySqliteStorage};
     use tempfile::TempDir;
+
+    fn meta<'a>(
+        error: &'a str,
+        whisper_text: Option<&'a str>,
+        provider: &'a str,
+    ) -> FailedAudioParams<'a> {
+        FailedAudioParams {
+            error,
+            whisper_text,
+            provider,
+            language: None,
+            duration: None,
+        }
+    }
 
     #[test]
     fn test_get_failed_transcriptions_returns_empty_for_new_storage() {
@@ -113,7 +127,7 @@ mod tests {
         let paths = AppPaths::from_config_dir(temp.path().to_path_buf());
         let storage = FailedAudioStorage::new(paths.config_dir()).unwrap();
         let id = storage
-            .save(&[0u8; 100], "test error", None, "groq")
+            .save(&[0u8; 100], meta("test error", None, "groq"))
             .unwrap();
         storage.remove(&id).unwrap();
         let entries = storage.list().unwrap();
@@ -126,7 +140,16 @@ mod tests {
         let paths = AppPaths::from_config_dir(temp.path().to_path_buf());
         let storage = FailedAudioStorage::new(paths.config_dir()).unwrap();
         let id = storage
-            .save(&[0u8; 100], "network error", Some("partial text"), "openai")
+            .save(
+                &[0u8; 100],
+                FailedAudioParams {
+                    error: "network error",
+                    whisper_text: Some("partial text"),
+                    provider: "openai",
+                    language: Some("en"),
+                    duration: Some(2.5),
+                },
+            )
             .unwrap();
         let entries = storage.list().unwrap();
         assert_eq!(entries.len(), 1);
@@ -134,6 +157,8 @@ mod tests {
         assert_eq!(entries[0].error, "network error");
         assert_eq!(entries[0].whisper_text.as_deref(), Some("partial text"));
         assert_eq!(entries[0].provider, "openai");
+        assert_eq!(entries[0].language.as_deref(), Some("en"));
+        assert_eq!(entries[0].duration, Some(2.5));
     }
 
     #[test]
@@ -142,7 +167,9 @@ mod tests {
         let paths = AppPaths::from_config_dir(temp.path().to_path_buf());
         let storage = FailedAudioStorage::new(paths.config_dir()).unwrap();
         let audio_data = vec![1u8, 2, 3, 4, 5];
-        let id = storage.save(&audio_data, "error", None, "groq").unwrap();
+        let id = storage
+            .save(&audio_data, meta("error", None, "groq"))
+            .unwrap();
         let retrieved = storage.get_audio(&id).unwrap();
         assert_eq!(retrieved, audio_data);
     }
@@ -189,7 +216,7 @@ mod tests {
         // Save a failed transcription with valid WAV audio
         let storage = FailedAudioStorage::new(paths.config_dir()).unwrap();
         let id = storage
-            .save(&test_audio_data(), "network error", None, "groq")
+            .save(&test_audio_data(), meta("network error", None, "groq"))
             .unwrap();
 
         // Verify it exists before retry
@@ -245,7 +272,7 @@ mod tests {
 
         let storage = FailedAudioStorage::new(paths.config_dir()).unwrap();
         let id = storage
-            .save(&test_audio_data(), "previous error", None, "groq")
+            .save(&test_audio_data(), meta("previous error", None, "groq"))
             .unwrap();
 
         let config = AppConfig {
@@ -375,7 +402,10 @@ mod tests {
         let paths = AppPaths::from_config_dir(temp.path().to_path_buf());
         let storage = FailedAudioStorage::new(paths.config_dir()).unwrap();
         let id = storage
-            .save(&test_audio_data(), "local error", None, "local:test-model")
+            .save(
+                &test_audio_data(),
+                meta("local error", None, "local:test-model"),
+            )
             .unwrap();
 
         let model_temp = TempDir::new().unwrap();
@@ -405,9 +435,7 @@ mod tests {
         let id = storage
             .save(
                 &test_audio_data(),
-                "local error",
-                None,
-                "local:gigaam-v4-rnnt-int8",
+                meta("local error", None, "local:gigaam-v4-rnnt-int8"),
             )
             .unwrap();
 

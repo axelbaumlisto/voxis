@@ -33,7 +33,7 @@ pub use voxis_core::storage::{
 };
 
 pub use debug_storage::{DebugEntry, DebugStorage, LlmLog, TranscriptionLog};
-pub use failed_audio::{FailedAudioStorage, FailedTranscription};
+pub use failed_audio::{FailedAudioParams, FailedAudioStorage, FailedTranscription};
 
 use tauri::{AppHandle, Manager};
 

@@ -923,13 +923,53 @@ fn test_failed_audio_storage_save_and_list() {
     let storage = storage::FailedAudioStorage::new(temp_dir.path()).unwrap();
 
     let audio = test_audio_data();
-    let result = storage.save(&audio, "Transcription failed: timeout", None, "groq");
+    let result = storage.save(
+        &audio,
+        storage::FailedAudioParams {
+            error: "Transcription failed: timeout",
+            whisper_text: None,
+            provider: "groq",
+            language: Some("en"),
+            duration: Some(1.5),
+        },
+    );
     assert!(result.is_ok());
 
     let entries = storage.list().unwrap();
     assert_eq!(entries.len(), 1);
     assert!(entries[0].error.contains("timeout"));
     assert_eq!(entries[0].provider, "groq");
+    assert_eq!(entries[0].language.as_deref(), Some("en"));
+    assert_eq!(entries[0].duration, Some(1.5));
+}
+
+#[test]
+fn test_failed_language_auto_is_none_and_explicit_is_stored() {
+    use crate::orchestrator::transcription::pipeline::failed_language;
+
+    let auto = AppConfig {
+        language: "auto".to_string(),
+        ..AppConfig::default()
+    };
+    assert_eq!(failed_language(&auto), None);
+
+    let explicit = AppConfig {
+        language: "ru".to_string(),
+        ..AppConfig::default()
+    };
+    assert_eq!(failed_language(&explicit), Some("ru"));
+}
+
+#[test]
+fn test_failed_audio_duration_secs_from_wav_bytes() {
+    use crate::orchestrator::transcription::pipeline::failed_audio_duration_secs;
+
+    // 1600 samples at 16 kHz = 100 ms.
+    let wav = crate::audio::samples_to_wav(&vec![0.0f32; 1600], 16_000).unwrap();
+    assert_eq!(failed_audio_duration_secs(&wav), Some(0.1));
+
+    // Non-WAV bytes cannot yield a duration.
+    assert_eq!(failed_audio_duration_secs(&[0u8; 16]), None);
 }
 
 // ==========================================================================

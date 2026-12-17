@@ -1274,7 +1274,17 @@ timestamp: string;
 /**
  * Provider that was used (e.g., "groq", "openai")
  */
-provider: string }
+provider: string; 
+/**
+ * Language configured for the failed transcription, if explicit
+ * (`None` when the config was "auto"). Optional in old metadata files.
+ */
+language?: string | null; 
+/**
+ * Actual audio duration in seconds, derived from the saved WAV bytes.
+ * Optional in old metadata files.
+ */
+duration?: number | null }
 /**
  * History entry for frontend display.
  */

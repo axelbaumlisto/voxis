@@ -34,6 +34,18 @@ pub(crate) fn failed_provider_label(config: &AppConfig) -> String {
     }
 }
 
+/// Language label persisted with failed audio: the configured language unless
+/// it is `"auto"` (then the attempted language is unknown, so `None`).
+pub(crate) fn failed_language(config: &AppConfig) -> Option<&str> {
+    (config.language != "auto").then(|| config.language.as_str())
+}
+
+/// Actual audio duration in seconds derived from the saved WAV bytes.
+/// Returns `None` when the bytes are not a recognizable PCM WAV.
+pub(crate) fn failed_audio_duration_secs(audio: &[u8]) -> Option<f64> {
+    crate::audio::wav_duration_ms(audio).map(|ms| ms as f64 / 1000.0)
+}
+
 /// Perform transcription and output (runs in background).
 ///
 /// SRP: Acts as a coordinator, delegating to helper functions.
@@ -231,7 +243,14 @@ fn save_failed_audio(app: &tauri::AppHandle, audio: &[u8], config: &AppConfig, e
         match FailedAudioStorage::new(paths.config_dir()) {
             Ok(storage) => {
                 let provider = failed_provider_label(config);
-                if let Err(save_err) = storage.save(audio, error, None, &provider) {
+                let params = storage::FailedAudioParams {
+                    error,
+                    whisper_text: None,
+                    provider: &provider,
+                    language: failed_language(config),
+                    duration: failed_audio_duration_secs(audio),
+                };
+                if let Err(save_err) = storage.save(audio, params) {
                     tracing::warn!("Failed to save for retry: {}", save_err);
                 } else {
                     let _ = app.emit("failed-transcriptions-updated", ());

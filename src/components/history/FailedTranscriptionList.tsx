@@ -36,6 +36,22 @@ function FailedTranscriptionList() {
               {item.provider && (
                 <span className="history-entry-language">{item.provider}</span>
               )}
+              {item.language && (
+                <span
+                  className="history-entry-language"
+                  title={t("common.language")}
+                >
+                  {item.language}
+                </span>
+              )}
+              {item.duration != null && (
+                <span
+                  className="history-entry-duration"
+                  title={t("history.duration")}
+                >
+                  {item.duration.toFixed(1)}s
+                </span>
+              )}
             </div>
           </div>
           <p className="error-text">

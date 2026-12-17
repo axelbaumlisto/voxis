@@ -28,6 +28,29 @@ pub struct FailedTranscription {
     pub timestamp: DateTime<Utc>,
     /// Provider that was used (e.g., "groq", "openai")
     pub provider: String,
+    /// Language configured for the failed transcription, if explicit
+    /// (`None` when the config was "auto"). Optional in old metadata files.
+    #[serde(default)]
+    #[specta(optional)]
+    pub language: Option<String>,
+    /// Actual audio duration in seconds, derived from the saved WAV bytes.
+    /// Optional in old metadata files.
+    #[serde(default)]
+    #[specta(optional)]
+    pub duration: Option<f64>,
+}
+
+/// Parameters for persisting a failed transcription.
+///
+/// A parameter object keeps the call site self-documenting (several
+/// string-like fields would otherwise be easy to transpose positionally).
+#[derive(Debug, Clone, Copy)]
+pub struct FailedAudioParams<'a> {
+    pub error: &'a str,
+    pub whisper_text: Option<&'a str>,
+    pub provider: &'a str,
+    pub language: Option<&'a str>,
+    pub duration: Option<f64>,
 }
 
 /// Storage for failed transcription audio files.
@@ -49,13 +72,7 @@ impl FailedAudioStorage {
     /// Returns the assigned ID (e.g., "001", "002", "003").
     ///
     /// Uses FIFO rotation: when at max capacity, removes oldest and shifts IDs.
-    pub fn save(
-        &self,
-        audio: &[u8],
-        error: &str,
-        whisper_text: Option<&str>,
-        provider: &str,
-    ) -> Result<String, String> {
+    pub fn save(&self, audio: &[u8], params: FailedAudioParams<'_>) -> Result<String, String> {
         // Get current entries and check if rotation needed
         let entries = self.list_ids()?;
 
@@ -74,10 +91,12 @@ impl FailedAudioStorage {
         // Save metadata
         let metadata = FailedTranscription {
             id: next_id.clone(),
-            error: error.to_string(),
-            whisper_text: whisper_text.map(|s| s.to_string()),
+            error: params.error.to_string(),
+            whisper_text: params.whisper_text.map(str::to_string),
             timestamp: Utc::now(),
-            provider: provider.to_string(),
+            provider: params.provider.to_string(),
+            language: params.language.map(str::to_string),
+            duration: params.duration,
         };
 
         let json_path = self.json_path(&next_id);
@@ -86,10 +105,12 @@ impl FailedAudioStorage {
         fs::write(&json_path, json).map_err(|e| format!("Failed to write metadata file: {}", e))?;
 
         tracing::info!(
-            "Failed audio saved: id={}, error={}, provider={}",
+            "Failed audio saved: id={}, error={}, provider={}, language={:?}, duration={:?}",
             next_id,
-            error,
-            provider
+            params.error,
+            params.provider,
+            params.language,
+            params.duration
         );
 
         Ok(next_id)
@@ -261,6 +282,20 @@ mod tests {
         (temp, storage)
     }
 
+    fn meta<'a>(
+        error: &'a str,
+        whisper_text: Option<&'a str>,
+        provider: &'a str,
+    ) -> FailedAudioParams<'a> {
+        FailedAudioParams {
+            error,
+            whisper_text,
+            provider,
+            language: None,
+            duration: None,
+        }
+    }
+
     #[test]
     fn test_new_creates_directory() {
         let temp = TempDir::new().unwrap();
@@ -277,7 +312,16 @@ mod tests {
 
         let audio = vec![0u8; 1000];
         let id = storage
-            .save(&audio, "Test error", Some("partial text"), "groq")
+            .save(
+                &audio,
+                FailedAudioParams {
+                    error: "Test error",
+                    whisper_text: Some("partial text"),
+                    provider: "groq",
+                    language: Some("en"),
+                    duration: Some(1.25),
+                },
+            )
             .unwrap();
 
         assert_eq!(id, "001");
@@ -288,17 +332,23 @@ mod tests {
         assert_eq!(entries[0].error, "Test error");
         assert_eq!(entries[0].whisper_text, Some("partial text".to_string()));
         assert_eq!(entries[0].provider, "groq");
+        assert_eq!(entries[0].language.as_deref(), Some("en"));
+        assert_eq!(entries[0].duration, Some(1.25));
     }
 
     #[test]
     fn test_save_multiple_entries() {
         let (_temp, storage) = create_storage();
 
-        let id1 = storage.save(&[1u8; 100], "Error 1", None, "groq").unwrap();
-        let id2 = storage
-            .save(&[2u8; 100], "Error 2", Some("text2"), "openai")
+        let id1 = storage
+            .save(&[1u8; 100], meta("Error 1", None, "groq"))
             .unwrap();
-        let id3 = storage.save(&[3u8; 100], "Error 3", None, "groq").unwrap();
+        let id2 = storage
+            .save(&[2u8; 100], meta("Error 2", Some("text2"), "openai"))
+            .unwrap();
+        let id3 = storage
+            .save(&[3u8; 100], meta("Error 3", None, "groq"))
+            .unwrap();
 
         assert_eq!(id1, "001");
         assert_eq!(id2, "002");
@@ -314,7 +364,7 @@ mod tests {
 
         let original_audio = vec![0xDE, 0xAD, 0xBE, 0xEF];
         let id = storage
-            .save(&original_audio, "Test error", None, "groq")
+            .save(&original_audio, meta("Test error", None, "groq"))
             .unwrap();
 
         let retrieved_audio = storage.get_audio(&id).unwrap();
@@ -335,7 +385,7 @@ mod tests {
         let (temp, storage) = create_storage();
 
         let id = storage
-            .save(&[0u8; 100], "Test error", None, "groq")
+            .save(&[0u8; 100], meta("Test error", None, "groq"))
             .unwrap();
 
         // Verify files exist
@@ -364,9 +414,15 @@ mod tests {
         let (_temp, storage) = create_storage();
 
         // Save 3 entries
-        storage.save(&[1u8; 100], "Error 1", None, "groq").unwrap();
-        storage.save(&[2u8; 100], "Error 2", None, "groq").unwrap();
-        storage.save(&[3u8; 100], "Error 3", None, "groq").unwrap();
+        storage
+            .save(&[1u8; 100], meta("Error 1", None, "groq"))
+            .unwrap();
+        storage
+            .save(&[2u8; 100], meta("Error 2", None, "groq"))
+            .unwrap();
+        storage
+            .save(&[3u8; 100], meta("Error 3", None, "groq"))
+            .unwrap();
 
         // Verify we have 3 entries
         let entries = storage.list().unwrap();
@@ -376,7 +432,9 @@ mod tests {
         assert_eq!(entries[2].error, "Error 3");
 
         // Save 4th entry - should trigger rotation
-        let id4 = storage.save(&[4u8; 100], "Error 4", None, "groq").unwrap();
+        let id4 = storage
+            .save(&[4u8; 100], meta("Error 4", None, "groq"))
+            .unwrap();
         assert_eq!(id4, "003");
 
         // Verify rotation happened
@@ -396,12 +454,20 @@ mod tests {
         let (_temp, storage) = create_storage();
 
         // Save 3 entries with distinct audio
-        storage.save(&[1u8; 100], "Error 1", None, "groq").unwrap();
-        storage.save(&[2u8; 100], "Error 2", None, "groq").unwrap();
-        storage.save(&[3u8; 100], "Error 3", None, "groq").unwrap();
+        storage
+            .save(&[1u8; 100], meta("Error 1", None, "groq"))
+            .unwrap();
+        storage
+            .save(&[2u8; 100], meta("Error 2", None, "groq"))
+            .unwrap();
+        storage
+            .save(&[3u8; 100], meta("Error 3", None, "groq"))
+            .unwrap();
 
         // Save 4th entry
-        storage.save(&[4u8; 100], "Error 4", None, "groq").unwrap();
+        storage
+            .save(&[4u8; 100], meta("Error 4", None, "groq"))
+            .unwrap();
 
         // Verify audio content after rotation
         let audio1 = storage.get_audio("001").unwrap();
@@ -426,7 +492,7 @@ mod tests {
         let (_temp, storage) = create_storage();
 
         let id = storage
-            .save(&[0u8; 100], "Test error", None, "groq")
+            .save(&[0u8; 100], meta("Test error", None, "groq"))
             .unwrap();
 
         let entries = storage.list().unwrap();
@@ -440,7 +506,7 @@ mod tests {
 
         let before = Utc::now();
         storage
-            .save(&[0u8; 100], "Test error", None, "groq")
+            .save(&[0u8; 100], meta("Test error", None, "groq"))
             .unwrap();
         let after = Utc::now();
 
@@ -450,11 +516,48 @@ mod tests {
     }
 
     #[test]
+    fn test_old_metadata_without_language_and_duration_still_loads() {
+        let (temp, storage) = create_storage();
+        let dir = temp.path().join("failed_audio");
+        fs::write(dir.join("001.wav"), [0u8; 16]).unwrap();
+        let legacy = r#"{
+            "id": "001",
+            "error": "legacy error",
+            "whisper_text": null,
+            "timestamp": "2024-01-15T10:00:00Z",
+            "provider": "groq"
+        }"#;
+        fs::write(dir.join("001.json"), legacy).unwrap();
+
+        let entries = storage.list().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].error, "legacy error");
+        assert_eq!(entries[0].language, None);
+        assert_eq!(entries[0].duration, None);
+    }
+
+    #[test]
+    fn test_save_without_optional_metadata_omits_them_on_load() {
+        let (_temp, storage) = create_storage();
+        storage
+            .save(&[0u8; 100], meta("Test error", None, "groq"))
+            .unwrap();
+
+        let entries = storage.list().unwrap();
+        assert_eq!(entries[0].language, None);
+        assert_eq!(entries[0].duration, None);
+    }
+
+    #[test]
     fn test_file_naming() {
         let (temp, storage) = create_storage();
 
-        storage.save(&[0u8; 100], "Error 1", None, "groq").unwrap();
-        storage.save(&[0u8; 100], "Error 2", None, "groq").unwrap();
+        storage
+            .save(&[0u8; 100], meta("Error 1", None, "groq"))
+            .unwrap();
+        storage
+            .save(&[0u8; 100], meta("Error 2", None, "groq"))
+            .unwrap();
 
         let storage_dir = temp.path().join("failed_audio");
         assert!(storage_dir.join("001.wav").exists());

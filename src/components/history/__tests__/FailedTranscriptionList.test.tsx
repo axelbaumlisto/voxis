@@ -9,6 +9,8 @@ const mockHook = {
     whisper_text: string | null;
     timestamp: string;
     provider: string;
+    language?: string | null;
+    duration?: number | null;
   }>,
   retry: vi.fn(),
   dismiss: vi.fn(),
@@ -27,6 +29,8 @@ const sampleItem = {
   whisper_text: "raw whisper text",
   timestamp: "2024-01-15 10:00:00",
   provider: "groq",
+  language: "en",
+  duration: 2.5,
 };
 
 describe("FailedTranscriptionList", () => {
@@ -43,16 +47,29 @@ describe("FailedTranscriptionList", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders a failed card with the real metadata fields (timestamp/provider)", () => {
+  it("renders a failed card with timestamp, provider, language and duration", () => {
     mockHook.items = [sampleItem];
     render(<FailedTranscriptionList />);
 
     expect(screen.getByText("API key not configured")).toBeInTheDocument();
     expect(screen.getByText("raw whisper text")).toBeInTheDocument();
     expect(screen.getByText("groq")).toBeInTheDocument();
+    expect(screen.getByText("en")).toBeInTheDocument();
+    expect(screen.getByText("2.5s")).toBeInTheDocument();
     const timestamp = screen.getByText(/2024/);
     expect(timestamp.textContent).not.toMatch(/\b(AM|PM)\b/i);
     expect(timestamp.textContent).toMatch(/10:00/);
+  });
+
+  it("hides language and duration when absent (legacy metadata)", () => {
+    const { language: _language, duration: _duration, ...legacyItem } =
+      sampleItem;
+    mockHook.items = [legacyItem];
+    render(<FailedTranscriptionList />);
+
+    expect(screen.getByText("groq")).toBeInTheDocument();
+    expect(screen.queryByText("en")).not.toBeInTheDocument();
+    expect(screen.queryByText("2.5s")).not.toBeInTheDocument();
   });
 
   it("calls retry when the retry button is clicked", () => {

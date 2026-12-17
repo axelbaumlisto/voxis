@@ -382,6 +382,7 @@
   },
   "history": {
     "title": "History",
+    "duration": "Duration",
     "description": "View your past transcriptions ({{count}} entries)",
     "description_one": "View your past transcriptions ({{count}} entry)",
     "description_few": "View your past transcriptions ({{count}} entries)",

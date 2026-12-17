@@ -616,6 +616,10 @@ export interface FailedTranscription {
   whisper_text: string | null;
   timestamp: string;
   provider: string;
+  /** Explicit configured language; absent/null when "auto" or legacy entry. */
+  language?: string | null;
+  /** Audio duration in seconds from WAV bytes; absent/null when unknown. */
+  duration?: number | null;
 }
 
 export async function getFailedTranscriptions(): Promise<FailedTranscription[]> {
