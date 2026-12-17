@@ -500,6 +500,18 @@ fn apply_macos_overlay_window_tuning(window: &tauri::WebviewWindow) {
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary,
     );
+    // Deliver mouse-moved events to the webview even though the overlay is
+    // non-key (`.focusable(false)` keeps `canBecomeKeyWindow = NO`). AppKit
+    // defaults `acceptsMouseMovedEvents` to NO, so without this WKWebView
+    // never sees `mousemove`/DOM `pointermove` and the hover grips (drag +
+    // resize) can never be revealed on macOS. Does NOT make the window key,
+    // so keyboard focus is still never stolen.
+    ns.setAcceptsMouseMovedEvents(true);
+    tracing::info!(
+        "webview: overlay NSWindow tuning done: acceptsMouseMovedEvents={} ignoresMouseEvents={}",
+        ns.acceptsMouseMovedEvents(),
+        ns.ignoresMouseEvents()
+    );
 
     // Prevent the app from activating (coming to front) when the user clicks
     // the overlay pill. `canBecomeKeyWindow=false` (set via `.focusable(false)`)

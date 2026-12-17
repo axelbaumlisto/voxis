@@ -351,6 +351,24 @@ describe("OverlayApp hover-handle visibility", () => {
     expect(document.body.classList.contains("pointer-inside")).toBe(true);
   });
 
+  it("reveals the handles on DOM pointerenter (entering the window before any move)", async () => {
+    await mounted();
+    expect(document.body.classList.contains("pointer-inside")).toBe(false);
+    await act(async () => {
+      document.documentElement.dispatchEvent(new Event("pointerenter"));
+    });
+    expect(document.body.classList.contains("pointer-inside")).toBe(true);
+  });
+
+  it("reveals the handles on a window-level mousemove (macOS WKWebView without DOM pointermove)", async () => {
+    await mounted();
+    expect(document.body.classList.contains("pointer-inside")).toBe(false);
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+    });
+    expect(document.body.classList.contains("pointer-inside")).toBe(true);
+  });
+
   it("auto-hides the handles after the idle timeout with no further pings", async () => {
     await mounted();
     // Enable fake timers BEFORE the ping so the idle hide is a fake timer we
