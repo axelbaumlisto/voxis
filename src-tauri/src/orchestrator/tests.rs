@@ -12,6 +12,7 @@
 
 use super::audio_level::start_audio_level_polling;
 use super::state::{ErrorContext, RecordingState};
+use crate::audio::test_support::arm_fake_recording;
 use crate::audio::AudioRecorder;
 use crate::overlay_native::{NoopOverlay, OverlayBackend};
 use std::sync::Arc;
@@ -545,36 +546,31 @@ fn test_is_recording_false_immediately_after_stop() {
     // After recorder.stop() returns, is_recording() MUST be false.
     // The current implementation sets is_recording = false INSIDE the recording thread
     // after the stream is dropped, and stop() waits for the thread to complete.
-
+    //
+    // Uses a deterministic fake stream instead of a real microphone: real
+    // cpal/CoreAudio startup can block >1 s under parallel test load, which
+    // tripped the dead-device rule and made this test flaky.
     let recorder = AudioRecorder::new();
+    arm_fake_recording(&recorder);
+    assert!(recorder.is_recording());
 
-    // Try to start recording (may fail without real microphone)
-    let start_result = recorder.start("default");
+    let stop_result = recorder.stop();
+    assert!(stop_result.is_ok(), "stop() should succeed, got {stop_result:?}");
 
-    if start_result.is_ok() {
-        // Give a moment for recording to stabilize
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(recorder.is_recording());
+    // CRITICAL: is_recording must be false IMMEDIATELY after stop() returns
+    // (not after some async delay)
+    assert!(
+        !recorder.is_recording(),
+        "is_recording() should be false immediately after stop() returns"
+    );
 
-        // Stop recording
-        let stop_result = recorder.stop();
-        assert!(stop_result.is_ok());
-
-        // CRITICAL: is_recording must be false IMMEDIATELY after stop() returns
-        // (not after some async delay)
-        assert!(
-            !recorder.is_recording(),
-            "is_recording() should be false immediately after stop() returns"
-        );
-
-        // audio_level should also be reset
-        assert_eq!(
-            recorder.audio_level(),
-            0,
-            "audio_level() should be 0 after stop()"
-        );
-    }
-    // If start failed (no microphone), test passes trivially
+    // audio_level should also be reset
+    assert_eq!(
+        recorder.audio_level(),
+        0,
+        "audio_level() should be 0 after stop()"
+    );
+    recorder.close();
 }
 
 /// Test rapid start/stop cycles don't leave recorder in inconsistent state.
@@ -583,51 +579,29 @@ fn test_rapid_start_stop_cycles() {
     let recorder = AudioRecorder::new();
 
     for i in 0..3 {
-        let start_result = recorder.start("default");
+        // Deterministic fake session per cycle (no real microphone, no
+        // wall-clock assumption about stream build/pause latency).
+        arm_fake_recording(&recorder);
+        assert!(recorder.is_recording(), "Cycle {}: should be recording", i);
 
-        if start_result.is_ok() {
-            let stop_result = recorder.stop();
-            assert!(
-                stop_result.is_ok(),
-                "Cycle {}: stop() should succeed after start()",
-                i
-            );
-
-            // The timing assumption this test used to encode was a fixed
-            // 20ms sleep between start() and stop(), on the theory that it
-            // gave the background recording thread "time to actually
-            // start". That delay did not guard what it claimed to: on
-            // macOS, `is_recording` is flipped to `true` synchronously in
-            // start() itself, before the recording thread even begins
-            // building the audio stream (see spawn_recording_thread), so
-            // it was always already `true` by the time the sleep ran.
-            // What the fixed delay incidentally did was give the
-            // background thread a head start before stop()'s
-            // stop_macos_pause() sends the Pause command — without it (or
-            // under machine load, when the thread is slower to schedule),
-            // stop() can return `Ok` before the recording thread has
-            // processed Pause and flipped `is_recording` back to `false`.
-            // Wait on that actual observable post-condition instead, with
-            // a generous cap, rather than assuming any fixed wall-clock
-            // budget is enough for the background thread to catch up.
-            let idle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while recorder.is_recording() && std::time::Instant::now() < idle_deadline {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-
-            // Verify clean state
-            assert!(
-                !recorder.is_recording(),
-                "Cycle {}: should not be recording after stop() (waited up to 5s for idle)",
-                i
-            );
-            assert_eq!(
-                recorder.audio_level(),
-                0,
-                "Cycle {}: audio_level should be 0 after stop()",
-                i
-            );
-        }
+        let stop_result = recorder.stop();
+        assert!(
+            stop_result.is_ok(),
+            "Cycle {}: stop() should succeed after start(), got {stop_result:?}",
+            i
+        );
+        assert!(
+            !recorder.is_recording(),
+            "Cycle {}: should not be recording after stop()",
+            i
+        );
+        assert_eq!(
+            recorder.audio_level(),
+            0,
+            "Cycle {}: audio_level should be 0 after stop()",
+            i
+        );
+        recorder.close();
     }
 }
 

@@ -1,5 +1,7 @@
+use super::test_support::{arm_fake_recording, install_fake_stream};
 use super::*;
 use crate::audio::sync::lock_or_recover;
+use crate::audio::vad::{VadFrame, VoiceActivityDetector};
 use std::sync::Barrier;
 
 #[test]
@@ -70,14 +72,16 @@ fn test_start_already_recording_returns_ok() {
 #[test]
 fn test_start_with_nonexistent_device_falls_back_to_default() {
     // get_device() falls back to default device when device_id not found,
-    // so this may succeed if a default device is available.
+    // so start() may succeed if a default input device is available. Stream
+    // build happens on the background thread, so don't assert on
+    // is_recording here (it can flip false asynchronously if the device is
+    // busy/headless); hermetic `stop()` tests use the fake stream instead.
     let recorder = AudioRecorder::new();
-    let result = recorder.start("totally_nonexistent_device_xyz_999");
-    match result {
+    match recorder.start("totally_nonexistent_device_xyz_999") {
         Ok(()) => {
-            // Started recording on fallback default device
-            assert!(recorder.is_recording());
-            let _ = recorder.stop();
+            // close() tears down the background thread / stream cleanly so
+            // this test does not leak a live cpal stream into the suite.
+            recorder.close();
         }
         Err(AudioError::NoInputDevices) => {
             // No default device available (headless system)
@@ -197,62 +201,67 @@ fn test_stopping_resets_after_not_recording_error() {
     );
 }
 
+/// VAD that parks `apply_vad` mid-`stop()` until the test releases it, so
+/// the single-flight window is held open by synchronization instead of a
+/// sleep (and with no dependence on real audio hardware).
+struct GatedVad {
+    entered: Arc<Barrier>,
+    release: Arc<Barrier>,
+}
+
+impl VoiceActivityDetector for GatedVad {
+    fn push_frame<'a>(&'a mut self, frame: &'a [f32]) -> anyhow::Result<VadFrame<'a>> {
+        self.entered.wait();
+        self.release.wait();
+        Ok(VadFrame::Speech(frame))
+    }
+}
+
 #[test]
 fn test_concurrent_stop_is_single_flight() {
+    // Deterministic fake stream + gated VAD: the first stop() owns the
+    // single-flight flag and blocks inside apply_vad; the second arrives
+    // while it is provably still in flight. No real mic, no wall-clock race
+    // against the 1 s dead-device rule.
     let recorder = Arc::new(AudioRecorder::new());
-    match recorder.start("default") {
-        Ok(()) => {
-            // Let the cpal callback actually start writing samples.
-            std::thread::sleep(std::time::Duration::from_millis(20));
-
-            let barrier = Arc::new(Barrier::new(2));
-            let (r1, b1) = (Arc::clone(&recorder), Arc::clone(&barrier));
-            let (r2, b2) = (Arc::clone(&recorder), Arc::clone(&barrier));
-            let h1 = std::thread::spawn(move || {
-                b1.wait();
-                r1.stop()
-            });
-            let h2 = std::thread::spawn(move || {
-                b2.wait();
-                r2.stop()
-            });
-            let res1 = h1.join().expect("thread 1 panicked");
-            let res2 = h2.join().expect("thread 2 panicked");
-
-            let ok_count = [&res1, &res2].iter().filter(|r| r.is_ok()).count();
-            assert_eq!(
-                ok_count, 1,
-                "exactly one concurrent stop() must succeed, got res1_ok={} res2_ok={}",
-                res1.is_ok(),
-                res2.is_ok()
-            );
-            let loser = if res1.is_err() { &res1 } else { &res2 };
-            assert!(
-                matches!(loser, Err(AudioError::StopInProgress)),
-                "the losing concurrent stop() must get StopInProgress specifically, got {:?}",
-                loser
-            );
-            assert!(
-                !recorder.is_stopping(),
-                "stopping flag must be false once both calls have returned"
-            );
-        }
-        Err(e) => {
-            // Headless CI: no input device available to actually race
-            // two stops against. Fall back to exercising the guard's
-            // reset-on-error path (mirrors
-            // test_stopping_resets_after_not_recording_error) — this
-            // recorder never started, so the CAS itself succeeds (nobody
-            // else holds the flag) and it's the is_recording check below
-            // it that returns NotRecording, not the StopInProgress branch.
-            println!(
-                "test_concurrent_stop_is_single_flight: no device ({e}), checking guard reset only"
-            );
-            let result = recorder.stop();
-            assert!(matches!(result, Err(AudioError::NotRecording)));
-            assert!(!recorder.is_stopping());
-        }
+    arm_fake_recording(&recorder);
+    recorder
+        .sample_rate
+        .store(TRANSCRIPTION_SAMPLE_RATE, Ordering::SeqCst);
+    {
+        let mut samples = lock_or_recover(&recorder.samples);
+        samples.extend_from_slice(&vec![0.1; SILERO_FRAME_SAMPLES]);
     }
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    recorder.set_vad(Some(Box::new(GatedVad {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    })));
+
+    let first_recorder = Arc::clone(&recorder);
+    let first = std::thread::spawn(move || first_recorder.stop());
+
+    // Blocks until the first stop() is past its CAS and parked in the VAD.
+    entered.wait();
+
+    let losing = recorder.stop();
+    assert!(
+        matches!(losing, Err(AudioError::StopInProgress)),
+        "a concurrent stop() must get StopInProgress, got {losing:?}"
+    );
+
+    release.wait();
+    let winner = first.join().expect("first stop thread panicked");
+    assert!(
+        winner.is_ok(),
+        "the in-flight stop() must succeed, got {winner:?}"
+    );
+    assert!(
+        !recorder.is_stopping(),
+        "stopping flag must be false once both calls have returned"
+    );
+    recorder.close();
 }
 
 #[test]
@@ -326,7 +335,9 @@ fn test_start_resets_rms_peak_and_cap_hit() {
     assert_eq!(recorder.take_rms_peak(), 0.0, "start() must reset rms_peak");
     assert!(!recorder.cap_hit(), "start() must reset cap_hit");
 
-    let _ = recorder.stop();
+    // Always tear down the background thread/stream so parallel tests don't
+    // contend on the real input device.
+    recorder.close();
 }
 
 #[test]
@@ -355,52 +366,11 @@ fn test_start_refused_while_stopping() {
 // ---------------------------------------------------------------------------
 // Dead-stream liveness (2026-10-06: a USB mic re-enumerated for 0.6 s; the
 // always-on stream kept "resuming" fine and delivered nothing for an hour).
-// A fake recording thread stands in for cpal: it honours Play/Pause/Close on
-// the command channel exactly like `run_command_loop`, but either calls back
-// (bumps `callbacks`) or stays silent — the one difference between a live and
-// a dead device as the recorder can observe it.
+// The fake recording thread lives in `test_support` (shared with orchestrator
+// tests): it honours Play/Pause/Close exactly like `run_command_loop`, but
+// either calls back (bumps `callbacks`) or stays silent — the one difference
+// between a live and a dead device as the recorder can observe it.
 // ---------------------------------------------------------------------------
-
-fn install_fake_stream(recorder: &AudioRecorder, alive: bool) {
-    let (tx, rx) = mpsc::channel::<RecordCommand>();
-    let is_recording = Arc::clone(&recorder.is_recording);
-    let callbacks = Arc::clone(&recorder.callbacks);
-    // The same shape as `run_command_loop`: a Play/Pause loop on macOS, a
-    // single wait-for-Close elsewhere (the enum has no Play/Pause there).
-    #[cfg(target_os = "macos")]
-    let handle = std::thread::spawn(move || loop {
-        match rx.recv() {
-            Ok(RecordCommand::Play) => {
-                is_recording.store(true, Ordering::SeqCst);
-                if alive {
-                    // a live stream calls back every buffer
-                    let cb = Arc::clone(&callbacks);
-                    let rec = Arc::clone(&is_recording);
-                    std::thread::spawn(move || {
-                        while rec.load(Ordering::SeqCst) {
-                            cb.fetch_add(1, Ordering::Relaxed);
-                            std::thread::sleep(std::time::Duration::from_millis(5));
-                        }
-                    });
-                }
-            }
-            Ok(RecordCommand::Pause) => is_recording.store(false, Ordering::SeqCst),
-            Ok(RecordCommand::Close) | Err(_) => {
-                is_recording.store(false, Ordering::SeqCst);
-                return;
-            }
-        }
-    });
-    #[cfg(not(target_os = "macos"))]
-    let handle = std::thread::spawn(move || {
-        let _ = (alive, callbacks);
-        let _ = rx.recv();
-        is_recording.store(false, Ordering::SeqCst);
-    });
-    *lock_or_recover(&recorder.stop_tx) = Some(tx);
-    *lock_or_recover(&recorder.thread_handle) = Some(handle);
-    recorder.is_ready.store(true, Ordering::SeqCst);
-}
 
 #[cfg(target_os = "macos")]
 #[test]

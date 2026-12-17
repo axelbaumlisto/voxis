@@ -69,12 +69,39 @@ fn publish_slot(
     let in_progress = record_sequence.saturating_mul(2).saturating_sub(1);
     let committed = record_sequence.saturating_mul(2);
 
-    slot.sequence.store(in_progress, Ordering::Release);
-    slot.monotonic_ms.store(monotonic_ms, Ordering::Relaxed);
-    slot.name_ptr
-        .store(name.as_ptr() as usize, Ordering::Relaxed);
-    slot.name_len.store(name.len(), Ordering::Relaxed);
-    slot.sequence.store(committed, Ordering::Release);
+    // Writers claim sequences via `fetch_add`, so two writers mapping to the
+    // same ring slot can race to publish out of sequence order. A delayed
+    // older writer must not overwrite a newer committed record, and two
+    // writers must not tear each other's payload: claim the slot only when
+    // its current sequence is older (or empty), then publish `in_progress`
+    // -> payload -> `committed`. Read-side remains lock-free atomic loads.
+    loop {
+        let current = slot.sequence.load(Ordering::Acquire);
+        if current >= committed {
+            // A newer record (or this exact one) already owns the slot.
+            return;
+        }
+        if current & 1 == 1 {
+            // Another (older) writer is mid-publish in this slot; wait for
+            // its commit so we can safely supersede it.
+            std::hint::spin_loop();
+            continue;
+        }
+        if slot
+            .sequence
+            .compare_exchange(current, in_progress, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            continue;
+        }
+
+        slot.monotonic_ms.store(monotonic_ms, Ordering::Relaxed);
+        slot.name_ptr
+            .store(name.as_ptr() as usize, Ordering::Relaxed);
+        slot.name_len.store(name.len(), Ordering::Relaxed);
+        slot.sequence.store(committed, Ordering::Release);
+        return;
+    }
 }
 
 fn try_read_committed_slot(slot: &BreadcrumbSlot, expected_sequence: u64) -> Option<BreadcrumbRecord> {

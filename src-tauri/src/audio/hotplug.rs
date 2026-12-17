@@ -28,7 +28,14 @@ static ARM: Once = Once::new();
 /// latch (the caller is expected to drop its stale stream immediately).
 pub(crate) fn take_device_change() -> bool {
     arm();
-    DEVICES_CHANGED.swap(false, Ordering::SeqCst)
+    consume_latch(&DEVICES_CHANGED)
+}
+
+/// Pure latch semantics: read-and-clear. Extracted from the process-global
+/// `DEVICES_CHANGED` so the test exercises the rule without racing other
+/// tests that call `start()` (which consumes the global latch too).
+fn consume_latch(latch: &AtomicBool) -> bool {
+    latch.swap(false, Ordering::SeqCst)
 }
 
 /// Pure decision seam: a paused always-on stream must be dropped (not
@@ -127,8 +134,11 @@ mod tests {
 
     #[test]
     fn the_latch_is_consumed_once() {
-        DEVICES_CHANGED.store(true, Ordering::SeqCst);
-        assert!(take_device_change(), "first reader sees the change");
-        assert!(!take_device_change(), "and it is consumed, so the next start() resumes normally");
+        // Local latch, not the process-global DEVICES_CHANGED: other tests
+        // run `AudioRecorder::start()` in parallel, which calls
+        // `take_device_change()` and would otherwise steal the event.
+        let latch = AtomicBool::new(true);
+        assert!(consume_latch(&latch), "first reader sees the change");
+        assert!(!consume_latch(&latch), "and it is consumed, so the next start() resumes normally");
     }
 }

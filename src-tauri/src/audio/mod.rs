@@ -20,3 +20,5 @@ pub use encoder::{downsample, samples_to_wav, wav_duration_ms, TRANSCRIPTION_SAM
 pub use error::AudioError;
 pub use level::{SpectrumAnalyzer, SPECTRUM_BARS};
 pub use recorder::AudioRecorder;
+#[cfg(test)]
+pub(crate) use recorder::test_support;
