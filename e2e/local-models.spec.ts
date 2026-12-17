@@ -204,22 +204,6 @@ async function setupLocalModelsMock(page: Page, options: MockOptions) {
         return null;
       });
 
-      mock.setHandler("local_model_set_active", (args: any) => {
-        const id: string = args?.id ?? "";
-        mock.setModels(
-          mock.getModels().map((model: any) => ({
-            ...model,
-            is_active: model.id === id,
-          }))
-        );
-        mock.setConfig({
-          ...mock.getConfig(),
-          active_provider: "local",
-          local_backend: id,
-        });
-        return undefined;
-      });
-
       mock.setHandler("local_model_remove", (args: any) => {
         const id: string = args?.id ?? "";
         const currentModels = mock.getModels();
@@ -364,8 +348,7 @@ test.describe("Local models settings", () => {
     );
     await expect(banner).toHaveAttribute("role", "status");
 
-    // Save persists active_provider = "local" (and no instant set_active call).
-    expect((await getCalls(page, "local_model_set_active")).length).toBe(0);
+    // Save persists active_provider = "local".
     const saveButton = page.locator('button:has-text("Save")');
     await expect(saveButton).toBeEnabled();
     await saveButton.click();
@@ -553,8 +536,6 @@ test.describe("Local models settings", () => {
     await expect(selectBtn).toBeVisible();
     await selectBtn.click();
 
-    // Select does not persist immediately (no local_model_set_active call).
-    expect((await getCalls(page, "local_model_set_active")).length).toBe(0);
     await expect(
       page.getByTestId("local-model-active-gigaam-v4-rnnt-int8")
     ).toBeVisible();

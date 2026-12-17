@@ -167,7 +167,6 @@ pub fn specta_bindings_builder() -> tauri_specta::Builder<tauri::Wry> {
         crate::commands::local_models::local_model_install_cancel,
         crate::commands::local_models::local_model_import,
         crate::commands::local_models::local_model_remove,
-        crate::commands::local_models::local_model_set_active,
         crate::commands::local_models::local_model_verify,
         crate::commands::onboarding::is_first_run,
         crate::commands::onboarding::mark_first_run_complete,

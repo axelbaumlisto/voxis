@@ -10,7 +10,6 @@
 //! - `local_model_install_cancel` — flip the per-id cancel flag
 //! - `local_model_import` — import from a folder path or an https manifest URL
 //! - `local_model_remove` — remove a model (resetting config to cloud if active)
-//! - `local_model_set_active` — mark an installed model as the active backend
 //! - `local_model_verify` — re-check manifest + every file's size/sha256 on disk
 
 use std::collections::HashMap;
@@ -710,84 +709,6 @@ pub fn local_model_remove(
     result
 }
 
-/// Core set-active routine, decoupled from Tauri state so it can be
-/// unit-tested. Propagates config load errors instead of defaulting (F5).
-///
-/// Integrity is re-verified (manifest + every file's size/sha256 on a blocking
-/// thread) *before* touching config: activating a tampered/broken model is
-/// refused with a readable error and the stored config stays unchanged (F8).
-pub(crate) async fn run_set_active(
-    paths: &AppPaths,
-    id: &str,
-    unloader: Arc<dyn ModelUnloader>,
-) -> Result<(), LocalModelError> {
-    let store = ModelStore::new(models_dir(paths));
-    let models = store.list().map_err(LocalModelError::from)?;
-    let model = models
-        .iter()
-        .find(|info| info.id == id)
-        .ok_or_else(|| LocalModelError::new("not_found", format!("unknown model: {id}")))?;
-    if !matches!(model.status, ModelStatus::Installed { .. }) {
-        return Err(LocalModelError::new(
-            "not_installed",
-            format!("model '{id}' is not installed"),
-        ));
-    }
-
-    // A 1 GB model takes a couple of seconds to hash: keep it off the async
-    // runtime with spawn_blocking. A failed verify aborts before any config
-    // read/save, so the previously active backend is left untouched.
-    run_verify(models_dir(paths), id.to_string(), unloader.clone())
-        .await
-        .map_err(|err| {
-            LocalModelError::new(
-                err.code,
-                format!(
-                    "cannot activate model '{id}': verification failed: {}",
-                    err.message
-                ),
-            )
-        })?;
-
-    let config_storage = ConfigSqliteStorage::new(paths.config_db());
-    let mut config = config_storage.load().map_err(|e| {
-        LocalModelError::new("config_error", format!("failed to load config: {e}"))
-    })?;
-
-    // Drop the previously warmed engine before switching so its memory and
-    // files are released; best-effort (an in-flight transcription keeps its
-    // own clone and the host slot is replaced by the new model).
-    if let Some(loaded) = unloader.active_id() {
-        if loaded != id {
-            let _ = unloader.unload_if(&loaded);
-        }
-    }
-
-    config.local_backend = id.to_string();
-    config.active_provider = "local".to_string();
-    config_storage.save(&config).map_err(|e| {
-        LocalModelError::new("config_error", format!("failed to save config: {e}"))
-    })?;
-    Ok(())
-}
-
-/// Make an installed model the active local backend (verifies integrity first).
-#[tauri::command]
-#[specta::specta]
-pub async fn local_model_set_active(
-    id: String,
-    app: AppHandle,
-    paths: State<'_, AppPaths>,
-    host: State<'_, Arc<LocalModelHost>>,
-) -> Result<(), LocalModelError> {
-    let unloader: Arc<dyn ModelUnloader> = host.inner().clone();
-    let result = run_set_active(paths.inner(), &id, unloader).await;
-    if result.is_ok() {
-        let _ = app.emit("config-changed", ());
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1155,30 +1076,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_active_preserves_cloud_config_fields() {
-        let (_dir, paths) = temp_paths();
-        install_importable_model(&paths, "preserve-model");
-        let storage = ConfigSqliteStorage::new(paths.config_db());
-        let original = cloud_config_with_secret_fields();
-        storage.save(&original).unwrap();
-
-        run_set_active(&paths, "preserve-model", Arc::new(NoopUnloader)).await.unwrap();
-
-        let loaded = storage.load().unwrap();
-        assert_eq!(loaded.active_provider, "local");
-        assert_eq!(loaded.local_backend, "preserve-model");
-        assert_cloud_fields_preserved(&loaded, &original);
-    }
-
-    #[tokio::test]
     async fn remove_active_model_preserves_cloud_config_fields() {
         let (_dir, paths) = temp_paths();
         install_importable_model(&paths, "remove-model");
         let storage = ConfigSqliteStorage::new(paths.config_db());
         let original = cloud_config_with_secret_fields();
-        storage.save(&original).unwrap();
-        run_set_active(&paths, "remove-model", Arc::new(NoopUnloader)).await.unwrap();
-        assert_eq!(storage.load().unwrap().active_provider, "local");
+        let active_local = AppConfig {
+            active_provider: "local".to_string(),
+            local_backend: "remove-model".to_string(),
+            ..original.clone()
+        };
+        storage.save(&active_local).unwrap();
 
         run_remove(&paths, "remove-model", Arc::new(NoopUnloader)).unwrap();
 
@@ -1186,88 +1094,6 @@ mod tests {
         let loaded = storage.load().unwrap();
         assert_eq!(loaded.active_provider, "groq");
         assert_cloud_fields_preserved(&loaded, &original);
-    }
-
-    #[tokio::test]
-    async fn set_active_propagates_config_load_error() {
-        let (_dir, paths) = temp_paths();
-        install_importable_model(&paths, "load-error-model");
-        // Corrupt config.db so load() errors instead of defaulting + saving.
-        std::fs::write(paths.config_db(), b"not a sqlite database").unwrap();
-
-        let err = run_set_active(&paths, "load-error-model", Arc::new(NoopUnloader)).await.unwrap_err();
-        assert_eq!(err.code, "config_error");
-        assert!(
-            err.message.contains("failed to load config"),
-            "unexpected: {}",
-            err.message
-        );
-        assert!(models_dir(&paths).join("load-error-model").exists());
-    }
-
-    #[tokio::test]
-    async fn set_active_verifies_and_rejects_tampered_model_without_changing_config() {
-        let (_dir, paths) = temp_paths();
-        install_importable_model(&paths, "tampered-model");
-        let storage = ConfigSqliteStorage::new(paths.config_db());
-        let original = cloud_config_with_secret_fields();
-        storage.save(&original).unwrap();
-
-        // Same-size tamper: list() status stays Installed, but the full
-        // verify (sha256) in set_active must reject it.
-        let encoder = models_dir(&paths).join("tampered-model/tiny-encoder.onnx");
-        assert_eq!(std::fs::metadata(&encoder).unwrap().len(), b"encoder-bytes".len() as u64);
-        std::fs::write(&encoder, b"tampered-byte").unwrap();
-
-        let err = run_set_active(&paths, "tampered-model", Arc::new(NoopUnloader)).await.unwrap_err();
-        assert_eq!(err.code, "sha_mismatch");
-        assert!(
-            err.message.contains("verification failed"),
-            "unexpected: {}",
-            err.message
-        );
-        assert!(
-            err.message.contains("tiny-encoder.onnx"),
-            "unexpected: {}",
-            err.message
-        );
-
-        let loaded = storage.load().unwrap();
-        assert_eq!(loaded.active_provider, original.active_provider);
-        assert_eq!(loaded.local_backend, original.local_backend);
-        assert_eq!(loaded.api_key, original.api_key);
-    }
-
-    #[tokio::test]
-    async fn set_active_rejects_missing_and_unknown_models() {
-        let (_dir, paths) = temp_paths();
-        let storage = ConfigSqliteStorage::new(paths.config_db());
-        let original = cloud_config_with_secret_fields();
-        storage.save(&original).unwrap();
-
-        // Catalog model that is not installed.
-        let err = run_set_active(&paths, "gigaam-v4-rnnt-int8", Arc::new(NoopUnloader))
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, "not_installed");
-        assert!(
-            err.message.contains("not installed"),
-            "unexpected: {}",
-            err.message
-        );
-
-        // Unknown id.
-        let err = run_set_active(&paths, "no-such-model", Arc::new(NoopUnloader)).await.unwrap_err();
-        assert_eq!(err.code, "not_found");
-        assert!(
-            err.message.contains("unknown model"),
-            "unexpected: {}",
-            err.message
-        );
-
-        let loaded = storage.load().unwrap();
-        assert_eq!(loaded.active_provider, original.active_provider);
-        assert_eq!(loaded.local_backend, original.local_backend);
     }
 
     fn url_import_manifest_json(id: &str, body: &[u8], file_url: &str) -> String {
@@ -1691,28 +1517,6 @@ mod tests {
         )
         .unwrap();
         assert!(unloader.take_unloaded().contains(&"healthy-list".to_string()));
-    }
-
-    #[tokio::test]
-    async fn test_local_models_set_active_unloads_previously_warm_engine() {
-        let (_dir, paths) = temp_paths();
-        install_importable_model(&paths, "switch-target");
-
-        let unloader = RecordingUnloader::with_active("previous-warm");
-        run_set_active(&paths, "switch-target", unloader.clone())
-            .await
-            .unwrap();
-        assert_eq!(unloader.take_unloaded(), vec!["previous-warm".to_string()]);
-        let loaded = ConfigSqliteStorage::new(paths.config_db()).load().unwrap();
-        assert_eq!(loaded.active_provider, "local");
-        assert_eq!(loaded.local_backend, "switch-target");
-
-        // Re-selecting the same warm model keeps it loaded.
-        let unloader = RecordingUnloader::with_active("switch-target");
-        run_set_active(&paths, "switch-target", unloader.clone())
-            .await
-            .unwrap();
-        assert!(unloader.take_unloaded().is_empty());
     }
 
     fn catalog_manifest_json(id: &str, version: &str, name: &str) -> String {

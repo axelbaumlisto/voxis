@@ -691,10 +691,6 @@ describe("LocalModelsPanel", () => {
     expect(onChange).toHaveBeenCalledWith("local_backend", "whisper-large-v3-turbo-int8");
     expect(onChange).toHaveBeenCalledWith("active_provider", "local");
     expect(onPersistedConfigChange).not.toHaveBeenCalled();
-    expect(mockInvoke).not.toHaveBeenCalledWith(
-      "local_model_set_active",
-      expect.anything()
-    );
   });
 
   it("active badge follows the draft config, not the stale backend is_active flag", async () => {
@@ -1286,10 +1282,7 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
     fireEvent.click(
       await screen.findByTestId("local-model-select-whisper-large-v3-turbo-int8")
     );
-    expect(mockInvoke).not.toHaveBeenCalledWith(
-      "local_model_set_active",
-      expect.anything()
-    );
+    expect(savedConfigs).toHaveLength(0);
     expect(saveButton).toBeEnabled();
 
     fireEvent.click(saveButton);

@@ -586,17 +586,6 @@ async localModelRemove(id: string) : Promise<Result<null, LocalModelError>> {
 }
 },
 /**
- * Make an installed model the active local backend (verifies integrity first).
- */
-async localModelSetActive(id: string) : Promise<Result<null, LocalModelError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("local_model_set_active", { id }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
  * Verify an installed model's manifest and files (size + sha256) on disk.
  */
 async localModelVerify(id: string) : Promise<Result<null, LocalModelError>> {
