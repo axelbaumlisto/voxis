@@ -1,109 +1,46 @@
 import { test, expect } from "@playwright/test";
+import { installTauriMock, makeSettingsConfig } from "./helpers/tauriMock";
 
 test.describe("Settings Page", () => {
   test.beforeEach(async ({ page }) => {
-    // Mock Tauri API before navigating
-    await page.addInitScript(() => {
-      // Mock Tauri plugin-os for platform detection (simulate macOS)
-      (window as any).__TAURI_OS_PLUGIN_INTERNALS__ = {
-        platform: "macos",
-        eol: "\n",
-        version: "15.0.0",
-      };
-
-      // Mock the Tauri invoke function
-      (window as any).__TAURI_INTERNALS__ = {
-        invoke: async (cmd: string, args?: any) => {
-          switch (cmd) {
-            case "get_config":
-              return {
-                api_key: "test-api-key",
-                model: "whisper-large-v3",
-                language: "auto",
-                hotkey: "ctrl_r",
-                auto_type: true,
-                auto_enter: false,
-                typing_delay: 12,
-                notifications: true,
-                backend: "auto",
-                debug: false,
-                audio_device: "default",
-                history_enabled: true,
-                history_days: 30,
-                active_provider: "cloud",
-                cloud_provider: "groq",
-                local_backend: "faster-whisper",
-                text_processing: true,
-                paste_shortcuts: "ctrl_shift_v",
-                vad: { enabled: false, threshold: 0.5 },
-                overlay: {
-                  enabled: true,
-                  position: "bottom_right",
-                  size: "medium",
-                  margin: 30,
-                },
-                llm: {
-                  enabled: false,
-                  provider: "groq",
-                  api_url: "",
-                  api_key: "",
-                  model: "llama-3.1-8b-instant",
-                  prompt: "",
-                },
-                dictionary: {
-                  path: "",
-                  learning_mode: "disabled",
-                  learning_threshold: 3,
-                },
-              };
-            case "save_config":
-              return undefined;
-            case "list_audio_devices":
-              return [{ id: "default", name: "Default Device", is_default: true }];
-            case "get_llm_providers":
-              return [];
-            case "check_permissions":
-              return [
-                { name: "Microphone", status: "granted", description: "Required for audio recording" },
-                { name: "Input Monitoring", status: "granted", description: "Required for global hotkey detection" },
-              ];
-            case "get_audio_level":
-              return 0;
-            case "get_visualization_themes":
-              return [
-                { id: "default", name: "Default", description: "Default" },
-                { id: "winamp_classic", name: "Winamp Classic", description: "Fire spectrum" },
-                { id: "neon", name: "Neon", description: "Neon" },
-              ];
-            case "local_models_list":
-              return [];
-            case "plugin:app|version":
-              return "0.2.2";
-            case "get_theme_colors":
-              return {
-                use_gradient: true,
-                gradient_bottom: "#299400",
-                gradient_middle: "#d6b521",
-                gradient_top: "#ef3110",
-                recording: "#ef3110",
-                transcribing: "#69f0ae",
-                idle: "#299400",
-              };
-            case "plugin:event|listen":
-              return Math.floor(Math.random() * 1000000);
-            case "plugin:event|unlisten":
-              return null;
-            case "is_first_run":
-              return false;
-            default:
-              console.log("Unhandled invoke:", cmd);
-              return undefined;
-          }
+    const base = makeSettingsConfig();
+    await installTauriMock(page, {
+      config: {
+        ...base,
+        api_key: "test-api-key",
+        typing_delay: 12,
+        active_provider: "cloud",
+        local_backend: "faster-whisper",
+        text_processing: true,
+        overlay: {
+          ...(base.overlay as Record<string, unknown>),
+          position: "bottom_right",
         },
-        transformCallback: (callback: (data: unknown) => void) => {
-          return Math.floor(Math.random() * 1000000);
-        },
-      };
+      },
+      invokeOverrides: {
+        get_llm_providers: [],
+        check_permissions: [
+          {
+            name: "Microphone",
+            status: "granted",
+            description: "Required for audio recording",
+          },
+          {
+            name: "Input Monitoring",
+            status: "granted",
+            description: "Required for global hotkey detection",
+          },
+        ],
+        get_visualization_themes: [
+          { id: "default", name: "Default", description: "Default" },
+          {
+            id: "winamp_classic",
+            name: "Winamp Classic",
+            description: "Fire spectrum",
+          },
+          { id: "neon", name: "Neon", description: "Neon" },
+        ],
+      },
     });
 
     await page.goto("/settings");

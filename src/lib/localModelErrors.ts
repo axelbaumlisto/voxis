@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { describeError, sanitizeErrorDetail } from "./errors";
+import { describeError, sanitizeErrorDetail, translationOrNull } from "./errors";
 
 /**
  * Stable error codes returned by `local_model_*` Tauri commands
@@ -69,10 +69,8 @@ export function brokenReasonText(
   reasonCode: string,
   reason: string
 ): string {
-  const key = `settings.localModels.errors.${reasonCode}`;
-  const translated = t(key);
-  if (translated && translated !== key) {
-    return translated;
-  }
-  return sanitizeErrorDetail(reason);
+  return (
+    translationOrNull(t, `settings.localModels.errors.${reasonCode}`) ??
+    sanitizeErrorDetail(reason)
+  );
 }

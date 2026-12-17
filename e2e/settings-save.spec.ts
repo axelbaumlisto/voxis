@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { installTauriMock, makeSettingsConfig } from "./helpers/tauriMock";
 
 /**
  * Settings Save E2E tests.
@@ -9,122 +10,40 @@ import { test, expect } from "@playwright/test";
 
 test.describe("Settings Save", () => {
   test.beforeEach(async ({ page }) => {
-    // Mock Tauri IPC with mutable config state
-    await page.addInitScript(() => {
-      // Mock Tauri plugin-os for platform detection
-      (window as any).__TAURI_OS_PLUGIN_INTERNALS__ = {
-        platform: "macos",
-        eol: "\n",
-        version: "15.0.0",
-      };
-
-      // Mutable config state
-      let currentConfig = {
+    const base = makeSettingsConfig();
+    await installTauriMock(page, {
+      config: {
+        ...base,
         api_key: "",
         model: "whisper-1",
-        language: "auto",
         hotkey: "alt_r",
-        auto_type: true,
-        auto_enter: false,
-        typing_delay: 10,
-        notifications: true,
         backend: "cloud",
-        debug: false,
-        audio_device: "default",
-        history_enabled: true,
-        history_days: 30,
         active_provider: "cloud",
         cloud_provider: "openai",
         local_backend: "whisper_cpp",
         text_processing: true,
-        paste_shortcuts: "ctrl_shift_v",
-        vad: {
-          enabled: false,
-          threshold: 0.5,
-        },
         overlay: {
-          enabled: true,
+          ...(base.overlay as Record<string, unknown>),
           position: "bottom_right",
-          size: "medium",
           margin: 20,
-          audio_boost: 1.0,
         },
         llm: {
-          enabled: false,
+          ...(base.llm as Record<string, unknown>),
           provider: "openai",
-          api_url: "",
-          api_key: "",
           model: "gpt-4o-mini",
-          prompt: "",
         },
-        dictionary: {
-          path: "",
-          learning_mode: "disabled",
-          learning_threshold: 3,
-        },
-      };
-
-      // Track event listeners
-      const callbacks = new Map<number, (data: any) => void>();
-      let callbackId = 0;
-
-      (window as any).__TAURI_INTERNALS__ = {
-        invoke: async (cmd: string, args?: any) => {
-          switch (cmd) {
-            case "get_config":
-              // Return a copy to avoid reference issues
-              return JSON.parse(JSON.stringify(currentConfig));
-            case "save_config":
-              // Update the config state
-              if (args?.config) {
-                currentConfig = { ...currentConfig, ...args.config };
-              }
-              return undefined;
-            case "list_audio_devices":
-              return [{ id: "default", name: "Default Device", is_default: true }];
-            case "get_history":
-              return [];
-            case "get_audio_level":
-              return 0;
-            case "plugin:event|listen":
-              // Mock event listener registration
-              const id = callbackId++;
-              callbacks.set(id, args.handler);
-              return id;
-            case "plugin:event|unlisten":
-              callbacks.delete(args.id);
-              return null;
-            // Permission commands
-            case "check_permissions":
-              return [];
-            case "request_microphone_permission":
-            case "request_accessibility_permission":
-              return true;
-            case "get_llm_providers":
-              return [];
-            case "get_visualization_themes":
-              return [
-                { id: "default", name: "Default", description: "Default" },
-                { id: "winamp_classic", name: "Winamp Classic", description: "Fire" },
-              ];
-            case "local_models_list":
-              return [];
-            case "plugin:app|version":
-              return "0.2.2";
-            case "get_theme_colors":
-              return { use_gradient: true, gradient_bottom: "#299400", gradient_middle: "#d6b521", gradient_top: "#ef3110", recording: "#ef3110", transcribing: "#69f0ae", idle: "#299400" };
-            case "is_first_run":
-              return false;
-            default:
-              return undefined;
-          }
-        },
-        transformCallback: (callback: (data: any) => void) => {
-          const id = callbackId++;
-          callbacks.set(id, callback);
-          return id;
-        },
-      };
+      },
+      invokeOverrides: {
+        get_llm_providers: [],
+        get_visualization_themes: [
+          { id: "default", name: "Default", description: "Default" },
+          {
+            id: "winamp_classic",
+            name: "Winamp Classic",
+            description: "Fire",
+          },
+        ],
+      },
     });
   });
 

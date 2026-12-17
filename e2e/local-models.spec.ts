@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { addTauriMockEssentials } from "./helpers/tauriMock";
+import { installTauriMock, makeSettingsConfig } from "./helpers/tauriMock";
 
 /**
  * E2E coverage for the Settings → Provider local-models UI (PLAN §4.10).
@@ -36,49 +36,18 @@ interface MockOptions {
   installDelayMs?: number;
 }
 
+const baseOverlay = makeSettingsConfig().overlay as Record<string, unknown>;
+
 function makeConfig(overrides: Record<string, unknown> = {}) {
-  return {
+  return makeSettingsConfig({
     api_key: "test-api-key",
-    model: "whisper-large-v3",
-    language: "auto",
     hotkey: "alt_r",
-    auto_type: true,
-    auto_enter: false,
-    typing_delay: 10,
-    notifications: true,
     backend: "cloud",
-    debug: false,
-    audio_device: "default",
-    history_enabled: true,
-    history_days: 30,
-    active_provider: "groq",
-    cloud_provider: "groq",
     local_backend: "faster-whisper",
     text_processing: true,
-    paste_shortcuts: "ctrl_shift_v",
-    vad: { enabled: false, threshold: 0.5 },
-    overlay: {
-      enabled: true,
-      position: "bottom_right",
-      size: "medium",
-      margin: 20,
-      audio_boost: 1.0,
-    },
-    llm: {
-      enabled: false,
-      provider: "groq",
-      api_url: "",
-      api_key: "",
-      model: "llama-3.1-8b-instant",
-      prompt: "",
-    },
-    dictionary: {
-      path: "",
-      learning_mode: "disabled",
-      learning_threshold: 3,
-    },
+    overlay: { ...baseOverlay, position: "bottom_right", margin: 20 },
     ...overrides,
-  };
+  });
 }
 
 const gigaamNotInstalled: MockModel = {
@@ -123,264 +92,157 @@ const whisperInstalledActive: MockModel = {
 };
 
 /**
- * Installs the Tauri IPC mock before page load and adds the shared
- * transformCallback/permission essentials afterwards (init scripts run in
- * registration order).
+ * Installs the shared Tauri IPC base mock, then layers the stateful
+ * local-model command handlers on top (second init script runs after the
+ * base script, so `window.__TAURI_MOCK__` is already available).
  */
 async function setupLocalModelsMock(page: Page, options: MockOptions) {
+  await installTauriMock(page, {
+    config: options.config,
+    models: options.models,
+    recordCalls: true,
+  });
+
   await page.addInitScript(
-    ([opts]: [MockOptions]) => {
-      (window as any).__TAURI_OS_PLUGIN_INTERNALS__ = {
-        platform: "macos",
-        eol: "\n",
-        version: "15.0.0",
-      };
-
-      const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
-      let currentConfig = clone(opts.config);
-      let currentModels = clone(opts.models);
-      const installBehavior: InstallBehavior =
-        opts.installBehavior ?? "installed";
-      const installDelayMs = opts.installDelayMs ?? 250;
-
-      const invokeCalls: { cmd: string; args: any }[] = [];
-      const callbacks = new Map<number, (data: any) => void>();
-      const eventListeners = new Map<string, Map<number, number>>();
-      let callbackId = 0;
-      let eventIdCounter = 0;
-
-      (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-        unregisterListener: () => {},
-      };
+    (opts: { installBehavior: InstallBehavior; installDelayMs: number }) => {
+      const mock = (window as any).__TAURI_MOCK__;
+      const installBehavior = opts.installBehavior;
+      const installDelayMs = opts.installDelayMs;
       let pendingInstall:
         | { id: string; resolve: (value: any) => void }
         | null = null;
 
-      (window as any).__TAURI_INTERNALS__ = {
-        invoke: async (cmd: string, args?: any) => {
-          invokeCalls.push({ cmd, args: args ? clone(args) : {} });
+      mock.setHandler("save_config", (args: any) => {
+        if (args?.config) {
+          const currentConfig = mock.updateConfig(args.config);
+          mock.setModels(
+            mock.getModels().map((model: any) => ({
+              ...model,
+              is_active:
+                currentConfig.active_provider === "local" &&
+                currentConfig.local_backend === model.id,
+            }))
+          );
+        }
+        return undefined;
+      });
 
-          switch (cmd) {
-            case "get_config":
-              return clone(currentConfig);
+      mock.setHandler("local_models_list", () => mock.getModels());
 
-            case "save_config":
-              if (args?.config) {
-                currentConfig = { ...currentConfig, ...clone(args.config) };
-                currentModels = currentModels.map((model) => ({
-                  ...model,
-                  is_active:
-                    currentConfig.active_provider === "local" &&
-                    currentConfig.local_backend === model.id,
-                }));
-              }
-              return undefined;
+      mock.setHandler("local_catalog_refresh", () => {
+        const models = mock.getModels();
+        return {
+          models,
+          updates_available: models.filter(
+            (model: any) => model.update_available
+          ).length,
+        };
+      });
 
-            case "local_models_list":
-              return clone(currentModels);
-
-            case "local_catalog_refresh":
-              return {
-                models: clone(currentModels),
-                updates_available: currentModels.filter(
-                  (model) => model.update_available
-                ).length,
-              };
-
-            case "local_model_install": {
-              const id: string = args?.id ?? "";
-              if (installBehavior === "cancelled") {
-                return await new Promise((resolve) => {
-                  pendingInstall = { id, resolve };
-                  // Safety fallback in case cancellation never arrives.
-                  setTimeout(() => {
-                    if (pendingInstall && pendingInstall.id === id) {
-                      pendingInstall = null;
-                      resolve({ outcome: "cancelled", id });
-                    }
-                  }, 5000);
-                });
-              }
-              await new Promise((resolve) =>
-                setTimeout(resolve, installDelayMs)
-              );
-              currentModels = currentModels.map((model) =>
-                model.id === id
-                  ? {
-                      ...model,
-                      update_available: false,
-                      status: {
-                        status: "installed",
-                        path: `/models/${id}`,
-                        size: model.size_bytes,
-                        verified: true,
-                      },
-                    }
-                  : model
-              );
-              const installed = currentModels.find((model) => model.id === id);
-              return {
-                outcome: "installed",
-                model: clone(installed ?? null),
-              };
-            }
-
-            case "local_model_install_cancel": {
-              const id: string = args?.id ?? "";
+      mock.setHandler("local_model_install", async (args: any) => {
+        const id: string = args?.id ?? "";
+        if (installBehavior === "cancelled") {
+          return await new Promise((resolve) => {
+            pendingInstall = { id, resolve };
+            // Safety fallback in case cancellation never arrives.
+            setTimeout(() => {
               if (pendingInstall && pendingInstall.id === id) {
-                const pending = pendingInstall;
                 pendingInstall = null;
-                pending.resolve({ outcome: "cancelled", id });
+                resolve({ outcome: "cancelled", id });
               }
-              return undefined;
-            }
+            }, 5000);
+          });
+        }
+        await new Promise((resolve) => setTimeout(resolve, installDelayMs));
+        mock.setModels(
+          mock.getModels().map((model: any) =>
+            model.id === id
+              ? {
+                  ...model,
+                  update_available: false,
+                  status: {
+                    status: "installed",
+                    path: `/models/${id}`,
+                    size: model.size_bytes,
+                    verified: true,
+                  },
+                }
+              : model
+          )
+        );
+        const installed = mock
+          .getModels()
+          .find((model: any) => model.id === id);
+        return {
+          outcome: "installed",
+          model: mock.clone(installed ?? null),
+        };
+      });
 
-            case "local_model_verify": {
-              const id: string = args?.id ?? "";
-              currentModels = currentModels.map((model) =>
-                model.id === id && model.status.status === "installed"
-                  ? {
-                      ...model,
-                      status: { ...model.status, verified: true },
-                    }
-                  : model
-              );
-              return null;
-            }
+      mock.setHandler("local_model_install_cancel", (args: any) => {
+        const id: string = args?.id ?? "";
+        if (pendingInstall && pendingInstall.id === id) {
+          const pending = pendingInstall;
+          pendingInstall = null;
+          pending.resolve({ outcome: "cancelled", id });
+        }
+        return undefined;
+      });
 
-            case "local_model_set_active": {
-              const id: string = args?.id ?? "";
-              currentModels = currentModels.map((model) => ({
-                ...model,
-                is_active: model.id === id,
-              }));
-              currentConfig = {
-                ...currentConfig,
-                active_provider: "local",
-                local_backend: id,
-              };
-              return undefined;
-            }
+      mock.setHandler("local_model_verify", (args: any) => {
+        const id: string = args?.id ?? "";
+        mock.setModels(
+          mock.getModels().map((model: any) =>
+            model.id === id && model.status.status === "installed"
+              ? {
+                  ...model,
+                  status: { ...model.status, verified: true },
+                }
+              : model
+          )
+        );
+        return null;
+      });
 
-            case "local_model_remove": {
-              const id: string = args?.id ?? "";
-              const removed = currentModels.find((model) => model.id === id);
-              currentModels = currentModels.filter(
-                (model) => model.id !== id
-              );
-              const wasActive =
-                Boolean(removed?.is_active) ||
-                (currentConfig.active_provider === "local" &&
-                  currentConfig.local_backend === id);
-              if (wasActive) {
-                currentConfig = {
-                  ...currentConfig,
-                  active_provider: "groq",
-                };
-              }
-              return undefined;
-            }
+      mock.setHandler("local_model_set_active", (args: any) => {
+        const id: string = args?.id ?? "";
+        mock.setModels(
+          mock.getModels().map((model: any) => ({
+            ...model,
+            is_active: model.id === id,
+          }))
+        );
+        mock.setConfig({
+          ...mock.getConfig(),
+          active_provider: "local",
+          local_backend: id,
+        });
+        return undefined;
+      });
 
-            case "list_audio_devices":
-              return [
-                { id: "default", name: "Default Device", is_default: true },
-              ];
-
-            case "get_llm_providers":
-              return [];
-
-            case "get_history":
-            case "get_dictionary":
-            case "get_pending_suggestions":
-            case "get_failed_transcriptions":
-              return [];
-
-            case "check_permissions":
-              return [];
-
-            case "check_secure_input":
-              return { enabled: false, holder_pid: null, holder_name: null };
-
-            case "request_microphone_permission":
-            case "request_accessibility_permission":
-              return true;
-
-            case "get_audio_level":
-              return 0;
-
-            case "get_visualization_themes":
-              return [
-                { id: "default", name: "Default", description: "Default" },
-                {
-                  id: "winamp_classic",
-                  name: "Winamp Classic",
-                  description: "Fire",
-                },
-              ];
-
-            case "get_theme_colors":
-              return {
-                use_gradient: true,
-                gradient_bottom: "#299400",
-                gradient_middle: "#d6b521",
-                gradient_top: "#ef3110",
-                recording: "#ef3110",
-                transcribing: "#69f0ae",
-                idle: "#299400",
-              };
-
-            case "is_first_run":
-              return false;
-
-            case "plugin:event|listen": {
-              const eventId = eventIdCounter++;
-              const event = String(args?.event ?? "");
-              const handler = Number(args?.handler ?? -1);
-              let handlers = eventListeners.get(event);
-              if (!handlers) {
-                handlers = new Map();
-                eventListeners.set(event, handlers);
-              }
-              handlers.set(eventId, handler);
-              return eventId;
-            }
-
-            case "plugin:event|unlisten": {
-              const event = String(args?.event ?? "");
-              const eventId = Number(args?.eventId ?? -1);
-              eventListeners.get(event)?.delete(eventId);
-              return null;
-            }
-
-            default:
-              return undefined;
-          }
-        },
-
-        transformCallback: (callback: (data: any) => void) => {
-          const id = callbackId++;
-          callbacks.set(id, callback);
-          return id;
-        },
-      };
-
-      (window as any).__testHelpers = {
-        getInvokeCalls: () => invokeCalls,
-        getCall: (cmd: string) =>
-          invokeCalls.filter((call) => call.cmd === cmd),
-        getConfig: () => clone(currentConfig),
-        getModels: () => clone(currentModels),
-        emitEvent: (event: string, payload: unknown) => {
-          for (const handlerId of eventListeners.get(event)?.values() ?? []) {
-            callbacks.get(handlerId)?.({ event, payload });
-          }
-        },
-      };
+      mock.setHandler("local_model_remove", (args: any) => {
+        const id: string = args?.id ?? "";
+        const currentModels = mock.getModels();
+        const removed = currentModels.find((model: any) => model.id === id);
+        mock.setModels(
+          currentModels.filter((model: any) => model.id !== id)
+        );
+        const currentConfig = mock.getConfig();
+        const wasActive =
+          Boolean(removed?.is_active) ||
+          (currentConfig.active_provider === "local" &&
+            currentConfig.local_backend === id);
+        if (wasActive) {
+          mock.setConfig({ ...currentConfig, active_provider: "groq" });
+        }
+        return undefined;
+      });
     },
-    [options]
+    {
+      installBehavior: options.installBehavior ?? "installed",
+      installDelayMs: options.installDelayMs ?? 250,
+    }
   );
-
-  await addTauriMockEssentials(page);
 }
 
 async function gotoSettings(page: Page) {

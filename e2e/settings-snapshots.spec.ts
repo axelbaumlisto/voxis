@@ -24,6 +24,9 @@ import {
  *   - element-scoped screenshots exclude the Layout clock
  *   - screenshots are written to `research/ui-audit/snapshots/<locale>/`
  *     (generated artifacts; native OS widgets/popups are NOT covered).
+ *
+ * This spec always writes the PNGs (refreshing the checked-in layout refs).
+ * See `research/ui-audit/README.md` for the documented refresh/diff flow.
  */
 
 const SNAPSHOT_DIR = path.resolve(process.cwd(), "research/ui-audit/snapshots");
@@ -57,6 +60,8 @@ const SECTION_SLUGS = [
 ] as const;
 
 const SHOT_OPTIONS = { animations: "disabled", caret: "hide" } as const;
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const DETERMINISTIC_CSS = `
   *, *::before, *::after {
@@ -114,8 +119,14 @@ async function capture(locator: Locator, filePath: string) {
   await blurActive(locator.page());
   await settle(locator.page());
   await locator.screenshot({ path: filePath, ...SHOT_OPTIONS });
-  // A screenshot must actually land on disk (non-empty PNG).
-  expect(fs.statSync(filePath).size).toBeGreaterThan(1_000);
+  // A screenshot must actually land on disk as a non-trivial PNG.
+  expect(fs.existsSync(filePath), `missing screenshot: ${filePath}`).toBe(true);
+  const bytes = fs.readFileSync(filePath);
+  expect(bytes.length, `empty screenshot: ${filePath}`).toBeGreaterThan(1_000);
+  expect(
+    bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC),
+    `not a PNG: ${filePath}`
+  ).toBe(true);
 }
 
 async function sectionByIndex(page: Page, index: number): Promise<Locator> {

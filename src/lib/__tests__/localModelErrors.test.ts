@@ -118,5 +118,8 @@ describe("brokenReasonText", () => {
         "failed to read /Users/alice/.config/voxis/models/x/manifest.json"
       )
     ).toBe("failed to read [path]");
+    expect(
+      brokenReasonText(t, "some_future_code", "request failed api_key=secret")
+    ).toBe("request failed [redacted]");
   });
 });

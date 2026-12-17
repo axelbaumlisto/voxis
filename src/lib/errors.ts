@@ -167,7 +167,10 @@ export function getErrorMessage(err: unknown): string {
   return parseAppError(err).detail;
 }
 
-function translationOrNull(t: TFunction, key: string): string | null {
+export function translationOrNull(
+  t: TFunction,
+  key: string
+): string | null {
   const translated = t(key);
   return translated && translated !== key ? translated : null;
 }

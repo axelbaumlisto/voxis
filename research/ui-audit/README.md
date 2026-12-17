@@ -10,7 +10,8 @@ of scope for headless Chromium/Xvfb.
 | Path | Purpose |
 |---|---|
 | `e2e/settings-snapshots.spec.ts` | Mocked-IPC Playwright spec capturing every Settings section in EN/RU + key states. |
-| `e2e/fixtures/settingsMock.ts` | Shared deterministic Tauri IPC/config mock (Cloud/Local, models, providers, prompts, themes, diagnostics). |
+| `e2e/helpers/tauriMock.ts` | Shared Tauri IPC mock base (`installTauriMock`) used by the settings/local-model E2E specs: config/models state, events, `invokeOverrides`, and handler extension. |
+| `e2e/fixtures/settingsMock.ts` | Settings-snapshot adapter over `installTauriMock` (deterministic locale/config/models, Cloud/Local, providers, prompts, themes, diagnostics). |
 | `scripts/container-smoke.sh` | Linux container gate: Arch/Debian + Xvfb + PulseAudio null-sink + TTS fixture WAV + xdotool, runs the real `voice` binary. Supports `--infra-only` for environments without a Linux binary. |
 | `research/ui-audit/snapshots/` | Generated layout-regression PNGs (`<locale>/section-*.png`, full-page collapsed-Advanced shot). Generated artifacts — not source. |
 | `research/ui-audit/container-smoke/` | Default container-smoke evidence dir (`run.log` + failure screenshots/OCR state). |
@@ -40,12 +41,20 @@ bunx playwright test e2e/settings-snapshots.spec.ts
     collapsed (baseline state)
 - Asserts all six section headings in the active locale, no horizontal overflow
   in the Settings body, Save button visible and fully inside the viewport
-  (x/y/width/height), and non-empty PNGs on disk. Native `<select>` popups, GTK
-  folder picker, and overlay transparency are not covered by this spec.
-- Known duplication: `settingsMock.ts` keeps its own compact mock (mirroring
-  the inline mock in `e2e/local-models.spec.ts`) because extracting a shared
-  generic IPC mock would require editing existing specs/helpers outside this
-  task's allowed file set.
+  (x/y/width/height), and that every PNG exists, is non-empty, and has a valid
+  PNG signature. Native `<select>` popups, GTK folder picker, and overlay
+  transparency are not covered by this spec.
+- **Refreshing the checked-in PNGs:** this spec always captures and overwrites
+  `research/ui-audit/snapshots/<locale>/*.png` (no `SNAPSHOT_UPDATE` flag
+  needed). After an intentional Settings UI change, run the command above and
+  commit the updated PNGs together with the UI change. For a regression check,
+  run the same command and inspect `git diff --stat
+  research/ui-audit/snapshots` / `git diff -- research/ui-audit/snapshots`:
+  unexpected PNG changes are layout regressions. Run the spec twice to confirm
+  the captured hashes are stable before committing.
+- Determinism notes: keep the fixed viewport, locale seeding, reduced-motion
+  CSS, and `settle()` double-rAF waits intact. The shared IPC harness lives in
+  `e2e/helpers/tauriMock.ts`; `settingsMock.ts` only adds the snapshot fixtures.
 
 ## Container smoke gate
 
