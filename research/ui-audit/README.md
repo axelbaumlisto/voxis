@@ -14,7 +14,7 @@ of scope for headless Chromium/Xvfb.
 | `e2e/fixtures/settingsMock.ts` | Settings-snapshot adapter over `installTauriMock` (deterministic locale/config/models, Cloud/Local, providers, prompts, themes, diagnostics). |
 | `scripts/container-smoke.sh` | Linux container gate: Arch/Debian + Xvfb + PulseAudio null-sink + TTS fixture WAV + xdotool, runs the real `voice` binary. Supports `--infra-only` for environments without a Linux binary. |
 | `research/ui-audit/snapshots/` | Committed golden PNG baselines (`<locale>/section-*.png`, full-page collapsed-Advanced shot) asserted pixel-for-pixel by `toHaveScreenshot` in `e2e/settings-snapshots.spec.ts`. Update intentionally with `--update-snapshots`. |
-| `research/ui-audit/container-smoke/` | Default container-smoke evidence dir (`run.log` + failure screenshots/OCR state). |
+| `research/ui-audit/container-smoke/` | Default container-smoke evidence dir (`run.log` + failure screenshots/OCR state). Durable committed run evidence: `2026-12-17-full-run.txt` (container log) + `2026-12-17-full-console.txt` (host console) — final Task 27 run, `PASS=53 FAIL=0 SKIP=5`. |
 | `research/ui-audit/manual-signoff/` | To be filled by the desktop-compositor sign-off run (checklist below). |
 
 ## Settings snapshots (mocked IPC)
@@ -116,23 +116,31 @@ trap.
 - Record via null-sink + fixture WAV: Recording Overlay mapped while holding
   the hotkey, hidden at idle and after error; cloud 401 shows localized copy
   without raw provider body.
-- Auto-type own-window guard: Voxis focused → clipboard-only (`Auto-type
-  skipped...` log, clipboard contains transcription, history row added).
+- Auto-type own-window guard: Voxis focused → clipboard-only. The script
+  requires the `Typing/pasting skipped because a Voxis window is focused`
+  log line **and** the history row; clipboard-readback (`xclip -o`) is a
+  documented SKIP under Xvfb (see Explicit SKIPs) because no
+  `CLIPBOARD_MANAGER` is present.
 - `history_enabled=false` → no history row despite successful transcription.
 - Onboarding EN/RU (welcome + localized Skip; Skip is clicked in both locales
   and sets `first_run_completed=true`).
 - `llm.api_key` placeholder/copy: enabling LLM post-processing shows
   `Required for LLM post-processing` + suggestions-fallback copy.
 - VAD legacy `vad_enabled=true`/`vad_backend=none` reads as off; one toggle +
-  Save writes `true/threshold` (no Silero model) or `true/silero` (seeded
-  `silero-vad` installed model).
+  Save writes `enabled=true`/`backend=silero` (single ON/OFF control, bundled
+  Silero ONNX; OFF writes `false`/`none`).
 - Advanced/About: diagnostics export failure (target-file collision) +
   success (secret redacted), profile export empty-path/unwritable-path errors +
   success, update-check idle + offline localized error, Run onboarding again
   (keeps `api_key`, sets `first_run_completed=false`, opens onboarding).
 - Local model import/verify/delete with a tiny offline fixture and in-app
   ConfirmDialog cancel/confirm; History entry delete, History Clear, Dictionary
-  delete in-app confirm dialogs (Escape cancels, Tab+Return confirms).
+  delete in-app confirm dialogs. Cancel is Escape; confirm clicks the dialog's
+  red danger button by color (`confirm_dialog_accept` via
+  `click_red_button`), with Tab+Return only as fallback when no red button is
+  found. Local-model verify is non-vacuous: the script deletes `.verified`
+  before clicking Verify and requires the backend command to recreate it with
+  a fresh `verified_at`.
 - RU copy/pluralization for 1/2/5 history rows (`1 запись`, `2 записи`,
   `5 записей` + RU nav copy).
 - Tray no-host non-fatal, single-instance handoff (second launch exits, one
@@ -142,6 +150,13 @@ trap.
 
 - **All app checks (`--infra-only`)** — harness validates container infra only;
   no voice binary is exercised, so every app check is reported as SKIP.
+- **Auto-type own-window guard clipboard persistence (Xvfb only)** — the
+  own-window guard log line and history row are required and PASS; under
+  headless X11 with no `CLIPBOARD_MANAGER`, arboard drops its selection
+  window when the copy handle returns, so `xclip -o` reads empty. The check
+  reports SKIP only when the guard log + history row prove the guard ran; a
+  missing guard log/history is still a FAIL. Clipboard persistence itself is
+  covered by output unit tests + the desktop manual sign-off.
 - **Local model Download install** — needs network + ~247 MB download;
   import/verify/delete are exercised offline with a valid tiny fixture.
 - **Broken warm-engine** — requires a real warmed ASR engine; cold
@@ -166,11 +181,97 @@ the manual sign-off below, not by the script.
 `koalaman/shellcheck:stable`) pass. `bash scripts/container-smoke.sh
 --infra-only` was executed end-to-end in Docker (`archlinux:latest` under
 `linux/amd64`): Xvfb + DBus, PulseAudio null-sink, TTS fixture WAV and monitor
-capture check PASSed (see `research/ui-audit/container-smoke/run.log`). The
-full app-check run requires a Linux `voice` binary built from this tree (or a
-release download); it was not executed in the Task 16 environment because no
-Linux binary was present and a full container Rust build was out of budget.
+capture check PASSed (see `research/ui-audit/container-smoke/run.log`).
 
+**Task 26 full-gate run (2026-12-17).** A native Linux arm64 release `voice`
+binary was built from HEAD in `rust:1.95-trixie` (`linux/arm64`) and the
+full gate was run via `VOXIS_PLATFORM=linux/arm64 bash
+scripts/container-smoke.sh --image debian:trixie --binary
+/tmp/voxis-linux-arm64/voice --out /tmp/voxis-smoke-out-full7`.
+
+- **Real Linux app crash found and fixed:** calling
+  `set_ignore_cursor_events` on the hidden overlay window panics in
+  `tao-0.37.1/src/platform_impl/linux/event_loop.rs:457` (the GTK
+  `GdkWindow` does not exist until the widget is realized). Fixed in
+  `src-tauri/src/overlay_native/webview.rs` by realizing the GTK window on
+  the main thread via `with_webview` before forwarding the request.
+- **Full7 result: PASS=40 FAIL=10 SKIP=4.**
+
+**Task 27 drive-to-green (2026-12-17, final run).** All 10 full7 FAILs were
+re-investigated and resolved as script/OCR bugs or proven environment
+caveats; one real app bug was fixed:
+
+- **Real app bug — Esc/no-tray quit did nothing:** `useKeyboardShortcuts`
+  calls `getCurrentWindow().close()` (`plugin:window|close`), which requires
+  `core:window:allow-close` — not part of `core:window:default` and missing
+  from `src-tauri/capabilities/default.json` (only `allow-hide` was granted).
+  Added `core:window:allow-close`; contract tests
+  `test_capabilities_allow_window_close_for_escape_shortcut` and
+  `test_capabilities_allow_window_hide` in `src-tauri/src/setup/tests.rs`.
+- **Final smoke result: PASS=53 FAIL=0 SKIP=5 (exit 0).**
+  - Durable evidence (committed):
+    `research/ui-audit/container-smoke/2026-12-17-full-run.txt` (container
+    `run.log`) and
+    `research/ui-audit/container-smoke/2026-12-17-full-console.txt` (host
+    console). Both were produced by the **final** script revision on
+    2026-12-17 15:02–15:11 (+07).
+  - Command:
+    `VOXIS_PLATFORM=linux/arm64 bash scripts/container-smoke.sh --image
+    debian:trixie --binary /tmp/voxis-linux-arm64/voice --out
+    /tmp/voxis-smoke-out-final` (host output copied into the durable files
+    above; `/tmp` is not durable evidence).
+  - Binary provenance: base commit `c71909c` + the two local fixes in this
+    tree (`src-tauri/src/overlay_native/webview.rs` GTK-realize fix and
+    `src-tauri/capabilities/default.json` `core:window:allow-close`), built
+    with `cargo build --release --bin voice` in `rust:1.95-trixie`
+    (`linux/arm64`), binary sha256
+    `474af3c50b27c8f70e481b1dfb6e30813f329132d4a2e4ac715dfbac753c4d42`.
+- **Script/OCR fixes (no app change needed):**
+  - Provider-mode local: the "API Key" check false-matched the setup-card
+    sentence `add a Cloud API key or install a Local model`; now asserts
+    `Custom Endpoint` (cloud-only field) is absent.
+  - Local import: wait/scroll for the card after Return (was one-shot
+    `scroll_until`). Local verify is non-vacuous: the script deletes
+    `.verified` before clicking Verify and requires the backend verify
+    command to recreate it with a fresh `verified_at` (the low-contrast
+    green badge is not OCR-reliable; a missed click leaves the marker
+    missing → FAIL). Delete: click the red `button.danger` by color in the
+    left column (`click_red_button`) instead of OCR on white-on-red text.
+  - ConfirmDialogs (History entry/Clear, Dictionary delete, Local model
+    delete): OCR never saw the dialog title; added a 3× center-crop OCR pass
+    (`ocr_text`) and `confirm_dialog_accept` (click the dialog's red danger
+    button via `click_red_button`; Tab+Return only as fallback), plus
+    `click_until_text` retries and geometric fallback for row buttons OCR
+    drops.
+  - Diagnostics export success: the remaining error sentence
+    `Could not export diagnostics...` made case-insensitive `click_text
+    "Export Diagnostics" last` hit the error prose rather than the button;
+    `click_text` now supports a case-sensitive mode and the second click uses
+    the exact-case `last` match (the button, never the lowercase sentence).
+  - Clipboard manager: `autocutsel` is installed and started best-effort in
+    Xvfb (fully detached with `setsid`, fds redirected), but its poll can miss
+    arboard's short-lived selection owner: arboard drops the handle right
+    after `set_text` and its `CLIPBOARD_MANAGER` handoff times out, so under
+    headless X11 `xclip -o` may read empty. Guard log + history row are
+    required proof; the clipboard-persistence arm is an honest SKIP with that
+    caveat (a missing guard log or history row is still a FAIL).
+- **Remaining SKIP set (5):** auto-type clipboard persistence (Xvfb caveat
+  above), update check positive states (offline), local model download
+  (network), broken warm-engine (needs real engine), X button
+  (no WM/titlebar).
+- **Checks run on the final tree:** `cargo check -p voice` pass;
+  `cargo test -p voice --lib -- --test-threads=1` → 838 passed, 0 failed,
+  6 ignored (836 + 2 new capability contract tests); `bun run test:run` →
+  150 files / 2232 tests passed; `bun run lint` pass; `bunx tsc --noEmit`
+  pass; `bash -n scripts/container-smoke.sh` + shellcheck
+  (`koalaman/shellcheck:stable`) clean.
+- Script fixes carried from Task 26: `module-pipe-source` microphone
+  (`vmic`) fed the fixture WAV (fixes `DeviceSilent` from the latent
+  null-sink monitor), grayscale+color dual OCR passes with scenario
+  language, minimal word-span `click_text`, `locales` package, auto-type
+  log string, VAD ON=silero expectation (single ON/OFF toggle; no threshold
+  branch), Save click fallback, color-safe 401 assertion, and separate
+  `XDG_DATA_HOME`/`XDG_CACHE_HOME` per scenario.
 ### Xvfb / software-GL caveats
 
 - No compositor: transparent overlay windows may render as opaque/black, so

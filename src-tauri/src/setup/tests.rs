@@ -732,3 +732,37 @@ fn test_tray_single_instance_fallback_used_for_path_errors_and_invalid_primary()
     drop(listener);
     let _ = std::fs::remove_file(&fallback);
 }
+
+/// Parse the default capability set and return its permission identifiers.
+fn default_capability_permissions() -> Vec<String> {
+    let raw = include_str!("../../capabilities/default.json");
+    let json: serde_json::Value = serde_json::from_str(raw).unwrap();
+    json["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn test_capabilities_allow_window_close_for_escape_shortcut() {
+    // The Esc shortcut in useKeyboardShortcuts calls `getCurrentWindow().close()`
+    // (plugin:window|close), which is gated behind `core:window:allow-close` and
+    // is NOT part of `core:window:default`. Without it the Esc/no-tray quit path
+    // silently fails with a permission error and the process stays alive.
+    let perms = default_capability_permissions();
+    assert!(
+        perms.iter().any(|p| p == "core:window:allow-close"),
+        "capabilities/default.json must grant core:window:allow-close for Esc close"
+    );
+}
+
+#[test]
+fn test_capabilities_allow_window_hide() {
+    let perms = default_capability_permissions();
+    assert!(
+        perms.iter().any(|p| p == "core:window:allow-hide"),
+        "capabilities/default.json must grant core:window:allow-hide"
+    );
+}

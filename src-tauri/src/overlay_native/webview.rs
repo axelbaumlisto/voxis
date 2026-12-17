@@ -391,10 +391,44 @@ pub(crate) fn preview_surface_click_through() -> bool {
 }
 
 pub(crate) fn set_click_through(window: &tauri::WebviewWindow, ignore: bool) {
-    if let Err(e) = window.set_ignore_cursor_events(ignore) {
-        tracing::warn!(
-            "webview: set_ignore_cursor_events({ignore}) failed or unsupported: {e}"
-        );
+    #[cfg(target_os = "linux")]
+    {
+        // The overlay window is created hidden and click-through is applied
+        // before its first show. On Linux, tao's `set_ignore_cursor_events`
+        // handler unwraps the GTK window's GdkWindow, which does not exist
+        // until the widget is realized — calling it on the hidden overlay
+        // panics the main loop. Realize the GTK widget (creating its GdkWindow
+        // without mapping it) on the main thread first, then forward the
+        // request to tao as usual.
+        let win = window.clone();
+        if let Err(e) = window.with_webview(move |webview| {
+            use gtk::prelude::{Cast, WidgetExt};
+            let wv = webview.inner();
+            if let Some(toplevel) = wv.toplevel() {
+                if let Ok(gtk_window) = toplevel.downcast::<gtk::Window>() {
+                    if gtk_window.window().is_none() {
+                        gtk_window.realize();
+                    }
+                }
+            }
+            if let Err(e) = win.set_ignore_cursor_events(ignore) {
+                tracing::warn!(
+                    "webview: set_ignore_cursor_events({ignore}) failed or unsupported: {e}"
+                );
+            }
+        }) {
+            tracing::warn!(
+                "webview: set_click_through({ignore}) main-thread dispatch failed: {e}"
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Err(e) = window.set_ignore_cursor_events(ignore) {
+            tracing::warn!(
+                "webview: set_ignore_cursor_events({ignore}) failed or unsupported: {e}"
+            );
+        }
     }
 }
 
