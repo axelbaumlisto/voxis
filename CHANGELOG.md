@@ -1,3 +1,22 @@
+## v0.3.3 (Voxis desktop)
+
+### Fixed
+- **macOS overlay hover grips never appeared.** The overlay `NSWindow` is
+  non-key (`.focusable(false)`) and AppKit defaults `acceptsMouseMovedEvents`
+  to `NO`, so WKWebView never received mouse-moved events and the drag/resize
+  grips (`body.pointer-inside`) were unreachable on macOS theme preview.
+  Fixed by enabling `setAcceptsMouseMovedEvents(true)` in the macOS overlay
+  tuning (`overlay_native/webview.rs`) and adding `pointerenter`/`mouseenter`
+  + window `mousemove` pings in `useHandleVisibility`; verified on macOS by
+  real hover + drag + resize (grips visible, `overlay_custom_x/y/w/h`
+  persisted) — manual sign-off now 13 PASS / 0 FAIL / 2 NOT VERIFIED.
+- **Verification tooling only:** `scripts/container-smoke.sh` — bounded
+  `click_xy()` (xdotool `mousemove --sync` could block forever when the
+  pointer was already at the target), tray-aware `Esc Quit` exclusion for the
+  in-app Quit check, and dialog-close wait after local-model delete cancel;
+  durable evidence for shipped v0.3.2 Linux binary (53 PASS / 0 FAIL / 5 SKIP)
+  and macOS manual sign-off (`research/ui-audit/manual-signoff/`).
+
 ## v0.3.2 (Voxis desktop)
 
 ### Fixed
