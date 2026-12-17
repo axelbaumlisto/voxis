@@ -125,6 +125,8 @@ export interface SettingDefinition {
   /** Dynamic options function (called at render time). */
   getOptions?: (ctx?: SettingsGatingContext) => SettingOption[];
   placeholder?: string;
+  /** Optional i18n key for the placeholder, resolved at render time. */
+  placeholderKey?: string;
   description?: string;
   /** i18n key for the description, resolved via t() at the render boundary. */
   descriptionKey?: string;
@@ -199,6 +201,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "password",
     section: "Transcription",
     placeholder: "Enter API key",
+    placeholderKey: "settings.apiKeyPlaceholder",
   },
   {
     key: "model",
@@ -384,6 +387,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "password",
     section: "Output",
     placeholder: "Required for LLM post-processing",
+    placeholderKey: "settings.llmApiKeyPlaceholder",
     description:
       "Required for LLM post-processing. If left empty, only dictionary suggestion generation falls back to your main transcription API key.",
     descriptionKey: "settings.llmApiKeyDesc",

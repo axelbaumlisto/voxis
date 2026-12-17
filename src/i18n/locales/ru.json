@@ -330,7 +330,9 @@
       "autoSubmitEnter": "Enter",
       "autoSubmitMetaMac": "Cmd+Enter",
       "autoSubmitMetaSuper": "Super+Enter",
-      "autoSubmitShiftEnter": "Shift+Enter"
+      "autoSubmitShiftEnter": "Shift+Enter",
+      "audioDeviceCurrent": "{{device}} (текущее)",
+      "missingSelection": "{{value}} (текущее)"
     },
     "interfaceLanguage": "Язык интерфейса",
     "resetToDefault": "Сбросить по умолчанию",
@@ -382,7 +384,9 @@
     "profileExportPathRequired": "Укажите путь к файлу назначения.",
     "profileExportSuccess": "Профиль экспортирован.",
     "profileExportError": "Не удалось экспортировать файл профиля. Проверьте путь и повторите попытку.",
-    "profilePassphraseWarning": "Эта парольная фраза больше не будет показана — сохраните её сейчас."
+    "profilePassphraseWarning": "Эта парольная фраза больше не будет показана — сохраните её сейчас.",
+    "apiKeyPlaceholder": "Введите API-ключ",
+    "llmApiKeyPlaceholder": "Обязателен для LLM-постобработки"
   },
   "hotkeys": {
     "ctrl_r": "Правый Ctrl",

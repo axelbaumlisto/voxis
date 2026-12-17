@@ -330,7 +330,9 @@
       "autoSubmitEnter": "Enter",
       "autoSubmitMetaMac": "Cmd+Enter",
       "autoSubmitMetaSuper": "Super+Enter",
-      "autoSubmitShiftEnter": "Shift+Enter"
+      "autoSubmitShiftEnter": "Shift+Enter",
+      "audioDeviceCurrent": "{{device}} (current)",
+      "missingSelection": "{{value}} (current)"
     },
     "interfaceLanguage": "Interface language",
     "resetToDefault": "Reset to default",
@@ -382,7 +384,9 @@
     "profileExportPathRequired": "Enter a destination file path.",
     "profileExportSuccess": "Profile exported.",
     "profileExportError": "Could not export the profile file. Check the path and try again.",
-    "profilePassphraseWarning": "This passphrase will not be shown again — save it now."
+    "profilePassphraseWarning": "This passphrase will not be shown again — save it now.",
+    "apiKeyPlaceholder": "Enter API key",
+    "llmApiKeyPlaceholder": "Required for LLM post-processing"
   },
   "hotkeys": {
     "ctrl_r": "Ctrl (Right)",

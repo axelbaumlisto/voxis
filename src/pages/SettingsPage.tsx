@@ -744,7 +744,9 @@ function SettingsPage() {
         }
       },
       options: resolveOptions(options),
-      placeholder: setting.placeholder,
+      placeholder: setting.placeholderKey
+        ? t(setting.placeholderKey)
+        : setting.placeholder,
     });
 
     return (

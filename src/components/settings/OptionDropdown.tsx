@@ -1,6 +1,7 @@
 /**
  * Generic dropdown component for selecting options.
  */
+import { useTranslation } from "react-i18next";
 import { useFieldControlId } from "./FieldWrapper";
 
 export interface DropdownOption {
@@ -32,6 +33,7 @@ function OptionDropdown({
   className = "settings-field-input",
   ariaLabel,
 }: OptionDropdownProps) {
+  const { t } = useTranslation();
   // Check if current selection is in the options list
   const hasCurrentOption = options.some((opt) => opt.id === selectedId);
   // Bind the FieldWrapper-generated id so the label's htmlFor resolves to a
@@ -53,7 +55,9 @@ function OptionDropdown({
         </option>
       ))}
       {showMissingSelection && selectedId && !hasCurrentOption && (
-        <option value={selectedId}>{selectedId} (current)</option>
+        <option value={selectedId}>
+            {t("settings.options.missingSelection", { value: selectedId })}
+          </option>
       )}
     </select>
   );

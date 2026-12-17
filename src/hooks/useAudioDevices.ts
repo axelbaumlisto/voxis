@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { listAudioDevices, AudioDevice } from "../lib/commands";
 import { SettingOption } from "../lib/settingsRegistry";
 import { normalizeError } from "../lib/errors";
@@ -8,6 +9,7 @@ import { normalizeError } from "../lib/errors";
  * SRP: Extracts audio device loading logic from SettingsPage.
  */
 export function useAudioDevices(currentDevice: string | undefined) {
+  const { t } = useTranslation();
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -27,7 +29,9 @@ export function useAudioDevices(currentDevice: string | undefined) {
   }, []);
 
   const options: SettingOption[] = useMemo(() => {
-    const opts: SettingOption[] = [{ label: "Default", value: "default" }];
+    const opts: SettingOption[] = [
+      { label: t("settings.options.audioDeviceDefault"), value: "default" },
+    ];
 
     for (const device of devices) {
       if (device.id !== "default") {
@@ -39,12 +43,15 @@ export function useAudioDevices(currentDevice: string | undefined) {
     if (currentDevice && currentDevice !== "default") {
       const exists = opts.some((opt) => opt.value === currentDevice);
       if (!exists) {
-        opts.push({ label: `${currentDevice} (current)`, value: currentDevice });
+        opts.push({
+          label: t("settings.options.audioDeviceCurrent", { device: currentDevice }),
+          value: currentDevice,
+        });
       }
     }
 
     return opts;
-  }, [devices, currentDevice]);
+  }, [devices, currentDevice, t]);
 
   return { devices, options, loading, error };
 }
