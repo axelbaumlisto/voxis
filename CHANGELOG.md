@@ -1,3 +1,19 @@
+## v0.3.1 (Voxis desktop)
+
+### Fixed
+- **Settings UI polish from macOS screenshots (EN/RU).** Localized remaining
+  hardcoded English in Theme preview/export controls, auto-submit options,
+  always-on microphone checkbox, provider form placeholders/labels, prompt
+  default name, audio device "Default"/"(current)" labels, and API key
+  placeholders; hotkey display now consistent and localized across the select,
+  status bar, onboarding and Hold Threshold (`Cmd (Right)`/`Правый Cmd` on
+  macOS, `Super` elsewhere); setup card gained actionable buttons (focus API
+  key / switch to Local and focus import); disabled Save styling muted;
+  version mock and snapshots refreshed to 0.3.0 baseline.
+- **Docs**: settings documentation (EN/RU) and README/self-hosted/local-models
+  guides updated for the six-section Settings layout and Custom Endpoint URL;
+  Homebrew formula synced to released 0.3.0 artifacts.
+
 ## v0.3.0 (Voxis desktop)
 
 ### Added
