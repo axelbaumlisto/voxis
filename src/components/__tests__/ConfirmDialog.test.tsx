@@ -46,11 +46,11 @@ describe("ConfirmDialog", () => {
     expect(confirm).toHaveClass("danger");
   });
 
-  it("supports custom labels and variant", () => {
-    renderDialog({ confirmLabel: "Discard", cancelLabel: "Keep", variant: "primary" });
+  it("supports custom labels with danger styling", () => {
+    renderDialog({ confirmLabel: "Discard", cancelLabel: "Keep" });
 
     expect(screen.getByRole("button", { name: "Keep" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Discard" })).toHaveClass("primary");
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveClass("danger");
   });
 
   it("disables the confirm action while confirmDisabled is true", () => {

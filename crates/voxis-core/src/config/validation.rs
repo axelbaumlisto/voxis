@@ -229,6 +229,7 @@ pub fn validate_config(config: &AppConfig) -> Vec<ValidationError> {
         10_000,
         super::MAX_RECORDING_MS_CEILING,
     ));
+    errors.extend(validate_max("min_recording_ms", config.min_recording_ms, 10_000));
 
     // Hotkey validation (custom logic)
     if !is_valid_hotkey(&config.hotkey) {
@@ -691,6 +692,21 @@ mod tests {
             ..AppConfig::default()
         };
         assert!(validate_config(&config).is_empty());
+    }
+
+    #[test]
+    fn test_min_recording_ms_range() {
+        for valid in [0, 300, 10_000] {
+            let config = AppConfig {
+                min_recording_ms: valid,
+                ..AppConfig::default()
+            };
+            assert!(
+                validate_config(&config).is_empty(),
+                "min_recording_ms {valid} should be valid"
+            );
+        }
+        assert_single_error(|c| c.min_recording_ms = 10_001, "min_recording_ms");
     }
 
     #[test]

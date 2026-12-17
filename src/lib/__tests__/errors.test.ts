@@ -2,10 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   APP_ERROR_CODES,
   describeError,
-  errorAction,
   getErrorMessage,
+  normalizeError,
   parseAppError,
   sanitizeErrorDetail,
+  shouldOpenSettings,
 } from "../errors";
 import en from "../../i18n/locales/en.json";
 import ru from "../../i18n/locales/ru.json";
@@ -109,6 +110,22 @@ describe("sanitizeErrorDetail", () => {
     expect(out).toContain("[redacted]");
   });
 
+  it("redacts punctuation-wrapped paths and secrets like the Rust sanitizer", () => {
+    expect(
+      sanitizeErrorDetail("path (/Users/alice/config.db); secret 'gsk_SECRET_123',")
+    ).toBe("path [path] secret [redacted]");
+  });
+
+  it("redacts key/value secrets and tokens like the Rust sanitizer", () => {
+    const out = sanitizeErrorDetail(
+      "Authorization token=abc123 api_key=key123 apikey=k2 password=pw secret=s1"
+    );
+    for (const secret of ["abc123", "key123", "k2", "pw", "s1"]) {
+      expect(out).not.toContain(secret);
+    }
+    expect(out).toContain("[redacted]");
+  });
+
   it("caps very long details", () => {
     const out = sanitizeErrorDetail("x".repeat(500));
     expect(out.length).toBeLessThanOrEqual(301);
@@ -173,9 +190,18 @@ describe("describeError i18n mapping", () => {
   });
 
   it("maps missing-api-key/local-model to the Open Settings action", () => {
-    expect(errorAction("missing_api_key")).toBe("open_settings");
-    expect(errorAction("missing_local_model")).toBe("open_settings");
-    expect(errorAction("no_audio_device")).toBeNull();
-    expect(errorAction("cloud_401")).toBeNull();
+    expect(shouldOpenSettings("missing_api_key")).toBe(true);
+    expect(shouldOpenSettings("missing_local_model")).toBe(true);
+    expect(shouldOpenSettings("no_audio_device")).toBe(false);
+    expect(shouldOpenSettings("cloud_401")).toBe(false);
+  });
+
+  it("normalizeError keeps structured payloads and stringifies unstructured errors", () => {
+    expect(normalizeError({ code: "cloud_401", detail: "bad key" })).toEqual({
+      code: "cloud_401",
+      detail: "bad key",
+    });
+    expect(normalizeError("! ! plain failure")).toBe("plain failure");
+    expect(normalizeError(new Error("boom"))).toBe("boom");
   });
 });

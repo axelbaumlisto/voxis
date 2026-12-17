@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import SettingsPage, { isApiUrlOverrideValid, runOnboardingAgain } from "../SettingsPage";
 import { mockInvoke, mockConfig } from "../../test/mocks/tauri";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -23,6 +24,21 @@ function getFieldSelect(labelText: string): HTMLSelectElement {
   const label = screen.getByText(labelText);
   const field = label.closest(".settings-field");
   return field?.querySelector("select") as HTMLSelectElement;
+}
+
+/** Render SettingsPage inside a router (it uses useNavigate for onboarding). */
+function renderSettingsPage() {
+  return render(
+    <MemoryRouter
+      initialEntries={["/settings"]}
+      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+    >
+      <Routes>
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/onboarding" element={<div data-testid="onboarding-route" />} />
+      </Routes>
+    </MemoryRouter>
+  );
 }
 
 const numericConfig = {
@@ -53,7 +69,7 @@ function mockGetConfig(config: Record<string, unknown>) {
 
 async function renderWithConfig(config: Record<string, unknown>) {
   mockGetConfig(config);
-  render(<SettingsPage />);
+  renderSettingsPage();
   await waitFor(() => {
     expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
   });
@@ -72,7 +88,7 @@ describe("SettingsPage", () => {
   });
 
   it("renders page title", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.getAllByText("Settings")[0]).toBeInTheDocument();
@@ -91,7 +107,7 @@ describe("SettingsPage", () => {
       return undefined;
     });
 
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     expect(screen.getByText("Loading...")).toBeInTheDocument();
 
@@ -102,7 +118,7 @@ describe("SettingsPage", () => {
   });
 
   it("loads and displays current config", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -115,7 +131,7 @@ describe("SettingsPage", () => {
   });
 
   it("renders all setting sections", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -141,7 +157,7 @@ describe("SettingsPage", () => {
   });
 
   it("shows save button disabled when no changes", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -152,7 +168,7 @@ describe("SettingsPage", () => {
   });
 
   it("enables save button when config is changed", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -171,7 +187,7 @@ describe("SettingsPage", () => {
   });
 
   it("calls save when save button is clicked", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -202,7 +218,7 @@ describe("SettingsPage", () => {
       return undefined;
     });
 
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.getByText(/Connection failed/i)).toBeInTheDocument();
@@ -218,7 +234,7 @@ describe("SettingsPage", () => {
       return undefined;
     });
 
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -254,7 +270,7 @@ describe("SettingsPage", () => {
       return undefined;
     });
 
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -267,7 +283,7 @@ describe("SettingsPage", () => {
   });
 
   it("updates nested config value (overlay.enabled)", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -306,7 +322,7 @@ describe("SettingsPage", () => {
       return undefined;
     });
 
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -332,7 +348,7 @@ describe("SettingsPage", () => {
   });
 
   it("loads visualization themes from backend into the theme selector", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -356,7 +372,7 @@ describe("SettingsPage", () => {
       return undefined;
     });
 
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -368,7 +384,7 @@ describe("SettingsPage", () => {
   });
 
   it("previews selected overlay theme without saving config", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -397,11 +413,12 @@ describe("SettingsPage", () => {
       expect(isApiUrlOverrideValid("ftp://example.com")).toBe(false);
       expect(isApiUrlOverrideValid("example.com")).toBe(false);
       expect(isApiUrlOverrideValid("http://")).toBe(false);
+      expect(isApiUrlOverrideValid("https://")).toBe(false);
       expect(isApiUrlOverrideValid("http:///path")).toBe(false);
     });
 
     it("shows no error for an empty value (default state)", async () => {
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -411,7 +428,7 @@ describe("SettingsPage", () => {
     });
 
     it("shows no error for a valid http:// URL", async () => {
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -427,7 +444,7 @@ describe("SettingsPage", () => {
     });
 
     it("shows no error for a valid https:// URL", async () => {
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -441,7 +458,7 @@ describe("SettingsPage", () => {
     });
 
     it("shows an inline error and blocks save for an invalid value", async () => {
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -464,7 +481,7 @@ describe("SettingsPage", () => {
     });
 
     it("fills the field with the local self-hosted endpoint when the preset button is clicked", async () => {
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -514,7 +531,7 @@ describe("SettingsPage", () => {
         return base(cmd, args);
       });
 
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -546,7 +563,7 @@ describe("SettingsPage", () => {
         return base(cmd, args);
       });
 
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -577,7 +594,7 @@ describe("SettingsPage", () => {
         return base(cmd, args);
       });
 
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -859,11 +876,11 @@ describe("SettingsPage", () => {
         select.dispatchEvent(escOnSelect);
       });
       expect(escOnSelect.defaultPrevented).toBe(true);
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
 
       // Cancel closes the dialog and restores editing.
-      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
-      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
 
       // Escape on <button> / contenteditable is also guarded (shortcuts hide
       // the window for these targets, so the guard must confirm first).
@@ -880,8 +897,8 @@ describe("SettingsPage", () => {
             el.dispatchEvent(esc);
           });
           expect(esc.defaultPrevented).toBe(true);
-          expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
-          fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+          expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
+          fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
         } finally {
           el.remove();
         }
@@ -896,7 +913,7 @@ describe("SettingsPage", () => {
       });
       input.dispatchEvent(escInInput);
       expect(escInInput.defaultPrevented).toBe(false);
-      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
     });
 
     it("blocks link navigation with in-page confirm and discards explicitly", async () => {
@@ -919,12 +936,12 @@ describe("SettingsPage", () => {
           label.dispatchEvent(clickEvent);
         });
         expect(clickEvent.defaultPrevented).toBe(true);
-        expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+        expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
         expect(replayClicks).not.toHaveBeenCalled();
 
         // Discard closes the dialog and re-dispatches navigation.
-        fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
-        expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+        expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
         expect(replayClicks).toHaveBeenCalledTimes(1);
         } finally {
         anchor.remove();
@@ -948,7 +965,7 @@ describe("SettingsPage", () => {
       });
       expect(replayListener).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
       expect(replayListener).toHaveBeenCalledTimes(1);
       expect((replayListener.mock.calls[0][0] as KeyboardEvent).key).toBe(
         "Escape"
@@ -970,7 +987,7 @@ describe("SettingsPage", () => {
           })
         );
       });
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
 
       act(() => {
         window.dispatchEvent(
@@ -981,7 +998,7 @@ describe("SettingsPage", () => {
           })
         );
       });
-      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
       expect(screen.getByTestId("settings-dirty")).toBeInTheDocument();
     });
   });
@@ -1214,12 +1231,12 @@ describe("SettingsPage", () => {
       act(() => {
         listeners.get("app://close-requested")!({ payload: 7 });
       });
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       // Responsive frontend acks immediately so Rust disarms its hang timer
       // while the user deliberates in the dialog.
       expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 7);
 
-      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
       await waitFor(() => {
         expect(vi.mocked(emit)).toHaveBeenCalledWith(
           "settings-dirty-changed",
@@ -1230,7 +1247,7 @@ describe("SettingsPage", () => {
           null
         );
       });
-      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
     });
 
     it("shows the guard again on a later close after confirming discard (no sticky closingRef)", async () => {
@@ -1244,7 +1261,7 @@ describe("SettingsPage", () => {
       act(() => {
         listeners.get("app://close-requested")!({ payload: 1 });
       });
-      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
       await waitFor(() => {
         expect(vi.mocked(emit)).toHaveBeenCalledWith(
           "app://exit-confirmed",
@@ -1258,13 +1275,13 @@ describe("SettingsPage", () => {
       act(() => {
         listeners.get("app://close-requested")!({ payload: 2 });
       });
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       expect(vi.mocked(emit)).not.toHaveBeenCalledWith(
         "app://exit-confirmed",
         null
       );
       expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 2);
-      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     });
 
     it("same-route link discard keeps backend dirty and does not leave closingRef sticky", async () => {
@@ -1291,10 +1308,10 @@ describe("SettingsPage", () => {
         act(() => {
           label.dispatchEvent(click);
         });
-        expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
-        fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+        expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
         expect(replayClicks).toHaveBeenCalledTimes(1);
-        expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+        expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
 
         // Page stayed mounted and the form is still dirty: backend must stay
         // dirty=true and no terminal exit may be confirmed.
@@ -1313,13 +1330,13 @@ describe("SettingsPage", () => {
         act(() => {
           listeners.get("app://close-requested")!({ payload: 12 });
         });
-        expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+        expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
         expect(vi.mocked(emit)).not.toHaveBeenCalledWith(
           "app://exit-confirmed",
           null
         );
         expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 12);
-        fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+        fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
       } finally {
         anchor.remove();
       }
@@ -1378,7 +1395,7 @@ describe("SettingsPage", () => {
     it("notifies backend to clear a pending exit when Settings unmounts with dialog open", async () => {
       const listeners = captureListeners();
       mockGetConfig(numericConfig);
-      const { unmount } = render(<SettingsPage />);
+      const { unmount } = renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -1389,7 +1406,7 @@ describe("SettingsPage", () => {
       act(() => {
         listeners.get("app://close-requested")!({ payload: 30 });
       });
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       vi.mocked(emit).mockClear();
 
       unmount();
@@ -1414,19 +1431,19 @@ describe("SettingsPage", () => {
           })
         );
       });
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       vi.mocked(emit).mockClear();
 
-      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
       // Escape replay alone does not confirm a terminal exit yet.
-      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
       expect(vi.mocked(emit)).not.toHaveBeenCalledWith("app://exit-confirmed", null);
 
       // Rust now processes the replayed close: auto-confirm without re-prompt.
       act(() => {
         listeners.get("app://close-requested")!({ payload: 21 });
       });
-      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
       expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 21);
       expect(vi.mocked(emit)).toHaveBeenCalledWith("app://exit-confirmed", null);
       expect(vi.mocked(emit)).toHaveBeenCalledWith("settings-dirty-changed", false);
@@ -1436,9 +1453,9 @@ describe("SettingsPage", () => {
       act(() => {
         listeners.get("app://close-requested")!({ payload: 22 });
       });
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       expect(vi.mocked(emit)).not.toHaveBeenCalledWith("app://exit-confirmed", null);
-      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     });
 
     it("syncs the LLM toggle when Post-processing is toggled from the tray", async () => {
@@ -1494,11 +1511,11 @@ describe("SettingsPage", () => {
       act(() => {
         listeners.get("app://quit-requested")!({ payload: 3 });
       });
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       expect(vi.mocked(emit)).toHaveBeenCalledWith("app://close-request-ack", 3);
       vi.mocked(emit).mockClear();
 
-      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
       await waitFor(() => {
         expect(vi.mocked(emit)).toHaveBeenCalledWith(
           "app://exit-confirmed",
@@ -1515,15 +1532,15 @@ describe("SettingsPage", () => {
 
       const quitButton = screen.getByTestId("settings-quit-app");
       fireEvent.click(quitButton);
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       expect(mockInvoke).not.toHaveBeenCalledWith("quit_app");
 
-      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
-      expect(screen.queryByTestId("settings-unsaved-confirm")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(screen.queryByRole("dialog", { name: "Unsaved changes" })).not.toBeInTheDocument();
       expect(mockInvoke).not.toHaveBeenCalledWith("quit_app");
 
       fireEvent.click(quitButton);
-      fireEvent.click(screen.getByTestId("settings-unsaved-discard"));
+      fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
       await waitFor(() => {
         expect(mockInvoke).toHaveBeenCalledWith("quit_app");
       });
@@ -1541,8 +1558,8 @@ describe("SettingsPage", () => {
       act(() => {
         listeners.get("app://close-requested")!({ payload: 4 });
       });
-      expect(screen.getByTestId("settings-unsaved-confirm")).toBeInTheDocument();
-      fireEvent.click(screen.getByTestId("settings-unsaved-cancel"));
+      expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
       await waitFor(() => {
         expect(vi.mocked(emit)).toHaveBeenCalledWith(
           "app://exit-cancelled",
@@ -1553,7 +1570,7 @@ describe("SettingsPage", () => {
   });
 
   it("reloads and previews selected overlay theme", async () => {
-    render(<SettingsPage />);
+    renderSettingsPage();
 
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
@@ -1667,7 +1684,7 @@ describe("SettingsPage", () => {
         return base(cmd, args);
       });
 
-      render(<SettingsPage />);
+      renderSettingsPage();
       await waitFor(() => {
         expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
       });
@@ -1823,8 +1840,9 @@ describe("SettingsPage", () => {
           })
         );
       });
-      expect(window.location.pathname).toBe("/onboarding");
-      window.history.replaceState({}, "", "/");
+      await waitFor(() => {
+        expect(screen.getByTestId("onboarding-route")).toBeInTheDocument();
+      });
     });
 
     it("renders export-only profile share inside Advanced", async () => {

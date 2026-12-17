@@ -58,6 +58,29 @@ describe("status.ts", () => {
       expect(getStatusText(info)).toBe("Cloud API rejected the API key");
     });
 
+    it("uses the shared localized error funnel when t is provided", () => {
+      const t = ((key: string) =>
+        key === "errors.cloud_401" ? "Localized cloud key error" : key) as unknown as Parameters<
+        typeof getStatusText
+      >[1];
+      const info: StatusInfo = {
+        state: "idle",
+        error: { code: "cloud_401", detail: "Cloud API rejected the API key" },
+        hotkey: "Ctrl",
+      };
+      expect(getStatusText(info, t)).toBe("Localized cloud key error");
+    });
+
+    it("prefers pre-resolved errorText so the status bar matches the error surface", () => {
+      const info: StatusInfo = {
+        state: "idle",
+        error: { code: "missing_api_key", detail: "raw detail" },
+        hotkey: "Ctrl",
+        errorText: "API key not configured",
+      };
+      expect(getStatusText(info)).toBe("API key not configured");
+    });
+
     it("shows recording message with hotkey", () => {
       const info: StatusInfo = { state: "recording", error: null, hotkey: "F12" };
       expect(getStatusText(info)).toBe("REC  Recording...  Release F12 to stop");

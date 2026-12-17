@@ -171,13 +171,7 @@ impl ErrorPayload {
     /// Encode as a JSON string for stable `Result<T, String>` command
     /// rejections. The frontend parses this back into `{ code, detail }`.
     pub fn to_command_error(&self) -> String {
-        serde_json::to_string(self).unwrap_or_else(|_| {
-            format!(
-                "{{\"code\":\"{}\",\"detail\":\"{}\"}}",
-                self.code.replace('\\', "\\\\").replace('"', "\\\""),
-                self.detail.replace('\\', "\\\\").replace('"', "\\\"")
-            )
-        })
+        serde_json::to_string(self).expect("ErrorPayload serialization cannot fail")
     }
 }
 

@@ -13,7 +13,7 @@ import {
   OVERLAY_POSITION_OPTIONS,
   WHISPER_MODEL_OPTIONS,
 } from "./constants";
-import { isMac } from "../components/settings/platformUtils";
+import { isMac } from "./platform";
 import type { AppConfig, LocalModelInfo } from "./commands";
 import type { NumericRule } from "./validation";
 
@@ -478,7 +478,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.retentionLimit",
     widgetType: "input",
     section: "History",
-    numeric: { min: 1, max: 4294967295 },
+    numeric: { min: 1, max: 4294967295, wideBounds: true },
     disabledWhen: (ctx) => ctx.config.retention_period !== "preserve_limit",
     getDisabledNoteKey: (ctx) =>
       ctx.config.retention_period !== "preserve_limit"

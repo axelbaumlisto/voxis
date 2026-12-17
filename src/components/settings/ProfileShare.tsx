@@ -13,7 +13,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import FieldWrapper from "./FieldWrapper";
-import { isWindows } from "./platformUtils";
+import { isWindows } from "../../lib/platform";
 import { exportProfileFile } from "../../lib/commands";
 
 export interface ProfileShareProps {

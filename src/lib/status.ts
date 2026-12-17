@@ -6,7 +6,8 @@
  * prefixes and sanitizes details so the UI never shows `! !` or raw paths.
  */
 
-import { getErrorMessage } from "./errors";
+import type { TFunction } from "i18next";
+import { describeError, getErrorMessage } from "./errors";
 
 export type RecordingState = "idle" | "recording" | "transcribing";
 
@@ -14,6 +15,9 @@ export interface StatusInfo {
   state: RecordingState;
   error: unknown;
   hotkey: string;
+  /** Pre-resolved error text (e.g. from `describeError`) so the status bar
+   *  and error surface always show the same localized message. */
+  errorText?: string;
 }
 
 /**
@@ -31,7 +35,7 @@ export function getStatusClass(state: RecordingState, error: unknown): string {
  * Accepts optional t() function for i18n; falls back to English.
  * Priority: Recording/Transcribing > error > ready.
  */
-export function getStatusText(info: StatusInfo, t?: (key: string, opts?: Record<string, unknown>) => string): string {
+export function getStatusText(info: StatusInfo, t?: TFunction): string {
   const { state, error, hotkey } = info;
 
   if (state === "recording") {
@@ -43,7 +47,8 @@ export function getStatusText(info: StatusInfo, t?: (key: string, opts?: Record<
   }
 
   if (error) {
-    return getErrorMessage(error);
+    if (info.errorText !== undefined) return info.errorText;
+    return t ? describeError(t, error).text : getErrorMessage(error);
   }
 
   return t ? t("status.ready", { hotkey }) : `Ready  Press ${hotkey} to record`;

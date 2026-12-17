@@ -25,15 +25,19 @@ export function validateProvider(provider: Partial<LlmProvider>): string[] {
 
 /**
  * Range constraint for an integer settings field. Mirrors the server-side
- * ranges in `crates/voxis-core/src/config/validation.rs`.
+ * ranges in `crates/voxis-core/src/config/validation.rs` (parity guarded by
+ * `settingsRegistry.test.ts`).
  * - `allowZero` keeps `0` as a valid "disabled" sentinel even when below `min`.
  * - `signed` allows negative values (e.g. `overlay.margin`).
+ * - `wideBounds` uses friendly too-large/too-small copy instead of exposing a
+ *   technical upper bound (e.g. `retention_limit`'s u32 ceiling).
  */
 export interface NumericRule {
   min?: number;
   max?: number;
   allowZero?: boolean;
   signed?: boolean;
+  wideBounds?: boolean;
 }
 
 export type NumericErrorCode = "invalid" | "range" | "too_small" | "too_large";
@@ -65,9 +69,7 @@ export function validateNumericValue(
   const belowMin = rule.min !== undefined && value < rule.min;
   const aboveMax = rule.max !== undefined && value > rule.max;
   if (!belowMin && !aboveMax) return null;
-  // Wide u32-ceiling rules (e.g. retention_limit) avoid exposing a technical
-  // upper bound in the UI copy; report min/max as friendly messages instead.
-  if (rule.max !== undefined && rule.max > 4_000_000_000) {
+  if (rule.wideBounds) {
     return aboveMax ? "too_large" : "too_small";
   }
   return "range";

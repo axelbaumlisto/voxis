@@ -2,7 +2,7 @@ import { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { handleShortcut, ShortcutContext } from "../lib/keyboardShortcuts";
-import { runGuardedSettingsNavigation } from "./useSettings";
+import { runGuardedSettingsNavigation } from "./useUnsavedChangesGuard";
 
 /**
  * Hook for handling keyboard shortcuts in the layout.

@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { isValidApiUrl, validateProvider } from "../validation";
+import {
+  clampNumericValue,
+  isNumericInputAllowed,
+  isValidApiUrl,
+  parseNumericInput,
+  validateNumericValue,
+  validateProvider,
+} from "../validation";
 
 describe("isValidApiUrl", () => {
   it("accepts valid https URL", () => {
@@ -86,5 +93,41 @@ describe("validateProvider", () => {
       models: [{ id: "local-model", name: "Local Model" }],
     });
     expect(errors).toHaveLength(0);
+  });
+});
+
+describe("numeric rule validation", () => {
+  it("allows zero as a sentinel only when allowZero is set", () => {
+    expect(validateNumericValue(0, { min: 5, max: 10, allowZero: true })).toBeNull();
+    expect(validateNumericValue(0, { min: 5, max: 10 })).toBe("range");
+  });
+
+  it("reports range errors for normal bounds", () => {
+    expect(validateNumericValue(5, { min: 0, max: 10 })).toBeNull();
+    expect(validateNumericValue(11, { min: 0, max: 10 })).toBe("range");
+    expect(validateNumericValue(-1, { min: 0, max: 10 })).toBe("range");
+  });
+
+  it("uses friendly too_large/too_small only when wideBounds is explicit", () => {
+    const wide = { min: 1, max: 4294967295, wideBounds: true };
+    expect(validateNumericValue(4294967296, wide)).toBe("too_large");
+    expect(validateNumericValue(4294967295, wide)).toBeNull();
+    // A large max alone no longer changes the error kind.
+    expect(validateNumericValue(4294967296, { min: 1, max: 4294967295 })).toBe(
+      "range"
+    );
+    const lower = { min: 10, max: 100, wideBounds: true };
+    expect(validateNumericValue(5, lower)).toBe("too_small");
+    expect(validateNumericValue(1000, lower)).toBe("too_large");
+  });
+
+  it("validates signed input prefixes and clamps values", () => {
+    expect(isNumericInputAllowed("-12", true)).toBe(true);
+    expect(isNumericInputAllowed("-", true)).toBe(true);
+    expect(isNumericInputAllowed("-12", false)).toBe(false);
+    expect(parseNumericInput(" -42 ")).toBe(-42);
+    expect(parseNumericInput("-")).toBeNull();
+    expect(clampNumericValue(-50, { min: 0, max: 10 })).toBe(0);
+    expect(clampNumericValue(50, { min: 0, max: 10 })).toBe(10);
   });
 });

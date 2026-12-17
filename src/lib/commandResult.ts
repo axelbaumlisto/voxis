@@ -13,8 +13,8 @@
  *  - KISS: zero dependencies. Can be imported from anywhere
  *    in `src/`.
  *
- * Replaces the three identical copies that lived in
- * LlmPromptManager / ShortcutBindingList / OnboardingPage.
+ * Replaces the identical inline copies that lived in
+ * LlmPromptManager / OnboardingPage.
  */
 
 export interface CommandResult<T> {

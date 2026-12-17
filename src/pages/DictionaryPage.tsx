@@ -4,7 +4,7 @@ import type { TFunction } from "i18next";
 import { useDictionary } from "../hooks/useDictionary";
 import { usePendingSuggestions } from "../hooks/usePendingSuggestions";
 import { getConfig, saveConfig } from "../lib/commands";
-import { describeError, errorAction } from "../lib/errors";
+import { describeError, shouldOpenSettings } from "../lib/errors";
 import DictionaryEntry from "../components/dictionary/DictionaryEntry";
 import AddEntryForm from "../components/dictionary/AddEntryForm";
 import PendingSection from "../components/dictionary/PendingSection";
@@ -31,7 +31,7 @@ export function describePendingError(
   }
   return {
     text: described.text,
-    showSettings: errorAction(described.code) === "open_settings",
+    showSettings: shouldOpenSettings(described.code),
   };
 }
 

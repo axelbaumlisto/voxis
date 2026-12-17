@@ -31,33 +31,77 @@ export const APP_ERROR_CODES = [
   "unknown",
 ] as const;
 
-export type AppErrorCode = (typeof APP_ERROR_CODES)[number];
+const TOKEN_TRIM_RE = /^[()[\]<>"',;:]+|[()[\]<>"',;:]+$/g;
 
-const ABS_PATH_RE =
-  /(?:file:\/\/\S+|\b[A-Za-z]:[\\/][^\s"'`<>()]*|~\/[^\s"'`<>()]+|(?<![\w:/])\/(?![\s/])[^\s"'`<>()]+)/g;
+/** Mirror Rust `error.rs::is_absolute_path` (token-based, no lookbehind). */
+function isAbsolutePath(token: string): boolean {
+  if (token.startsWith("file://") || token.startsWith("~/")) return true;
+  if (token.startsWith("/") && !token.startsWith("//") && token.length > 1) {
+    return true;
+  }
+  return (
+    token.length >= 3 &&
+    /[A-Za-z]/.test(token[0]) &&
+    token[1] === ":" &&
+    (token[2] === "\\" || token[2] === "/")
+  );
+}
 
-const SECRET_RE = /\b(?:gsk_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]+)\b/g;
+/** Mirror Rust `error.rs::looks_secret` (token-based, no lookbehind). */
+function looksSecret(token: string): boolean {
+  const lower = token.toLowerCase();
+  return (
+    lower.startsWith("gsk_") ||
+    lower.startsWith("sk-") ||
+    lower.includes("api_key=") ||
+    lower.includes("apikey=") ||
+    lower.includes("token=") ||
+    lower.includes("password=") ||
+    lower.includes("secret=")
+  );
+}
+
+function sanitizeToken(token: string): string {
+  const trimmed = token.replace(TOKEN_TRIM_RE, "");
+  if (isAbsolutePath(token) || isAbsolutePath(trimmed)) return "[path]";
+  if (looksSecret(token) || looksSecret(trimmed)) return "[redacted]";
+  return token;
+}
 
 /**
- * Sanitize an error detail before it reaches the UI: strip leading `!` noise,
- * collapse duplicate `Transcription failed:` prefixes, redact absolute OS
- * paths and secret-shaped tokens, collapse whitespace, and cap the length.
+ * Sanitize an error detail before it reaches the UI. Mirrors the Rust
+ * `sanitize_detail` rules: strip leading `!` noise and duplicate
+ * `Transcription failed:` prefixes, collapse whitespace, redact absolute OS
+ * paths and secret-shaped tokens (`gsk_`, `sk-`, `api_key=`, `apikey=`,
+ * `token=`, `password=`, `secret=`), and cap the length.
  */
 export function sanitizeErrorDetail(input: string): string {
-  let text = input.replace(/\s+/g, " ").trim();
-  let prev: string;
-  do {
-    prev = text;
-    text = text.replace(/^[!\s]+/, "").trim();
-    text = text.replace(/^(?:transcription failed:\s*)+/i, "").trim();
-  } while (text !== prev);
-
-  text = text.replace(ABS_PATH_RE, "[path]");
-  text = text.replace(SECRET_RE, "[redacted]");
-  if (text.length > 300) {
-    text = `${text.slice(0, 300)}…`;
+  let text = input.trim();
+  for (;;) {
+    const trimmed = text.trimStart();
+    const withoutBang = trimmed.replace(/^!+/, "").trimStart();
+    if (withoutBang.length !== trimmed.length) {
+      text = withoutBang;
+      continue;
+    }
+    if (trimmed.toLowerCase().startsWith("transcription failed:")) {
+      text = trimmed.slice("transcription failed:".length).trimStart();
+      continue;
+    }
+    if (trimmed.length !== text.length) {
+      text = trimmed;
+      continue;
+    }
+    break;
   }
-  return text;
+
+  const joined = text
+    .split(/\s+/)
+    .filter((token) => token.length > 0)
+    .map(sanitizeToken)
+    .join(" ");
+  const chars = Array.from(joined);
+  return chars.length > 300 ? `${chars.slice(0, 300).join("")}…` : joined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -87,7 +131,11 @@ function parseStructuredString(input: string): AppErrorPayload | null {
   }
 }
 
-/** Parse any rejection/event payload into a structured `{ code, detail }`. */
+/**
+ * Single decoder for any rejection/event payload: structured `{ code, detail }`
+ * objects or JSON strings, legacy `{ code, message }` payloads, `Error`
+ * instances, and plain values. Always returns a sanitized `{ code, detail }`.
+ */
 export function parseAppError(err: unknown): AppErrorPayload {
   if (err instanceof Error) {
     const parsed = parseStructuredString(err.message);
@@ -105,46 +153,30 @@ export function parseAppError(err: unknown): AppErrorPayload {
 }
 
 /**
- * Normalize an incoming error while preserving the legacy plain-string shape
- * for unstructured errors (existing hooks/tests compare those strings).
+ * Legacy adapter for hooks that store unstructured errors as plain strings:
+ * structured payloads stay structured, unstructured errors become sanitized
+ * detail strings.
  */
 export function normalizeError(err: unknown): string | AppErrorPayload {
-  if (typeof err === "string") {
-    return parseStructuredString(err) ?? sanitizeErrorDetail(err);
-  }
-  if (err instanceof Error) {
-    return parseStructuredString(err.message) ?? sanitizeErrorDetail(err.message);
-  }
-  const structured = readWireError(err);
-  if (structured) return structured;
-  return String(err);
+  const payload = parseAppError(err);
+  return payload.code === "unknown" ? payload.detail : payload;
 }
 
-/**
- * Extract a sanitized human-readable message from unknown error type.
- * Handles structured payloads (object or JSON string), Error instances,
- * strings, and other types uniformly.
- */
+/** Extract a sanitized human-readable message from any error value. */
 export function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) {
-    const parsed = parseStructuredString(err.message);
-    return parsed ? parsed.detail : sanitizeErrorDetail(err.message);
-  }
-  if (typeof err === "string") {
-    const parsed = parseStructuredString(err);
-    return parsed ? parsed.detail : sanitizeErrorDetail(err);
-  }
-  const structured = readWireError(err);
-  if (structured) return structured.detail;
-  return String(err);
+  return parseAppError(err).detail;
+}
+
+function translationOrNull(t: TFunction, key: string): string | null {
+  const translated = t(key);
+  return translated && translated !== key ? translated : null;
 }
 
 /**
- * Localize a structured error using `errors.<code>` (with the existing
- * `settings.localModels.errors.<code>` table as a fallback for local-model
- * command codes). Unknown structured codes fall back to the generic localized
- * `errors.unknown` text (never raw OS/serde detail); legacy unstructured strings
- * keep their sanitized detail for backwards compatibility.
+ * Single localization funnel for structured errors: `errors.<code>` first,
+ * then `settings.localModels.errors.<code>` for local-model command codes,
+ * then the generic localized `errors.unknown` text (never raw OS/serde
+ * detail). Legacy unstructured strings keep their sanitized detail.
  */
 export function describeError(
   t: TFunction,
@@ -152,31 +184,28 @@ export function describeError(
 ): AppErrorPayload & { text: string } {
   const payload = parseAppError(err);
   if (payload.code !== "unknown") {
-    const key = `errors.${payload.code}`;
-    const translated = t(key);
-    if (translated && translated !== key) {
+    const translated =
+      translationOrNull(t, `errors.${payload.code}`) ??
+      translationOrNull(t, `settings.localModels.errors.${payload.code}`);
+    if (translated) {
       return { ...payload, text: translated };
     }
-    const localKey = `settings.localModels.errors.${payload.code}`;
-    const localTranslated = t(localKey);
-    if (localTranslated && localTranslated !== localKey) {
-      return { ...payload, text: localTranslated };
-    }
-    const generic = t("errors.unknown");
     return {
       ...payload,
-      text: generic && generic !== "errors.unknown" ? generic : "Something went wrong",
+      text:
+        translationOrNull(t, "errors.unknown") ?? "Something went wrong",
     };
   }
   return {
     ...payload,
-    text: payload.detail || t("errors.unknown") || "Something went wrong",
+    text:
+      payload.detail ||
+      translationOrNull(t, "errors.unknown") ||
+      "Something went wrong",
   };
 }
 
-/** Typed error actions available in the single error surface. */
-export function errorAction(code: string): "open_settings" | null {
-  return code === "missing_api_key" || code === "missing_local_model"
-    ? "open_settings"
-    : null;
+/** Whether an error code's remediation is opening Settings. */
+export function shouldOpenSettings(code: string): boolean {
+  return code === "missing_api_key" || code === "missing_local_model";
 }

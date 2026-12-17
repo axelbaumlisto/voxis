@@ -8,7 +8,6 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
-  variant?: "danger" | "primary";
   confirmDisabled?: boolean;
 }
 
@@ -36,7 +35,6 @@ function ConfirmDialog({
   cancelLabel,
   onConfirm,
   onCancel,
-  variant = "danger",
   confirmDisabled = false,
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
@@ -121,7 +119,7 @@ function ConfirmDialog({
           </button>
           <button
             type="button"
-            className={variant === "primary" ? "primary" : "danger"}
+            className="danger"
             disabled={confirmDisabled}
             onClick={onConfirm}
           >

@@ -28,8 +28,6 @@ export function addTauriMockEssentials(page: Page) {
     }
 
     // Patch __TAURI_INTERNALS__ after the test's addInitScript sets it up
-    const origSetup = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__");
-
     // Watch for __TAURI_INTERNALS__ to be set, then patch it
     let patched = false;
     const patchTauri = () => {

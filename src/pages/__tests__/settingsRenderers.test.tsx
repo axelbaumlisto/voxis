@@ -205,6 +205,36 @@ describe("renderCustomWidget", () => {
     expect(result).not.toBeNull();
   });
 
+  it("routes quit-app through the generic custom widget dispatch", () => {
+    const onQuit = vi.fn();
+    render(
+      <>
+        {renderCustomWidget("quit-app", {
+          label: "Quit Voxis",
+          description: "Exits Voxis completely.",
+          onQuit,
+        } as CustomProps)}
+      </>
+    );
+    fireEvent.click(screen.getByTestId("settings-quit-app"));
+    expect(onQuit).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes run-onboarding-again through the generic custom widget dispatch", () => {
+    const onRunOnboardingAgain = vi.fn();
+    render(
+      <>
+        {renderCustomWidget("run-onboarding-again", {
+          label: "Run onboarding again",
+          description: "Reopens the wizard.",
+          onRunOnboardingAgain,
+        } as CustomProps)}
+      </>
+    );
+    fireEvent.click(screen.getByTestId("settings-run-onboarding-again"));
+    expect(onRunOnboardingAgain).toHaveBeenCalledTimes(1);
+  });
+
   it("returns null for removed dead widgets (overlay-backend-select, shortcut-binding-list)", () => {
     expect(
       renderCustomWidget("overlay-backend-select", { label: "Overlay" } as CustomProps)

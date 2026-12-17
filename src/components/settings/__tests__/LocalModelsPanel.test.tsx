@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { useState } from "react";
 import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import LocalModelsPanel from "../LocalModelsPanel";
@@ -907,7 +908,7 @@ describe("LocalModelsPanel", () => {
     });
   });
 
-  it("import falls back to the backend message for an unknown error code", async () => {
+  it("import falls back to the generic localized error for an unknown code", async () => {
     mockInvoke.mockImplementation(async (cmd: string) => {
       if (cmd === "local_models_list") return [];
       if (cmd === "local_model_import") {
@@ -925,7 +926,7 @@ describe("LocalModelsPanel", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("local-models-import-error")).toHaveTextContent(
-        "raw backend detail"
+        en.errors.unknown
       );
     });
   });
@@ -1079,7 +1080,13 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
   }
 
   async function renderLoadedSettings() {
-    render(<SettingsPage />);
+    render(
+      <MemoryRouter
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <SettingsPage />
+      </MemoryRouter>
+    );
     await waitFor(() => {
       expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
     });

@@ -14,7 +14,7 @@
  */
 import { useTranslation } from "react-i18next";
 import FieldWrapper, { useFieldControlId } from "./FieldWrapper";
-import { isMac } from "./platformUtils";
+import { isMac } from "../../lib/platform";
 
 export interface AlwaysOnMicrophoneProps {
   label: string;

@@ -1,10 +1,10 @@
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { useSettings } from "../useSettings";
 import {
-  useSettings,
   useUnsavedChangesGuard,
   runGuardedSettingsNavigation,
-} from "../useSettings";
+} from "../useUnsavedChangesGuard";
 import { mockInvoke, mockConfig } from "../../test/mocks/tauri";
 
 describe("useSettings", () => {

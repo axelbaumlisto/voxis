@@ -282,6 +282,8 @@ test.describe("System Tray Menu", () => {
     await page.goto("/settings");
     await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
 
+    // Advanced & About starts collapsed; expand it before checking Quit.
+    await page.locator('[data-testid="settings-section-toggle-Advanced"]').click();
     await expect(page.locator("body")).toContainText(/system tray/i);
     const quitButton = page.locator('[data-testid="settings-quit-app"]');
     await expect(quitButton).toBeVisible();
@@ -361,11 +363,14 @@ test.describe("System Tray Menu", () => {
     await marginInput.fill("41");
     await expect(page.locator('[data-testid="settings-dirty"]')).toBeVisible();
 
+    // Quit lives in the collapsed Advanced & About section.
+    await page.locator('[data-testid="settings-section-toggle-Advanced"]').click();
     await page.locator('[data-testid="settings-quit-app"]').click();
-    await expect(page.locator('[data-testid="settings-unsaved-confirm"]')).toBeVisible();
+    const unsavedDialog = page.getByRole("dialog", { name: "Unsaved changes" });
+    await expect(unsavedDialog).toBeVisible();
 
-    await page.locator('[data-testid="settings-unsaved-cancel"]').click();
-    await expect(page.locator('[data-testid="settings-unsaved-confirm"]')).toBeHidden();
+    await page.getByRole("button", { name: "Keep editing" }).click();
+    await expect(unsavedDialog).toBeHidden();
     const quitCallsBefore = await page.evaluate(() => {
       const calls =
         (window as unknown as Record<string, unknown>).__TAURI_MOCK_CALLS__ as Array<{
@@ -376,7 +381,7 @@ test.describe("System Tray Menu", () => {
     expect(quitCallsBefore).toBe(0);
 
     await page.locator('[data-testid="settings-quit-app"]').click();
-    await page.locator('[data-testid="settings-unsaved-discard"]').click();
+    await page.getByRole("button", { name: "Discard changes" }).click();
     await expect
       .poll(async () =>
         page.evaluate(() => {

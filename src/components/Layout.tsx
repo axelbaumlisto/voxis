@@ -11,7 +11,7 @@ import {
   getStatusIcon,
   RecordingState,
 } from "../lib/status";
-import { describeError, errorAction } from "../lib/errors";
+import { describeError, shouldOpenSettings } from "../lib/errors";
 import { getFooterShortcuts } from "../lib/keyboardShortcuts";
 import { useClock } from "../hooks/useClock";
 import { useHotkeyDisplay } from "../hooks/useHotkeyDisplay";
@@ -127,18 +127,20 @@ function Layout() {
   // Recording/Transcribing > error > idle, shared with SpectrumVisualizer.
   const statusClass = getStatusClass(state as RecordingState, error);
   const errorInfo = error ? describeError(t, error) : null;
-  const statusText =
-    statusClass === "error"
-      ? errorInfo?.text ?? t("errors.unknown")
-      : getStatusText(
-          { state: state as RecordingState, error: null, hotkey },
-          t
-        );
+  const statusText = getStatusText(
+    {
+      state: state as RecordingState,
+      error,
+      hotkey,
+      errorText: errorInfo?.text,
+    },
+    t
+  );
   const statusIcon = getStatusIcon(state as RecordingState, error);
   const showOpenSettings =
     statusClass === "error" &&
     errorInfo !== null &&
-    errorAction(errorInfo.code) === "open_settings";
+    shouldOpenSettings(errorInfo.code);
   const handleOpenSettings = useCallback(() => {
     clearError?.();
     navigate("/settings");

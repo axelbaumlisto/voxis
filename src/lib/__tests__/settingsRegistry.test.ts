@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import {
   SETTINGS_REGISTRY,
   SECTION_KEY_MAP,
@@ -631,6 +633,103 @@ describe("settingsRegistry.ts", () => {
   // ===========================================================================
   // Hidden dead controls + overlay toggle merge + always-on platform gating
   // ===========================================================================
+  // ===========================================================================
+  // Numeric validation parity with Rust `validate_config`
+  // ===========================================================================
+  describe("numeric range parity with Rust validation.rs", () => {
+    const repoRoot = path.resolve(__dirname, "../../..");
+    const constsSrc = fs.readFileSync(
+      path.join(repoRoot, "crates/voxis-core/src/config/consts.rs"),
+      "utf8"
+    );
+    const fullValidationSrc = fs.readFileSync(
+      path.join(repoRoot, "crates/voxis-core/src/config/validation.rs"),
+      "utf8"
+    );
+    const validationSrc = fullValidationSrc.split("#[cfg(test)]")[0];
+
+    const parseNum = (raw: string) => Number(raw.replace(/_/g, ""));
+    const consts: Record<string, number> = {};
+    for (const m of constsSrc.matchAll(/pub const (\w+): u32 = ([\d_]+);/g)) {
+      consts[m[1]] = parseNum(m[2]);
+    }
+    const parseArg = (raw: string): number => {
+      const token = raw.trim();
+      if (/^-?\d[\d_]*$/.test(token)) return parseNum(token);
+      const name = token.replace(/^super::/, "");
+      if (name in consts) return consts[name];
+      throw new Error(`Unresolved Rust const in validation: ${raw}`);
+    };
+
+    type RustRule = { min: number; max: number; allowZero?: boolean };
+    const rustRules = new Map<string, RustRule>();
+    for (const m of validationSrc.matchAll(
+      /validate_range\(\s*"([^"]+)"\s*,\s*[^,]+,\s*(-?\d[\d_]*)\s*,\s*(-?\d[\d_]*)\s*,?\s*\)/g
+    )) {
+      rustRules.set(m[1], { min: parseNum(m[2]), max: parseNum(m[3]) });
+    }
+    for (const m of validationSrc.matchAll(
+      /validate_max\(\s*"([^"]+)"\s*,\s*[^,]+,\s*([^,\s)]+)\s*,?\s*\)/g
+    )) {
+      rustRules.set(m[1], { min: 0, max: parseArg(m[2]) });
+    }
+    for (const m of validationSrc.matchAll(
+      /validate_zero_or_range\(\s*"([^"]+)"\s*,\s*[^,]+,\s*([^,\s)]+)\s*,\s*([^,\s)]+)\s*,?\s*\)/g
+    )) {
+      rustRules.set(m[1], {
+        min: parseArg(m[2]),
+        max: parseArg(m[3]),
+        allowZero: true,
+      });
+    }
+
+    // Fields intentionally owned by one side only, with documented semantics.
+    const rustOnly = new Set(["dictionary.learning_threshold"]);
+    const tsOnly: Record<
+      string,
+      { min: number; max: number; allowZero?: boolean; wideBounds?: boolean }
+    > = {
+      // Rust only enforces `retention_limit >= 1` under preserve_limit and
+      // relies on the u32 type for the ceiling; TS mirrors the u32 max and
+      // uses friendly wide-bounds copy.
+      retention_limit: {
+        min: 1,
+        max: 4294967295,
+        wideBounds: true,
+      },
+    };
+
+    it("matches every registry numeric rule to the Rust validate_config rule", () => {
+      for (const setting of SETTINGS_REGISTRY) {
+        if (!setting.numeric) continue;
+        if (setting.key in tsOnly) {
+          expect(setting.numeric, setting.key).toMatchObject(tsOnly[setting.key]);
+          continue;
+        }
+        const rust = rustRules.get(setting.key);
+        expect(rust, `Rust validate_config missing rule for ${setting.key}`).toBeDefined();
+        expect(setting.numeric.min ?? 0, `${setting.key} min`).toBe(rust!.min);
+        expect(setting.numeric.max, `${setting.key} max`).toBe(rust!.max);
+        expect(Boolean(setting.numeric.allowZero), `${setting.key} allowZero`).toBe(
+          Boolean(rust!.allowZero)
+        );
+      }
+    });
+
+    it("accounts for every Rust numeric rule (registry or explicit Rust-only)", () => {
+      for (const key of rustRules.keys()) {
+        if (rustOnly.has(key)) continue;
+        expect(
+          SETTINGS_REGISTRY.some((s) => s.key === key && s.numeric),
+          `registry missing numeric rule for Rust-validated ${key}`
+        ).toBe(true);
+      }
+      for (const key of rustOnly) {
+        expect(rustRules.has(key), `Rust rule removed: ${key}`).toBe(true);
+      }
+    });
+  });
+
   describe("Task 6: hidden dead controls", () => {
     const hiddenKeys = [
       "cloud_provider",

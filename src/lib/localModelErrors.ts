@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { sanitizeErrorDetail } from "./errors";
+import { describeError, sanitizeErrorDetail } from "./errors";
 
 /**
  * Stable error codes returned by `local_model_*` Tauri commands
@@ -48,53 +48,23 @@ export const LOCAL_MODEL_ERROR_CODES = [
   "internal",
 ] as const;
 
-export type LocalModelErrorCode = (typeof LOCAL_MODEL_ERROR_CODES)[number];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
 /**
- * Resolve a local-model error to a user-facing, localized string.
- *
- * Backend commands reject with `LocalModelError { code, message }` (or the
- * unified `{ code, detail }` shape). When the code has a translation under
- * `settings.localModels.errors.<code>` that phrase is returned; otherwise
- * (unknown code, plain `Error`, string, or any other rejection value) we fall
- * back to the sanitized backend detail/message.
+ * Resolve a local-model error through the shared error localization funnel
+ * (`describeError`): `errors.<code>` then `settings.localModels.errors.<code>`,
+ * with the sanitized backend detail as the fallback for unstructured errors.
  */
 export function localModelErrorText(t: TFunction, err: unknown): string {
-  if (isRecord(err)) {
-    const code = err.code;
-    const detail =
-      typeof err.detail === "string"
-        ? err.detail
-        : typeof err.message === "string"
-          ? err.message
-          : undefined;
-    if (typeof code === "string" && code.length > 0) {
-      const key = `settings.localModels.errors.${code}`;
-      const translated = t(key);
-      if (translated && translated !== key) {
-        return translated;
-      }
-    }
-    if (typeof detail === "string" && detail.length > 0) {
-      return sanitizeErrorDetail(detail);
-    }
-  }
-  if (err instanceof Error) return sanitizeErrorDetail(err.message);
-  if (typeof err === "string") return sanitizeErrorDetail(err);
-  return sanitizeErrorDetail(String(err));
+  return describeError(t, err).text;
 }
 
 /**
  * Translate the backend's `Broken { reason }` detail into human localized copy.
  *
- * The store's reasons are English parser/verifier strings (including raw serde
- * JSON errors from untrusted manifests). Known classes map to the same error
- * table as command rejections; anything unknown is sanitized (no paths/secrets)
- * and shown as a fallback.
+ * Residual debt: the store's reasons are English parser/verifier strings
+ * (including raw serde JSON errors from untrusted manifests). Known classes map
+ * to the same error table as command rejections; anything unknown is sanitized
+ * (no paths/secrets) and shown as a fallback. Moving classification into Rust
+ * (a structured reason code) is tracked as a follow-up.
  */
 export function brokenReasonText(t: TFunction, reason: string): string {
   const text = reason.trim();

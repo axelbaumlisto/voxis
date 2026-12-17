@@ -1,4 +1,5 @@
 import React from "react";
+import { useTranslation } from "react-i18next";
 import SelectField from "../components/settings/SelectField";
 import SwitchField from "../components/settings/SwitchField";
 import InputField from "../components/settings/InputField";
@@ -61,6 +62,10 @@ export interface CustomWidgetProps {
   onLocalModelsChange?: (models: LocalModelInfo[]) => void;
   /** Called after a backend command persisted config fields (syncs originalConfig). */
   onPersistedConfigChange?: (updates: Partial<AppConfig>) => void;
+  /** Quit action routed through the unsaved-changes guard by SettingsPage. */
+  onQuit?: () => void;
+  /** Run-onboarding-again action (persists first_run_completed=false + navigates). */
+  onRunOnboardingAgain?: () => void;
 }
 
 /**
@@ -165,6 +170,76 @@ export function renderBuiltinField(
   }
 }
 
+/** Label/description wrapper for action-style custom widgets. */
+function ActionField({
+  label,
+  description,
+  children,
+}: {
+  label: string;
+  description?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="settings-field">
+      <div className="settings-field-header">
+        <span className="settings-field-label">{label}</span>
+        {description && (
+          <span className="settings-field-description">{description}</span>
+        )}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function QuitAppAction({
+  label,
+  description,
+  onQuit,
+}: {
+  label: string;
+  description?: string;
+  onQuit: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <ActionField label={label} description={description}>
+      <button
+        type="button"
+        className="secondary"
+        data-testid="settings-quit-app"
+        onClick={onQuit}
+      >
+        {t("common.quit")}
+      </button>
+    </ActionField>
+  );
+}
+
+function RunOnboardingAgainAction({
+  label,
+  description,
+  onRunOnboardingAgain,
+}: {
+  label: string;
+  description?: string;
+  onRunOnboardingAgain: () => void;
+}) {
+  return (
+    <ActionField label={label} description={description}>
+      <button
+        type="button"
+        className="secondary"
+        data-testid="settings-run-onboarding-again"
+        onClick={onRunOnboardingAgain}
+      >
+        {label}
+      </button>
+    </ActionField>
+  );
+}
+
 /**
  * Render a custom config-aware widget by name with proper, cast-free types.
  * Returns null for an unknown widget name.
@@ -183,6 +258,8 @@ export function renderCustomWidget(
     onModelChange,
     onLocalModelsChange,
     onPersistedConfigChange,
+    onQuit,
+    onRunOnboardingAgain,
   } = props;
 
   switch (name) {
@@ -250,6 +327,22 @@ export function renderCustomWidget(
           description={description}
           value={config.always_on_microphone ?? false}
           onChange={(value) => onChange(settingKey, value)}
+        />
+      );
+    case "quit-app":
+      return (
+        <QuitAppAction
+          label={label}
+          description={description}
+          onQuit={onQuit ?? (() => {})}
+        />
+      );
+    case "run-onboarding-again":
+      return (
+        <RunOnboardingAgainAction
+          label={label}
+          description={description}
+          onRunOnboardingAgain={onRunOnboardingAgain ?? (() => {})}
         />
       );
     case "audio-feedback":

@@ -11,7 +11,7 @@
  * onChange} contract used by the rest of the custom widgets.
  */
 import FieldWrapper, { useFieldControlId } from "./FieldWrapper";
-import { isMac } from "./platformUtils";
+import { isMac } from "../../lib/platform";
 
 export interface AutoSubmitSelectorProps {
   label: string;

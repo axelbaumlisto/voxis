@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { useInRouterContext, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { emit } from "@tauri-apps/api/event";
 import { commands } from "../bindings";
 import i18n from "../i18n";
-import { useSettings, useUnsavedChangesGuard } from "../hooks/useSettings";
+import { useSettings } from "../hooks/useSettings";
+import { useUnsavedChangesGuard } from "../hooks/useUnsavedChangesGuard";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useAudioDevices } from "../hooks/useAudioDevices";
 import { getConfigValue } from "../lib/config";
 import { LocalModelInfo, listLocalModels, saveConfig } from "../lib/commands";
 import type { AppConfig } from "../lib/commands";
 import { describeError } from "../lib/errors";
+import { APP_EVENTS } from "../lib/events";
+import { validateProviderUrl } from "../lib/providerValidation";
+import ConfirmDialog from "../components/ConfirmDialog";
 import { unwrapResult } from "../lib/commandResult";
 import { formatHotkey } from "../lib/status";
 import { DEFAULT_HOTKEY } from "../lib/constants";
@@ -62,14 +66,12 @@ export function isApiUrlOverrideValid(value: string): boolean {
   const trimmed = value.trim();
   if (trimmed === "") return true;
   // Parity with Rust `validate_api_url_override`: scheme http(s) + host.
+  // Reuse the shared provider URL validator after the explicit prefix check
+  // (it also rejects `http:///path`, which `new URL` would resolve to host "path").
   if (!/^https?:\/\/[^/?#\s]/i.test(trimmed)) {
     return false;
   }
-  try {
-    return new URL(trimmed).hostname.length > 0;
-  } catch {
-    return false;
-  }
+  return validateProviderUrl(trimmed) && new URL(trimmed).hostname.length > 0;
 }
 
 interface FieldError {
@@ -92,74 +94,9 @@ export async function runOnboardingAgain(
   navigate("/onboarding");
 }
 
-/** History-fallback navigation for environments without a Router (unit tests). */
-function windowNavigate(path: string): void {
-  window.history.pushState({}, "", path);
-  window.dispatchEvent(new PopStateEvent("popstate"));
-}
-
-function RouterOnboardingAgainButton({
-  config,
-  navigate,
-  label,
-}: {
-  config: AppConfig;
-  navigate: (path: string) => void;
-  label: string;
-}) {
-  return (
-    <button
-      type="button"
-      className="secondary"
-      data-testid="settings-run-onboarding-again"
-      onClick={() => void runOnboardingAgain(config, navigate)}
-    >
-      {label}
-    </button>
-  );
-}
-
-function RunOnboardingAgainButton({
-  config,
-  label,
-}: {
-  config: AppConfig;
-  label: string;
-}) {
-  const inRouter = useInRouterContext();
-  return inRouter ? (
-    <RouterOnboardingAgainInner config={config} label={label} />
-  ) : (
-    <button
-      type="button"
-      className="secondary"
-      data-testid="settings-run-onboarding-again"
-      onClick={() => void runOnboardingAgain(config, windowNavigate)}
-    >
-      {label}
-    </button>
-  );
-}
-
-function RouterOnboardingAgainInner({
-  config,
-  label,
-}: {
-  config: AppConfig;
-  label: string;
-}) {
-  const navigate = useNavigate();
-  return (
-    <RouterOnboardingAgainButton
-      config={config}
-      navigate={navigate}
-      label={label}
-    />
-  );
-}
-
 function SettingsPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const {
     config,
     loading,
@@ -203,7 +140,7 @@ function SettingsPage() {
   // Tray locale sync: on mount report the current UI language so the Rust
   // tray menu/tooltip locale matches the persisted/localStorage selection.
   useEffect(() => {
-    emitBackend("ui-language-changed", i18n.language || "en");
+    emitBackend(APP_EVENTS.uiLanguageChanged, i18n.language || "en");
   }, []);
 
   // True while the guard just confirmed a discard and the hook's replayed
@@ -230,8 +167,8 @@ function SettingsPage() {
   // Report settings dirty state to the Rust close handler (Task 9 handshake):
   // X/Esc then asks this page's existing unsaved guard before hiding/quitting.
   useEffect(() => {
-    emitBackend("settings-dirty-changed", dirty);
-    const report = () => emitBackend("settings-dirty-changed", dirty);
+    emitBackend(APP_EVENTS.settingsDirtyChanged, dirty);
+    const report = () => emitBackend(APP_EVENTS.settingsDirtyChanged, dirty);
     const onFocus = () => {
       closingRef.current = false;
       report();
@@ -245,7 +182,7 @@ function SettingsPage() {
     return () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
-      emitBackend("settings-dirty-changed", false);
+      emitBackend(APP_EVENTS.settingsDirtyChanged, false);
     };
   }, [dirty]);
 
@@ -255,7 +192,7 @@ function SettingsPage() {
   // the next dirty close would see a stale pending token and ForceClose.
   useEffect(() => {
     return () => {
-      emitBackend("app://exit-cancelled", null);
+      emitBackend(APP_EVENTS.exitCancelled, null);
     };
   }, []);
 
@@ -267,7 +204,7 @@ function SettingsPage() {
     if (prevConfirmOpenRef.current && !isConfirmOpen) {
       if (!confirmedLeaveRef.current) {
         closingRef.current = false;
-        emitBackend("app://exit-cancelled", null);
+        emitBackend(APP_EVENTS.exitCancelled, null);
       }
       confirmedLeaveRef.current = false;
     }
@@ -280,12 +217,12 @@ function SettingsPage() {
   // may deliberate in the dialog as long as needed without auto-close.
   const respondToExitRequest = useCallback(
     (requestId: number) => {
-      emitBackend("app://close-request-ack", requestId);
+      emitBackend(APP_EVENTS.closeRequestAck, requestId);
       const finishExit = () => {
         // Terminal exit: only now is it safe to clear backend dirty state.
         closingRef.current = false;
-        emitBackend("settings-dirty-changed", false);
-        emitBackend("app://exit-confirmed", null);
+        emitBackend(APP_EVENTS.settingsDirtyChanged, false);
+        emitBackend(APP_EVENTS.exitConfirmed, null);
       };
       if (closingRef.current) {
         finishExit();
@@ -296,12 +233,12 @@ function SettingsPage() {
     [requestLeave]
   );
   useTauriEvent<number>(
-    "app://close-requested",
+    APP_EVENTS.closeRequested,
     respondToExitRequest,
     [respondToExitRequest]
   );
   useTauriEvent<number>(
-    "app://quit-requested",
+    APP_EVENTS.quitRequested,
     respondToExitRequest,
     [respondToExitRequest]
   );
@@ -309,7 +246,7 @@ function SettingsPage() {
   // Keep the LLM toggle in sync when Post-processing is toggled from the tray
   // menu (the tray persists the value and emits this event).
   useTauriEvent<boolean>(
-    "llm-enabled-changed",
+    APP_EVENTS.llmEnabledChanged,
     (enabled) => {
       if (!config) return;
       if (dirty) {
@@ -558,7 +495,7 @@ function SettingsPage() {
       setting.key === "retention_limit" &&
       config.retention_period !== "preserve_limit"
     ) {
-      return { min: 0, max: setting.numeric.max };
+      return { ...setting.numeric, min: 0 };
     }
     return setting.numeric;
   };
@@ -642,7 +579,7 @@ function SettingsPage() {
 
   const performQuit = () => {
     closingRef.current = false;
-    emitBackend("settings-dirty-changed", false);
+    emitBackend(APP_EVENTS.settingsDirtyChanged, false);
     try {
       void Promise.resolve(commands.quitApp()).catch(() => {});
     } catch {
@@ -714,51 +651,6 @@ function SettingsPage() {
           })
         : undefined;
 
-    // Minimal in-app Quit + close-to-tray description (Advanced/About; T10
-    // relocates this entry into the new IA without duplicating the logic).
-    if (setting.customComponent === "quit-app") {
-      return (
-        <div key={setting.key} data-setting-key={setting.key}>
-          <div className="settings-field">
-            <div className="settings-field-header">
-              <span className="settings-field-label">{label}</span>
-              {description && (
-                <span className="settings-field-description">
-                  {description}
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              className="secondary"
-              data-testid="settings-quit-app"
-              onClick={() => requestLeave(performQuit)}
-            >
-              {t("common.quit")}
-            </button>
-          </div>
-        </div>
-      );
-    }
-
-    if (setting.customComponent === "run-onboarding-again") {
-      return (
-        <div key={setting.key} data-setting-key={setting.key}>
-          <div className="settings-field">
-            <div className="settings-field-header">
-              <span className="settings-field-label">{label}</span>
-              {description && (
-                <span className="settings-field-description">
-                  {description}
-                </span>
-              )}
-            </div>
-            <RunOnboardingAgainButton config={config} label={label} />
-          </div>
-        </div>
-      );
-    }
-
     // Handle custom widgets via registry (OCP)
     if (setting.widgetType === "custom" && setting.customComponent) {
       const rendered = renderCustomWidget(setting.customComponent, {
@@ -771,6 +663,8 @@ function SettingsPage() {
         onModelChange: handleModelChange,
         onLocalModelsChange: handleLocalModelsChange,
         onPersistedConfigChange: handlePersistedConfigChange,
+        onQuit: () => requestLeave(performQuit),
+        onRunOnboardingAgain: () => void runOnboardingAgain(config, navigate),
       });
       if (rendered !== null) {
         return (
@@ -1008,7 +902,7 @@ function SettingsPage() {
               onChange={(e) => {
                 const locale = e.target.value;
                 void i18n.changeLanguage(locale);
-                emitBackend("ui-language-changed", locale);
+                emitBackend(APP_EVENTS.uiLanguageChanged, locale);
               }}
               aria-label={t("settings.interfaceLanguage")}
             >
@@ -1117,42 +1011,14 @@ function SettingsPage() {
       </footer>
 
       {isConfirmOpen && (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="settings-unsaved-confirm-title"
-          data-testid="settings-unsaved-confirm"
-        >
-          <div className="modal-content">
-            <div className="modal-header">
-              <h2 id="settings-unsaved-confirm-title">
-                {t("settings.unsavedChanges")}
-              </h2>
-            </div>
-            <div className="modal-body">
-              <p>{t("settings.unsavedChangesConfirm")}</p>
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="secondary"
-                data-testid="settings-unsaved-cancel"
-                onClick={cancelLeave}
-              >
-                {t("settings.keepEditing")}
-              </button>
-              <button
-                type="button"
-                className="danger"
-                data-testid="settings-unsaved-discard"
-                onClick={handleConfirmLeave}
-              >
-                {t("settings.discardChanges")}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title={t("settings.unsavedChanges")}
+          message={t("settings.unsavedChangesConfirm")}
+          confirmLabel={t("settings.discardChanges")}
+          cancelLabel={t("settings.keepEditing")}
+          onConfirm={handleConfirmLeave}
+          onCancel={cancelLeave}
+        />
       )}
     </div>
   );

@@ -170,19 +170,6 @@ export function getHotkeyOptions(): SelectOption[] {
     }));
 }
 
-// Static export for backwards compatibility (used in tests)
-export const HOTKEY_OPTIONS: SelectOption[] = [
-  { label: "Right Ctrl", value: "ctrl_r" },
-  { label: "Left Ctrl", value: "ctrl_l" },
-  { label: "Right Alt", value: "alt_r" },
-  { label: "Left Alt", value: "alt_l" },
-  { label: "F12", value: "f12" },
-  { label: "F11", value: "f11" },
-  { label: "F10", value: "f10" },
-  { label: "F9", value: "f9" },
-  { label: "F8", value: "f8" },
-];
-
 // =============================================================================
 // Provider Options
 // =============================================================================

@@ -143,12 +143,12 @@ test.describe("Settings Page", () => {
   test("toggles boolean setting", async ({ page }) => {
     await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
 
-    // Find the Auto-type toggle switch and click it
+    // Find the Auto-type toggle switch and click it (SwitchField renders
+    // span.switch inside the clickable field label).
     const autoTypeField = page.locator(".settings-field-switch", {
       has: page.locator("text=Auto-type"),
     });
-    const switchLabel = autoTypeField.locator("label.switch");
-    await switchLabel.click();
+    await autoTypeField.locator(".switch-slider").click();
 
     // Save button should be enabled
     const saveButton = page.locator(

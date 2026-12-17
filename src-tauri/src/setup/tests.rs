@@ -389,7 +389,7 @@ fn test_tray_close_dirty_unresponsive_timer_forces_close() {
     };
     let (tx, rx) = mpsc::channel();
     let handle = spawn_ack_timeout_with(
-        state.shared(),
+        state.clone(),
         id,
         Duration::from_millis(30),
         move |action| {
@@ -423,7 +423,7 @@ fn test_tray_close_dirty_responsive_ack_disarms_timer_and_preserves_data() {
 
     let (tx, rx) = mpsc::channel();
     let handle = spawn_ack_timeout_with(
-        state.shared(),
+        state.clone(),
         id,
         Duration::from_millis(30),
         move |action| {
@@ -456,7 +456,7 @@ fn test_tray_quit_dirty_responsive_ack_disarms_timer() {
     assert!(state.acknowledge(id));
     let (tx, rx) = mpsc::channel();
     let handle = spawn_ack_timeout_with(
-        state.shared(),
+        state.clone(),
         id,
         Duration::from_millis(30),
         move |action| {
@@ -482,7 +482,7 @@ fn test_tray_quit_dirty_unresponsive_timer_forces_quit() {
     };
     let (tx, rx) = mpsc::channel();
     let handle = spawn_ack_timeout_with(
-        state.shared(),
+        state.clone(),
         id,
         Duration::from_millis(30),
         move |action| {

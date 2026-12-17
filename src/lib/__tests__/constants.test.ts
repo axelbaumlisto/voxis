@@ -3,7 +3,6 @@ import {
   LANGUAGE_OPTIONS,
   BACKEND_OPTIONS,
   OVERLAY_POSITION_OPTIONS,
-  HOTKEY_OPTIONS,
   WHISPER_MODEL_OPTIONS,
   LEARNING_MODE_OPTIONS,
   getHotkeyOptions,
@@ -89,20 +88,6 @@ describe("Constants Validation", () => {
         (o) => o.value === "center"
       );
       expect(centerOption).toBeDefined();
-    });
-  });
-
-  describe("HOTKEY_OPTIONS", () => {
-    validateOptions(HOTKEY_OPTIONS, "HOTKEY_OPTIONS");
-
-    it("includes function keys", () => {
-      const values = HOTKEY_OPTIONS.map((o) => o.value);
-      expect(values.some((v) => v.startsWith("f"))).toBe(true);
-    });
-
-    it("includes ctrl modifiers", () => {
-      const values = HOTKEY_OPTIONS.map((o) => o.value);
-      expect(values.some((v) => v.includes("ctrl"))).toBe(true);
     });
   });
 

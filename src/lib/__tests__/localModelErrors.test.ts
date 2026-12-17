@@ -69,13 +69,13 @@ describe("localModelErrorText", () => {
     ).toBe(en.settings.localModels.errors.sha_mismatch);
   });
 
-  it("falls back to message for an unknown code", () => {
+  it("falls back to the generic localized message for an unknown code", () => {
     expect(
       localModelErrorText(t, {
         code: "some_future_code",
         message: "detail from backend",
       })
-    ).toBe("detail from backend");
+    ).toBe(en.errors.unknown);
   });
 
   it("falls back to plain strings and Error instances", () => {

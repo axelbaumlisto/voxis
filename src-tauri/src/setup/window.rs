@@ -154,11 +154,6 @@ impl SettingsDirtyState {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
     }
-
-    /// Clone the shared state for background timeout/ack handling.
-    pub fn shared(&self) -> Self {
-        self.clone()
-    }
 }
 
 /// What a user-initiated main-window close (X or Esc) should do.
@@ -248,7 +243,7 @@ where
 fn spawn_pending_timeout(app: &AppHandle, id: u64) {
     let Some(state) = app
         .try_state::<SettingsDirtyState>()
-        .map(|state| state.shared())
+        .map(|state| state.inner().clone())
     else {
         return;
     };

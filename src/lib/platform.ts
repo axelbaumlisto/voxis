@@ -1,5 +1,5 @@
 /**
- * Shared platform-detection helpers used across settings components.
+ * Shared platform-detection helpers.
  * Reads navigator.platform, which is always available in Tauri's webview.
  */
 export function isMac(): boolean {
