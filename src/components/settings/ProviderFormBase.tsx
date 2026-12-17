@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { ProviderFormMode } from "../../hooks/useProviderForm";
 import InputField from "./InputField";
 import SelectField from "./SelectField";
@@ -38,18 +39,19 @@ function ProviderFormBase({
   onModelsTextChange,
   onDefaultModelChange,
 }: ProviderFormBaseProps) {
+  const { t } = useTranslation();
   return (
     <>
       <InputField
-        label="Name"
+        label={t("settings.providerName")}
         value={name}
         onChange={onNameChange}
-        placeholder="e.g., My Provider"
+        placeholder={t("settings.providerNamePlaceholder")}
       />
 
       {mode === "edit" && (
         <InputField
-          label="ID"
+          label={t("settings.providerId")}
           value={providerId ?? ""}
           onChange={() => {}}
           readonly
@@ -57,24 +59,24 @@ function ProviderFormBase({
       )}
 
       <InputField
-        label="API URL"
+        label={t("settings.providerApiUrl")}
         value={apiUrl}
         onChange={onApiUrlChange}
-        placeholder="https://api.example.com/v1/chat/completions"
+        placeholder={t("settings.providerApiUrlPlaceholder")}
       />
 
       <TextAreaField
-        label="Models"
-        description="One per line: model-id:Display Name"
+        label={t("settings.providerModels")}
+        description={t("settings.providerModelsDesc")}
         value={modelsText}
         onChange={onModelsTextChange}
-        placeholder={"gpt-4:GPT-4\ngpt-3.5-turbo:GPT-3.5 Turbo"}
+        placeholder={t("settings.providerModelsPlaceholder")}
         rows={4}
       />
 
       {models.length > 0 && (
         <SelectField
-          label="Default Model"
+          label={t("settings.providerDefaultModel")}
           value={defaultModel || models[0]?.id}
           onChange={onDefaultModelChange}
           options={models.map((m) => ({ value: m.id, label: m.name }))}

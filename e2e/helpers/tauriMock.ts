@@ -240,7 +240,7 @@ function browserInstallTauriMock(opts: {
         return false;
 
       case "plugin:app|version":
-        return "0.2.2";
+        return "0.3.0";
 
       case "get_audio_level":
         return 0;

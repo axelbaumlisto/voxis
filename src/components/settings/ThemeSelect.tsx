@@ -51,9 +51,9 @@ function ThemeSelect({ label, description, value, onChange }: ThemeSelectProps) 
   const helperText = loading
     ? t("settings.themeLoading")
     : previewError
-      ? `Preview failed: ${previewError}`
+      ? t("settings.themePreviewFailed", { error: previewError })
       : error
-        ? `Theme list unavailable: ${error}`
+        ? t("settings.themeListUnavailable", { error })
         : description;
 
   const runPreview = async (reloadFromDisk: boolean, themeId: string = value) => {
@@ -133,7 +133,7 @@ function ThemeSelect({ label, description, value, onChange }: ThemeSelectProps) 
           onClick={() => void runPreview(true)}
           disabled={previewing}
         >
-          Reload + Preview
+          {t("settings.themeReloadPreview")}
         </button>
         <button
           type="button"
@@ -142,7 +142,7 @@ function ThemeSelect({ label, description, value, onChange }: ThemeSelectProps) 
           onClick={() => void runExport()}
           disabled={exporting}
         >
-          {exporting ? "Exporting…" : "Export to edit"}
+          {exporting ? t("settings.exporting") : t("settings.themeExportToEdit")}
         </button>
       </div>
       {exportPath && (
@@ -151,7 +151,7 @@ function ThemeSelect({ label, description, value, onChange }: ThemeSelectProps) 
           data-testid="theme-export-result"
           role="status"
         >
-          Editing copy: <code>{exportPath}</code>
+          {t("settings.themeEditingCopy")} <code>{exportPath}</code>
         </p>
       )}
       {exportError && (
@@ -161,7 +161,7 @@ function ThemeSelect({ label, description, value, onChange }: ThemeSelectProps) 
           role="alert"
           style={{ color: "var(--error)" }}
         >
-          Export failed: {exportError}
+          {t("settings.themeExportFailed", { error: exportError })}
         </p>
       )}
     </FieldWrapper>

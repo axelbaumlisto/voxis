@@ -13,6 +13,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, fireEvent, screen, waitFor } from "@testing-library/react";
 import ThemeSelect from "../ThemeSelect";
+import en from "../../../i18n/locales/en.json";
+import ru from "../../../i18n/locales/ru.json";
 import {
   exportBuiltinTheme,
   hideOverlay,
@@ -35,10 +37,27 @@ vi.mock("../../../hooks/useVisualizationThemes", () => ({
   }),
 }));
 
-// i18n shim: just echo the key.
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (k: string) => k }),
-}));
+// Real EN table so assertions verify the rendered copy, not raw keys.
+vi.mock("react-i18next", async () => {
+  const { default: en } = await import("../../../i18n/locales/en.json");
+  const resolve = (key: string, opts?: Record<string, unknown>): string => {
+    const value = key.split(".").reduce<unknown>(
+      (node, part) =>
+        node && typeof node === "object"
+          ? (node as Record<string, unknown>)[part]
+          : undefined,
+      en,
+    );
+    let text = typeof value === "string" ? value : key;
+    if (opts) {
+      for (const [name, replacement] of Object.entries(opts)) {
+        text = text.replace(`{{${name}}}`, String(replacement));
+      }
+    }
+    return text;
+  };
+  return { useTranslation: () => ({ t: resolve }) };
+});
 
 vi.mock("../../../lib/commands", () => ({
   previewVisualizationTheme: vi.fn().mockResolvedValue(undefined),
@@ -51,6 +70,21 @@ const EXPORTED_FOLDER = "/home/user/.config/voxis/themes/neon_custom";
 describe("ThemeSelect (dropdown)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("has localized RU copy for every theme action (no EN leaks)", () => {
+    const keys = [
+      "themeReloadPreview",
+      "themeExportToEdit",
+      "themeEditingCopy",
+      "themeExportFailed",
+      "themePreviewFailed",
+      "themeListUnavailable",
+    ] as const;
+    for (const key of keys) {
+      expect(ru.settings[key]).toBeTruthy();
+      expect(ru.settings[key]).not.toBe(en.settings[key]);
+    }
   });
 
   it("renders a select dropdown with one option per theme", () => {
@@ -85,7 +119,7 @@ describe("ThemeSelect (dropdown)", () => {
     const { getByText } = render(
       <ThemeSelect label="Theme" value="winamp_classic" onChange={() => {}} />,
     );
-    expect(getByText("settings.preview")).toBeInTheDocument();
+    expect(getByText("Preview")).toBeInTheDocument();
     expect(getByText("Reload + Preview")).toBeInTheDocument();
   });
 
@@ -144,7 +178,7 @@ describe("ThemeSelect (dropdown)", () => {
       <ThemeSelect label="Theme" value="winamp_classic" onChange={() => {}} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "settings.preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     await waitFor(() => {
       expect(previewVisualizationTheme).toHaveBeenCalledWith(
         "winamp_classic",

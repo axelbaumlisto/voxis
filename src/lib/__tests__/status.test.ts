@@ -1,9 +1,12 @@
 import { describe, it, expect } from "vitest";
+import ru from "../../i18n/locales/ru.json";
 import {
   getStatusClass,
   getStatusText,
   getStatusIcon,
   formatHotkey,
+  formatHotkeyForDisplay,
+  hotkeyLabelKey,
   formatHotkeySimple,
   RecordingState,
   StatusInfo,
@@ -165,6 +168,7 @@ describe("status.ts", () => {
 
     it("formats super", () => {
       expect(formatHotkey("super")).toBe("Super");
+      expect(formatHotkey("super_r", true)).toBe("Cmd (Right)");
     });
 
     it("formats function keys", () => {
@@ -176,6 +180,81 @@ describe("status.ts", () => {
     it("handles mixed case", () => {
       expect(formatHotkey("Ctrl_R")).toBe("Ctrl (Right)");
       expect(formatHotkey("Alt_L")).toBe("Alt (Left)");
+    });
+  });
+
+  // ===========================================================================
+  // formatHotkeyForDisplay Tests
+  // ===========================================================================
+  describe("formatHotkeyForDisplay", () => {
+    it("uses the translator when the key resolves", () => {
+      const t = ((key: string) =>
+        key === "hotkeys.ctrl_r" ? "Правый Ctrl" : key) as unknown as Parameters<
+        typeof formatHotkeyForDisplay
+      >[1];
+      expect(formatHotkeyForDisplay("ctrl_r", t)).toBe("Правый Ctrl");
+    });
+
+    it("falls back to the English formatter for unknown ids", () => {
+      const t = ((key: string) => key) as unknown as Parameters<
+        typeof formatHotkeyForDisplay
+      >[1];
+      expect(formatHotkeyForDisplay("ctrl_l", t)).toBe("Ctrl (Left)");
+      expect(formatHotkeyForDisplay("alt_r")).toBe("Alt (Right)");
+    });
+
+    it("resolves Russian hotkey names from the locale table", () => {
+      const t = ((key: string) => {
+        const entries = (ru as { hotkeys: Record<string, string> }).hotkeys;
+        const id = key.replace(/^hotkeys\./, "");
+        return entries[id] ?? key;
+      }) as unknown as Parameters<typeof formatHotkeyForDisplay>[1];
+      expect(formatHotkeyForDisplay("ctrl_r", t)).toBe("Правый Ctrl");
+      expect(formatHotkeyForDisplay("alt_l", t)).toBe("Левый Alt");
+      expect(formatHotkeyForDisplay("f12", t)).toBe("F12");
+    });
+
+    it("normalizes casing before looking up the locale key", () => {
+      const t = ((key: string) =>
+        key === "hotkeys.f12" ? "F12" : key) as unknown as Parameters<
+        typeof formatHotkeyForDisplay
+      >[1];
+      expect(formatHotkeyForDisplay("F12", t)).toBe("F12");
+    });
+
+    it("uses the Cmd label and hotkeys.mac.* key on macOS Super keys", () => {
+      const original = navigator.platform;
+      Object.defineProperty(navigator, "platform", {
+        value: "MacIntel",
+        configurable: true,
+      });
+      try {
+        const seen: string[] = [];
+        const t = ((key: string) => {
+          seen.push(key);
+          return key === "hotkeys.mac.super_r" ? "Cmd (Right)" : key;
+        }) as unknown as Parameters<typeof formatHotkeyForDisplay>[1];
+        expect(formatHotkeyForDisplay("super_r", t)).toBe("Cmd (Right)");
+        expect(formatHotkeyForDisplay("super_l")).toBe("Cmd (Left)");
+        expect(formatHotkeyForDisplay("ctrl_r", t)).toBe("Ctrl (Right)");
+        expect(seen).toContain("hotkeys.mac.super_r");
+        expect(seen).not.toContain("hotkeys.mac.ctrl_r");
+      } finally {
+        Object.defineProperty(navigator, "platform", {
+          value: original,
+          configurable: true,
+        });
+      }
+    });
+  });
+
+  describe("hotkeyLabelKey", () => {
+    it("uses hotkeys.mac.* only for macOS Super keys", () => {
+      expect(hotkeyLabelKey("super_r", true)).toBe("hotkeys.mac.super_r");
+      expect(hotkeyLabelKey("SUPER_L", true)).toBe("hotkeys.mac.super_l");
+      expect(hotkeyLabelKey("super_r", false)).toBe("hotkeys.super_r");
+      expect(hotkeyLabelKey("ctrl_r", true)).toBe("hotkeys.ctrl_r");
+      expect(hotkeyLabelKey("f12", true)).toBe("hotkeys.f12");
     });
   });
 

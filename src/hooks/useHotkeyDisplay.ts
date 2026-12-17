@@ -1,7 +1,9 @@
-import { useState, useCallback, useEffect } from "react";
+import { useMemo, useState, useCallback, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { getConfig } from "../lib/commands";
-import { formatHotkey } from "../lib/status";
+import { formatHotkeyForDisplay } from "../lib/status";
 import { withRetry } from "../lib/retry";
+import { DEFAULT_HOTKEY } from "../lib/constants";
 
 /**
  * Hook for loading and displaying the configured hotkey.
@@ -11,8 +13,8 @@ import { withRetry } from "../lib/retry";
  * @returns Object with hotkey string and reload function
  */
 export function useHotkeyDisplay(): { hotkey: string; reload: () => void } {
-  // Match the backend default (`ctrl_r`) through the shared formatter.
-  const [hotkey, setHotkey] = useState(() => formatHotkey("ctrl_r"));
+  const { t } = useTranslation();
+  const [hotkeyId, setHotkeyId] = useState(DEFAULT_HOTKEY);
 
   const reload = useCallback(async () => {
     try {
@@ -20,7 +22,7 @@ export function useHotkeyDisplay(): { hotkey: string; reload: () => void } {
         maxRetries: 3,
         delay: 100,
       });
-      setHotkey(formatHotkey(config.hotkey));
+      setHotkeyId(config.hotkey);
     } catch {
       // Keep default hotkey on failure
     }
@@ -33,6 +35,11 @@ export function useHotkeyDisplay(): { hotkey: string; reload: () => void } {
     window.addEventListener("config-saved", handleConfigSaved);
     return () => window.removeEventListener("config-saved", handleConfigSaved);
   }, [reload]);
+
+  const hotkey = useMemo(
+    () => formatHotkeyForDisplay(hotkeyId, t),
+    [hotkeyId, t]
+  );
 
   return { hotkey, reload };
 }

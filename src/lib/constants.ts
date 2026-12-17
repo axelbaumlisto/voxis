@@ -5,6 +5,9 @@
  * Keep in sync with src-tauri/src/config/consts.rs for validation.
  */
 
+import { formatHotkey, hotkeyLabelKey } from "./status";
+import { isMac } from "./platform";
+
 // =============================================================================
 // Types
 // =============================================================================
@@ -14,22 +17,6 @@ export interface SelectOption {
   value: string;
   /** Optional i18n key resolved at the render boundary; falls back to label. */
   labelKey?: string;
-}
-
-type Platform = 'macos' | 'windows' | 'linux';
-
-interface HotkeyOptionDef {
-  label: string;
-  macLabel?: string;  // Alternative label for macOS (with symbols)
-  value: string;
-  platforms?: Platform[];  // Empty = all platforms
-}
-
-// Type declaration for Tauri plugin-os internals
-interface TauriOsPluginInternals {
-  platform: string;
-  eol: string;
-  version: string;
 }
 
 export const LANGUAGE_OPTIONS: SelectOption[] = [
@@ -99,75 +86,30 @@ export const VAD_BACKEND_OPTIONS: SelectOption[] = [
 // Hotkey Options
 // =============================================================================
 
-const ALL_HOTKEY_OPTIONS: HotkeyOptionDef[] = [
-  // Modifier keys - platform-specific
-  { label: "Right Ctrl", macLabel: "Right ⌃", value: "ctrl_r" },
-  { label: "Left Ctrl", macLabel: "Left ⌃", value: "ctrl_l" },
-  { label: "Right Alt", macLabel: "Right ⌥", value: "alt_r" },
-  { label: "Left Alt", macLabel: "Left ⌥", value: "alt_l" },
-  { label: "Right Cmd", macLabel: "Right ⌘", value: "super_r", platforms: ['macos'] },
-  { label: "Left Cmd", macLabel: "Left ⌘", value: "super_l", platforms: ['macos'] },
-  { label: "Right Win", value: "super_r", platforms: ['windows', 'linux'] },
-  { label: "Left Win", value: "super_l", platforms: ['windows', 'linux'] },
-  // Function keys - all platforms
-  { label: "F12", value: "f12" },
-  { label: "F11", value: "f11" },
-  { label: "F10", value: "f10" },
-  { label: "F9", value: "f9" },
-  { label: "F8", value: "f8" },
-];
+// Hotkey ids shared with the backend; labels come from the single display
+// formatter/i18n table so the select, status bar and onboarding always agree.
+const HOTKEY_VALUES = [
+  "ctrl_r",
+  "ctrl_l",
+  "alt_r",
+  "alt_l",
+  "super_r",
+  "super_l",
+  "f12",
+  "f11",
+  "f10",
+  "f9",
+  "f8",
+] as const;
 
-let cachedPlatform: Platform | null = null;
-
-/**
- * Reset cached platform. Used for testing.
- * @internal
- */
-export function _resetPlatformCache(): void {
-  cachedPlatform = null;
-}
-
-/**
- * Get the current platform using Tauri plugin-os internals directly.
- * This avoids importing the plugin which crashes when running outside Tauri.
- * Returns 'linux' as fallback for unknown platforms or when running outside Tauri.
- */
-function getCurrentPlatform(): Platform {
-  if (cachedPlatform === null) {
-    // Access Tauri plugin-os internals directly to avoid import issues
-    if (typeof window !== 'undefined') {
-      const internals = (window as any).__TAURI_OS_PLUGIN_INTERNALS__ as TauriOsPluginInternals | undefined;
-      if (internals?.platform) {
-        const p = internals.platform;
-        if (p === 'macos' || p === 'windows' || p === 'linux') {
-          cachedPlatform = p;
-        } else {
-          cachedPlatform = 'linux';
-        }
-      } else {
-        // Fallback when running outside Tauri (e.g., in Vite dev or E2E tests)
-        cachedPlatform = 'linux';
-      }
-    } else {
-      cachedPlatform = 'linux';
-    }
-  }
-  return cachedPlatform;
-}
-
-/**
- * Get hotkey options filtered and labeled for the current platform.
- * Uses macOS symbols (⌘⌥⌃) on macOS, Windows key names on Windows/Linux.
- */
+/** Get hotkey options with localized label keys and EN fallback labels. */
 export function getHotkeyOptions(): SelectOption[] {
-  const currentPlatform = getCurrentPlatform();
-
-  return ALL_HOTKEY_OPTIONS
-    .filter(opt => !opt.platforms || opt.platforms.includes(currentPlatform))
-    .map(opt => ({
-      label: currentPlatform === 'macos' && opt.macLabel ? opt.macLabel : opt.label,
-      value: opt.value
-    }));
+  const mac = isMac();
+  return HOTKEY_VALUES.map((value) => ({
+    label: formatHotkey(value, mac),
+    labelKey: hotkeyLabelKey(value, mac),
+    value,
+  }));
 }
 
 // =============================================================================

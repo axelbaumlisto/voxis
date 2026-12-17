@@ -74,6 +74,7 @@ function AlwaysOnMicCheckbox({
   value: boolean;
   onChange: (value: boolean) => void;
 }) {
+  const { t } = useTranslation();
   const controlId = useFieldControlId();
   return (
     <label className="checkbox-label">
@@ -85,7 +86,7 @@ function AlwaysOnMicCheckbox({
         aria-label={label}
         onChange={(e) => onChange(e.target.checked)}
       />
-      <span>Keep microphone capture warm between recordings</span>
+      <span>{t("settings.alwaysOnMicrophoneToggle")}</span>
     </label>
   );
 }

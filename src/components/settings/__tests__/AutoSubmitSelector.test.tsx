@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import AutoSubmitSelector from "../AutoSubmitSelector";
+import en from "../../../i18n/locales/en.json";
+import ru from "../../../i18n/locales/ru.json";
 
 describe("AutoSubmitSelector", () => {
   it("renders all 4 options", () => {
@@ -19,6 +21,26 @@ describe("AutoSubmitSelector", () => {
       target: { value: "enter" },
     });
     expect(onChange).toHaveBeenCalledWith("enter");
+  });
+
+  it("localizes option labels and keeps the per-OS meta label", () => {
+    render(<AutoSubmitSelector label="Auto-submit" value="off" onChange={() => {}} />);
+    const labels = Array.from(
+      (screen.getByTestId("auto-submit-select") as HTMLSelectElement).options,
+    ).map((o) => o.textContent);
+    expect(labels).toEqual([
+      "Off (don't submit)",
+      "Enter",
+      /^Mac/.test(navigator.platform) ? "Cmd+Enter" : "Super+Enter",
+      "Shift+Enter",
+    ]);
+  });
+
+  it("localizes the Off option label in RU", () => {
+    expect(ru.settings.options.autoSubmitOff).toBeTruthy();
+    expect(ru.settings.options.autoSubmitOff).not.toBe(
+      en.settings.options.autoSubmitOff,
+    );
   });
 
   it("falls back to 'off' when given an unknown value", () => {

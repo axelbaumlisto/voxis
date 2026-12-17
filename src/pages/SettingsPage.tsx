@@ -17,7 +17,7 @@ import { APP_EVENTS } from "../lib/events";
 import { validateProviderUrl } from "../lib/providerValidation";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { unwrapResult } from "../lib/commandResult";
-import { formatHotkey } from "../lib/status";
+import { formatHotkeyForDisplay } from "../lib/status";
 import { DEFAULT_HOTKEY } from "../lib/constants";
 import {
   applyVadToggle,
@@ -427,7 +427,7 @@ function SettingsPage() {
   }
 
   // Resolve an i18n key when present, otherwise fall back to the raw string.
-  const hotkeyDisplay = formatHotkey(config.hotkey);
+  const hotkeyDisplay = formatHotkeyForDisplay(config.hotkey, t);
   const resolveLabel = (
     raw: string,
     key?: string,
@@ -635,6 +635,27 @@ function SettingsPage() {
         )}
       </>
     );
+  };
+
+  // Setup-card actions: focus the Cloud API key field (switching to Cloud
+  // first when Local is selected), or switch to Local and focus its panel.
+  const focusSetupTarget = (provider: "cloud" | "local") => {
+    if (provider === "cloud" && config.active_provider === "local") {
+      updateNestedConfig("active_provider", "groq");
+    }
+    if (provider === "local" && config.active_provider !== "local") {
+      updateNestedConfig("active_provider", "local");
+    }
+    // After the provider switch re-renders, focus the target control.
+    setTimeout(() => {
+      const selector =
+        provider === "local"
+          ? '[data-testid="local-models-import-input"]'
+          : '[data-setting-key="api_key"] input';
+      const field = document.querySelector<HTMLElement>(selector);
+      field?.scrollIntoView?.({ block: "center" });
+      field?.focus();
+    }, 0);
   };
 
   const renderSettingField = (setting: SettingDefinition) => {
@@ -925,16 +946,36 @@ function SettingsPage() {
             >
               {section === "Transcription" &&
                 !isTranscriptionConfigured(gatingCtx) && (
-                  <div
+                  <section
                     className="settings-setup-card"
-                    role="status"
+                    aria-labelledby="settings-setup-card-title"
                     data-testid="settings-setup-card"
                   >
-                    <p>{t("settings.setupCardTitle")}</p>
+                    <p id="settings-setup-card-title">
+                      {t("settings.setupCardTitle")}
+                    </p>
                     <p className="settings-setup-card-body">
                       {t("settings.setupCardBody")}
                     </p>
-                  </div>
+                    <div className="settings-setup-card-actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid="setup-add-cloud-key"
+                        onClick={() => focusSetupTarget("cloud")}
+                      >
+                        {t("settings.setupCardAddCloudKey")}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid="setup-install-local-model"
+                        onClick={() => focusSetupTarget("local")}
+                      >
+                        {t("settings.setupCardInstallLocal")}
+                      </button>
+                    </div>
+                  </section>
                 )}
               {renderSectionSettings(section)}
             </Section>

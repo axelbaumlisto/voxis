@@ -150,7 +150,7 @@ test.describe("Settings Page", () => {
     await expect(page.locator('[data-setting-key="shortcut_bindings"]')).toHaveCount(0);
   });
 
-  test("hotkey dropdown shows platform-specific options", async ({ page }) => {
+  test("hotkey dropdown labels match the status bar wording", async ({ page }) => {
     await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
 
     // Find the Hotkey select
@@ -166,12 +166,13 @@ test.describe("Settings Page", () => {
     expect(options).toContain("F12");
     expect(options).toContain("F8");
 
-    // Should include modifier keys (Ctrl, Alt, Command/Win)
-    expect(options.some(opt => opt.includes("Ctrl") || opt.includes("⌃"))).toBe(true);
-    expect(options.some(opt => opt.includes("Alt") || opt.includes("⌥"))).toBe(true);
-    // Should include super keys (Command on macOS, Win on Windows/Linux)
-    expect(options.some(opt =>
-      opt.includes("⌘") || opt.includes("Cmd") || opt.includes("Win")
-    )).toBe(true);
+    // Shared display names (same wording as the status bar). Super is shown
+    // as Cmd on macOS and Super elsewhere, following navigator.platform.
+    const isMac = await page.evaluate(() =>
+      navigator.platform.toLowerCase().includes("mac")
+    );
+    expect(options).toContain("Ctrl (Right)");
+    expect(options).toContain("Alt (Right)");
+    expect(options).toContain(isMac ? "Cmd (Right)" : "Super (Right)");
   });
 });

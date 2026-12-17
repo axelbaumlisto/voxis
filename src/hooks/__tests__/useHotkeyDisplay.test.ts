@@ -8,12 +8,8 @@ vi.mock("../../lib/commands", () => ({
   getConfig: () => mockGetConfig(),
 }));
 
-vi.mock("../../lib/status", () => ({
-  formatHotkey: (hotkey: string) => `Formatted-${hotkey}`,
-}));
-
 vi.mock("../../lib/retry", () => ({
-  withRetry: async <T>(fn: () => Promise<T>) => fn(),
+  withRetry: async <T,>(fn: () => Promise<T>) => fn(),
 }));
 
 describe("useHotkeyDisplay", () => {
@@ -30,7 +26,7 @@ describe("useHotkeyDisplay", () => {
     const { result } = renderHook(() => useHotkeyDisplay());
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-ctrl_r");
+      expect(result.current.hotkey).toBe("Ctrl (Right)");
     });
 
     expect(mockGetConfig).toHaveBeenCalled();
@@ -44,7 +40,7 @@ describe("useHotkeyDisplay", () => {
 
     const { result } = renderHook(() => useHotkeyDisplay());
 
-    expect(result.current.hotkey).toBe("Formatted-ctrl_r");
+    expect(result.current.hotkey).toBe("Ctrl (Right)");
   });
 
   it("returns default on config error", async () => {
@@ -57,15 +53,15 @@ describe("useHotkeyDisplay", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     });
 
-    // Should still have default hotkey (formatted through status.formatHotkey)
-    expect(result.current.hotkey).toBe("Formatted-ctrl_r");
+    // Should still have default hotkey (formatted through the shared display formatter)
+    expect(result.current.hotkey).toBe("Ctrl (Right)");
   });
 
   it("provides reload function", async () => {
     const { result } = renderHook(() => useHotkeyDisplay());
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-ctrl_r");
+      expect(result.current.hotkey).toBe("Ctrl (Right)");
     });
 
     // Update the mock to return different hotkey
@@ -77,7 +73,7 @@ describe("useHotkeyDisplay", () => {
     });
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-f12");
+      expect(result.current.hotkey).toBe("F12");
     });
   });
 
@@ -85,7 +81,7 @@ describe("useHotkeyDisplay", () => {
     const { result } = renderHook(() => useHotkeyDisplay());
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-ctrl_r");
+      expect(result.current.hotkey).toBe("Ctrl (Right)");
     });
 
     // Update config
@@ -97,7 +93,7 @@ describe("useHotkeyDisplay", () => {
     });
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-alt_r");
+      expect(result.current.hotkey).toBe("Alt (Right)");
     });
   });
 
@@ -126,7 +122,7 @@ describe("useHotkeyDisplay", () => {
     const { result } = renderHook(() => useHotkeyDisplay());
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-shift_l");
+      expect(result.current.hotkey).toBe("Shift (Left)");
     });
   });
 
@@ -134,7 +130,7 @@ describe("useHotkeyDisplay", () => {
     const { result } = renderHook(() => useHotkeyDisplay());
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-ctrl_r");
+      expect(result.current.hotkey).toBe("Ctrl (Right)");
     });
 
     mockGetConfig.mockResolvedValue({ hotkey: "f1" });
@@ -144,7 +140,7 @@ describe("useHotkeyDisplay", () => {
     });
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-f1");
+      expect(result.current.hotkey).toBe("F1");
     });
 
     mockGetConfig.mockResolvedValue({ hotkey: "f2" });
@@ -154,7 +150,7 @@ describe("useHotkeyDisplay", () => {
     });
 
     await waitFor(() => {
-      expect(result.current.hotkey).toBe("Formatted-f2");
+      expect(result.current.hotkey).toBe("F2");
     });
   });
 });

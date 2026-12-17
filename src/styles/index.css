@@ -127,6 +127,13 @@ button:disabled {
   cursor: not-allowed;
 }
 
+button.primary:disabled {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--fg-muted);
+  opacity: 1;
+}
+
 /* Inputs - terminal style */
 input,
 select,
@@ -639,6 +646,13 @@ textarea:focus-visible {
 .settings-setup-card-body {
   color: var(--fg-muted);
   font-size: var(--font-sm);
+}
+
+.settings-setup-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  margin-top: var(--spacing-xs);
 }
 
 /* History first-run guidance link. */

@@ -206,5 +206,9 @@ describe("OnboardingPage", () => {
       expect(locale.settings.hotkeyHoldMsDesc).toContain("{{hotkey}}");
       expect(locale.settings.hotkeyHoldMsDesc).not.toContain("AltGr");
     }
+    // RU hotkey names are localized (no English "Right/Left" leaks).
+    expect(ru.hotkeys.ctrl_r).toBe("Правый Ctrl");
+    expect(ru.hotkeys.alt_l).toBe("Левый Alt");
+    expect(en.hotkeys.ctrl_r).toBe("Ctrl (Right)");
   });
 });

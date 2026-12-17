@@ -2,7 +2,6 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { resetMocks, setupDefaultMocks } from "./mocks/tauri";
-import { _resetPlatformCache } from "../lib/constants";
 
 // Mock react-i18next — resolves keys to English translations for test assertions
 import en from "../i18n/locales/en.json";
@@ -55,7 +54,6 @@ afterEach(() => {
 // Reset mocks before each test
 beforeEach(() => {
   resetMocks();
-  _resetPlatformCache();
 });
 
 // =============================================================================

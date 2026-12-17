@@ -31,6 +31,8 @@ vi.mock("../../../bindings", () => ({
 }));
 
 import LlmPromptManager from "../LlmPromptManager";
+import en from "../../../i18n/locales/en.json";
+import ru from "../../../i18n/locales/ru.json";
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
 
@@ -113,7 +115,24 @@ describe("LlmPromptManager", () => {
       expect(screen.getByTestId("llm-prompt-create")).toBeTruthy(),
     );
     fireEvent.click(screen.getByTestId("llm-prompt-create"));
-    await waitFor(() => expect(createMock).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(createMock).toHaveBeenCalledWith(
+        expect.stringMatching(/^new_prompt_[a-z0-9]+$/),
+        en.settings.llmPromptDefaultName,
+        en.settings.llmPromptDefaultBody,
+      ),
+    );
+  });
+
+  it("has localized RU default prompt name and body", () => {
+    expect(ru.settings.llmPromptDefaultName).toBeTruthy();
+    expect(ru.settings.llmPromptDefaultBody).toBeTruthy();
+    expect(ru.settings.llmPromptDefaultName).not.toBe(
+      en.settings.llmPromptDefaultName,
+    );
+    expect(ru.settings.llmPromptDefaultBody).not.toBe(
+      en.settings.llmPromptDefaultBody,
+    );
   });
 
   it("clicking the delete button calls deleteLlmPrompt", async () => {

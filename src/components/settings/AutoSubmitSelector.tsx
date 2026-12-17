@@ -10,6 +10,7 @@
  * KISS: stateless wrapper over the standard {label, description, value,
  * onChange} contract used by the rest of the custom widgets.
  */
+import { useTranslation } from "react-i18next";
 import FieldWrapper, { useFieldControlId } from "./FieldWrapper";
 import { isMac } from "../../lib/platform";
 
@@ -33,7 +34,6 @@ export default function AutoSubmitSelector({
   value,
   onChange,
 }: AutoSubmitSelectorProps) {
-  const metaLabel = isMac() ? "Cmd+Enter" : "Super+Enter";
   const safeValue = isValidValue(value) ? value : "off";
 
   return (
@@ -41,7 +41,6 @@ export default function AutoSubmitSelector({
       <AutoSubmitControl
         label={label}
         safeValue={safeValue}
-        metaLabel={metaLabel}
         onChange={onChange}
       />
     </FieldWrapper>
@@ -52,15 +51,19 @@ export default function AutoSubmitSelector({
 function AutoSubmitControl({
   label,
   safeValue,
-  metaLabel,
   onChange,
 }: {
   label: string;
   safeValue: Value;
-  metaLabel: string;
   onChange: (value: string) => void;
 }) {
+  const { t } = useTranslation();
   const controlId = useFieldControlId();
+  const metaLabel = t(
+    isMac()
+      ? "settings.options.autoSubmitMetaMac"
+      : "settings.options.autoSubmitMetaSuper"
+  );
   return (
     <select
       id={controlId}
@@ -70,10 +73,12 @@ function AutoSubmitControl({
       aria-label={label}
       data-testid="auto-submit-select"
     >
-      <option value="off">Off (don't submit)</option>
-      <option value="enter">Enter</option>
+      <option value="off">{t("settings.options.autoSubmitOff")}</option>
+      <option value="enter">{t("settings.options.autoSubmitEnter")}</option>
       <option value="cmd_enter">{metaLabel}</option>
-      <option value="shift_enter">Shift+Enter</option>
+      <option value="shift_enter">
+        {t("settings.options.autoSubmitShiftEnter")}
+      </option>
     </select>
   );
 }

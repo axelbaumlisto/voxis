@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import AlwaysOnMicrophone from "../AlwaysOnMicrophone";
 import en from "../../../i18n/locales/en.json";
+import ru from "../../../i18n/locales/ru.json";
 
 function setPlatform(platform: string) {
   Object.defineProperty(navigator, "platform", {
@@ -23,6 +24,19 @@ describe("AlwaysOnMicrophone — macOS", () => {
       />,
     );
     expect(screen.getByTestId("always-on-microphone-toggle")).toBeTruthy();
+  });
+
+  it("renders the checkbox copy from i18n", () => {
+    render(
+      <AlwaysOnMicrophone
+        label="Always-on microphone"
+        value={false}
+        onChange={() => {}}
+      />,
+    );
+    expect(
+      screen.getByText(en.settings.alwaysOnMicrophoneToggle),
+    ).toBeTruthy();
   });
 
   it("hides the privacy warning while OFF", () => {
@@ -162,6 +176,13 @@ describe("AlwaysOnMicrophone — i18n", () => {
     expect(note.textContent).toContain(en.settings.alwaysOnMicrophonePrivacyBody);
     expect(note.textContent).toContain(en.settings.alwaysOnMicrophonePrivacyEmphasis);
     expect(note.textContent).toContain(en.settings.alwaysOnMicrophonePrivacyBattery);
+  });
+
+  it("has a localized RU checkbox label", () => {
+    expect(ru.settings.alwaysOnMicrophoneToggle).toBeTruthy();
+    expect(ru.settings.alwaysOnMicrophoneToggle).not.toBe(
+      en.settings.alwaysOnMicrophoneToggle
+    );
   });
 
   it("exposes the exact platform-unsupported reason via i18n en key", () => {

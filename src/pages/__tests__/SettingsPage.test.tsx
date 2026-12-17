@@ -1025,6 +1025,36 @@ describe("SettingsPage", () => {
       });
     });
 
+    it("Add Cloud API key switches to Cloud and focuses the API Key input", async () => {
+      await renderWithConfig({
+        ...mockConfig,
+        api_key: "",
+        active_provider: "local",
+        local_backend: "gigaam-v4-rnnt-int8",
+      });
+
+      fireEvent.click(screen.getByTestId("setup-add-cloud-key"));
+
+      await waitFor(() => {
+        const input = getFieldInput("API Key");
+        expect(document.activeElement).toBe(input);
+      });
+    });
+
+    it("Install a Local model switches to Local and focuses the import input", async () => {
+      await renderWithConfig({ ...mockConfig, api_key: "" });
+
+      fireEvent.click(screen.getByTestId("setup-install-local-model"));
+
+      await waitFor(() => {
+        const input = screen.getByTestId("local-models-import-input");
+        expect(document.activeElement).toBe(input);
+      });
+      expect(
+        screen.getByTestId("local-models-mode-local")
+      ).toHaveAttribute("aria-pressed", "true");
+    });
+
     it("does not show the setup card for a configured cloud profile", async () => {
       await renderWithConfig({ ...mockConfig, api_key: "gsk-existing" });
       expect(screen.queryByTestId("settings-setup-card")).not.toBeInTheDocument();

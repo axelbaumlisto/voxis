@@ -171,6 +171,20 @@ test.describe("Settings layout snapshots (mocked IPC)", () => {
         await expect(headings.nth(i)).toContainText(SECTION_TITLES[locale][i]);
       }
 
+      // Hotkey labels are platform-aware and localized: Cmd on macOS, Super
+      // elsewhere (EN/RU).
+      const isMac = await page.evaluate(() =>
+        navigator.platform.toLowerCase().includes("mac")
+      );
+      const hotkeyLabels = await page
+        .locator('[data-setting-key="hotkey"] select option')
+        .allTextContents();
+      const ru = locale === "ru";
+      const expectedSuper = isMac
+        ? (ru ? "Правый Cmd" : "Cmd (Right)")
+        : (ru ? "Правый Super" : "Super (Right)");
+      expect(hotkeyLabels).toContain(expectedSuper);
+
       // Save is visible and lives fully inside the viewport gutter (pinned
       // footer), including vertically.
       const viewport = page.viewportSize();

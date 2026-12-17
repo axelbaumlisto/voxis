@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import ProviderModal from "../ProviderModal";
 import type { LlmProvider } from "../../../lib/commands";
 import { handleShortcut, type ShortcutContext } from "../../../lib/keyboardShortcuts";
+import en from "../../../i18n/locales/en.json";
 
 describe("ProviderModal", () => {
   const mockOnClose = vi.fn();
@@ -53,7 +54,7 @@ describe("ProviderModal", () => {
         />
       );
 
-      const nameInput = screen.getByPlaceholderText("e.g., My Provider");
+      const nameInput = screen.getByPlaceholderText(en.settings.providerNamePlaceholder);
       expect(document.activeElement).toBe(nameInput);
     });
 
@@ -161,9 +162,9 @@ describe("ProviderModal", () => {
         />
       );
 
-      const nameInput = screen.getByPlaceholderText("e.g., My Provider");
+      const nameInput = screen.getByPlaceholderText(en.settings.providerNamePlaceholder);
       const urlInput = screen.getByPlaceholderText(
-        "https://api.example.com/v1/chat/completions"
+        en.settings.providerApiUrlPlaceholder
       );
 
       expect(nameInput).toHaveValue("");
@@ -215,7 +216,7 @@ describe("ProviderModal", () => {
         />
       );
 
-      const nameInput = screen.getByPlaceholderText("e.g., My Provider");
+      const nameInput = screen.getByPlaceholderText(en.settings.providerNamePlaceholder);
       fireEvent.change(nameInput, { target: { value: "Test Provider" } });
 
       const submitButton = screen.getByText("Add Provider");
@@ -236,9 +237,9 @@ describe("ProviderModal", () => {
         />
       );
 
-      const nameInput = screen.getByPlaceholderText("e.g., My Provider");
+      const nameInput = screen.getByPlaceholderText(en.settings.providerNamePlaceholder);
       const urlInput = screen.getByPlaceholderText(
-        "https://api.example.com/v1/chat/completions"
+        en.settings.providerApiUrlPlaceholder
       );
 
       fireEvent.change(nameInput, { target: { value: "Test" } });
@@ -264,9 +265,9 @@ describe("ProviderModal", () => {
         />
       );
 
-      const nameInput = screen.getByPlaceholderText("e.g., My Provider");
+      const nameInput = screen.getByPlaceholderText(en.settings.providerNamePlaceholder);
       const urlInput = screen.getByPlaceholderText(
-        "https://api.example.com/v1/chat/completions"
+        en.settings.providerApiUrlPlaceholder
       );
 
       fireEvent.change(nameInput, { target: { value: "Test" } });
@@ -292,9 +293,9 @@ describe("ProviderModal", () => {
         />
       );
 
-      const nameInput = screen.getByPlaceholderText("e.g., My Provider");
+      const nameInput = screen.getByPlaceholderText(en.settings.providerNamePlaceholder);
       const urlInput = screen.getByPlaceholderText(
-        "https://api.example.com/v1/chat/completions"
+        en.settings.providerApiUrlPlaceholder
       );
       const modelsTextarea = screen.getByPlaceholderText(/gpt-4:GPT-4/);
 
@@ -323,9 +324,9 @@ describe("ProviderModal", () => {
         />
       );
 
-      const nameInput = screen.getByPlaceholderText("e.g., My Provider");
+      const nameInput = screen.getByPlaceholderText(en.settings.providerNamePlaceholder);
       const urlInput = screen.getByPlaceholderText(
-        "https://api.example.com/v1/chat/completions"
+        en.settings.providerApiUrlPlaceholder
       );
       const modelsTextarea = screen.getByPlaceholderText(/gpt-4:GPT-4/);
 

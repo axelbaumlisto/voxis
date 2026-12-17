@@ -118,8 +118,8 @@ describe("Constants Validation", () => {
   });
 
   describe("getHotkeyOptions (dynamic)", () => {
-    // Note: platform() is mocked to return "macos" in test setup
-    // We test the behavior with the mocked platform
+    // jsdom has an empty navigator.platform in test setup, so the default
+    // host is treated as non-macOS; platform-aware tests override it below.
 
     it("returns an array of options", () => {
       const options = getHotkeyOptions();
@@ -137,7 +137,7 @@ describe("Constants Validation", () => {
       }
     });
 
-    it("includes Command keys on macOS (mocked)", () => {
+    it("includes Command keys", () => {
       const options = getHotkeyOptions();
       const superL = options.find(o => o.value === "super_l");
       const superR = options.find(o => o.value === "super_r");
@@ -146,16 +146,50 @@ describe("Constants Validation", () => {
       expect(superR).toBeDefined();
     });
 
-    it("uses macOS symbols on macOS (mocked)", () => {
+    it("uses the shared display labels that match the status bar", () => {
       const options = getHotkeyOptions();
 
-      const cmdL = options.find(o => o.value === "super_l");
+      const superL = options.find(o => o.value === "super_l");
       const altL = options.find(o => o.value === "alt_l");
-      const ctrlL = options.find(o => o.value === "ctrl_l");
+      const ctrlR = options.find(o => o.value === "ctrl_r");
 
-      expect(cmdL?.label).toContain("⌘");
-      expect(altL?.label).toContain("⌥");
-      expect(ctrlL?.label).toContain("⌃");
+      // Same wording as status.formatHotkey so select and status bar agree.
+      expect(superL?.label).toBe("Super (Left)");
+      expect(altL?.label).toBe("Alt (Left)");
+      expect(ctrlR?.label).toBe("Ctrl (Right)");
+    });
+
+    it("provides a localized labelKey for every option", () => {
+      for (const option of getHotkeyOptions()) {
+        expect(option.labelKey).toBe(`hotkeys.${option.value}`);
+      }
+    });
+
+    it("uses Cmd labels and hotkeys.mac.* keys on macOS", () => {
+      const original = navigator.platform;
+      Object.defineProperty(navigator, "platform", {
+        value: "MacIntel",
+        configurable: true,
+      });
+      try {
+        const options = getHotkeyOptions();
+        const superL = options.find(o => o.value === "super_l");
+        const superR = options.find(o => o.value === "super_r");
+        const ctrlR = options.find(o => o.value === "ctrl_r");
+
+        expect(superL?.label).toBe("Cmd (Left)");
+        expect(superR?.label).toBe("Cmd (Right)");
+        expect(superL?.labelKey).toBe("hotkeys.mac.super_l");
+        expect(superR?.labelKey).toBe("hotkeys.mac.super_r");
+        // Non-Super keys keep the shared platform-neutral keys.
+        expect(ctrlR?.label).toBe("Ctrl (Right)");
+        expect(ctrlR?.labelKey).toBe("hotkeys.ctrl_r");
+      } finally {
+        Object.defineProperty(navigator, "platform", {
+          value: original,
+          configurable: true,
+        });
+      }
     });
 
     it("includes function keys", () => {

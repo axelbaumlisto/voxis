@@ -109,14 +109,14 @@ export default function LlmPromptManager({
   };
 
   const onCreate = async () => {
-    const name = "New prompt";
+    const name = t("settings.llmPromptDefaultName");
     const id = genId(name);
     try {
       unwrapResult(
         await commands.createLlmPrompt(
           id,
           name,
-          "Fix grammar and punctuation in transcribed speech.",
+          t("settings.llmPromptDefaultBody"),
         ),
       );
       await refresh();

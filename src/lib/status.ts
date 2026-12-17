@@ -8,6 +8,7 @@
 
 import type { TFunction } from "i18next";
 import { describeError, getErrorMessage } from "./errors";
+import { isMac } from "./platform";
 
 export type RecordingState = "idle" | "recording" | "transcribing";
 
@@ -69,16 +70,48 @@ export function getStatusIcon(state: RecordingState, error: unknown): string {
 /**
  * Format hotkey string for display.
  * Converts backend format (ctrl_r, f12) to display format (Ctrl (Right), F12).
+ * On macOS the Super modifier is shown as Cmd (same naming as AutoSubmit).
  */
-export function formatHotkey(hotkeyStr: string): string {
+export function formatHotkey(hotkeyStr: string, mac = false): string {
   return hotkeyStr
     .replace(/_r$/i, " (Right)")
     .replace(/_l$/i, " (Left)")
     .replace(/^ctrl/i, "Ctrl")
     .replace(/^alt/i, "Alt")
     .replace(/^shift/i, "Shift")
-    .replace(/^super/i, "Super")
+    .replace(/^super/i, mac ? "Cmd" : "Super")
     .replace(/^f(\d+)$/i, "F$1");
+}
+
+/**
+ * i18n key for a hotkey label. Only the macOS Super labels have a platform
+ * override (`hotkeys.mac.*` = Cmd); every other key lives in `hotkeys.*`.
+ * Shared by formatHotkeyForDisplay and getHotkeyOptions so the status bar,
+ * onboarding and Settings select always resolve the same key.
+ */
+export function hotkeyLabelKey(hotkeyStr: string, mac: boolean): string {
+  const id = hotkeyStr.toLowerCase();
+  return mac && (id === "super_r" || id === "super_l")
+    ? `hotkeys.mac.${id}`
+    : `hotkeys.${id}`;
+}
+
+/**
+ * Localized hotkey display label (single source for Settings hotkey select,
+ * status bar, onboarding and the Hold threshold description). Falls back to
+ * the English formatter when a key or translator is unavailable.
+ */
+export function formatHotkeyForDisplay(
+  hotkeyStr: string,
+  t?: TFunction
+): string {
+  const mac = isMac();
+  if (t) {
+    const key = hotkeyLabelKey(hotkeyStr, mac);
+    const translated = t(key);
+    if (translated && translated !== key) return translated;
+  }
+  return formatHotkey(hotkeyStr, mac);
 }
 
 /**
