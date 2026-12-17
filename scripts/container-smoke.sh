@@ -15,7 +15,7 @@
 #   - cloud 401 localized error; auto-type own-window guard clipboard-only
 #   - history_enabled=false skips history
 #   - onboarding EN/RU + Skip marks first run complete
-#   - VAD legacy enabled=true/backend=none -> off; toggle -> threshold/silero
+#   - VAD legacy enabled=true/backend=none -> off; toggle ON -> enabled=true/backend=silero
 #   - Run onboarding again keeps config and opens onboarding
 #   - all Settings sections; in-app confirm dialogs (History/Dictionary/Local model)
 #   - local model import/verify/delete (tiny offline fixture; download SKIPped)
