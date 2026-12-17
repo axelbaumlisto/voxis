@@ -13,7 +13,7 @@ of scope for headless Chromium/Xvfb.
 | `e2e/helpers/tauriMock.ts` | Shared Tauri IPC mock base (`installTauriMock`) used by the settings/local-model E2E specs: config/models state, events, `invokeOverrides`, and handler extension. |
 | `e2e/fixtures/settingsMock.ts` | Settings-snapshot adapter over `installTauriMock` (deterministic locale/config/models, Cloud/Local, providers, prompts, themes, diagnostics). |
 | `scripts/container-smoke.sh` | Linux container gate: Arch/Debian + Xvfb + PulseAudio null-sink + TTS fixture WAV + xdotool, runs the real `voice` binary. Supports `--infra-only` for environments without a Linux binary. |
-| `research/ui-audit/snapshots/` | Generated layout-regression PNGs (`<locale>/section-*.png`, full-page collapsed-Advanced shot). Generated artifacts — not source. |
+| `research/ui-audit/snapshots/` | Committed golden PNG baselines (`<locale>/section-*.png`, full-page collapsed-Advanced shot) asserted pixel-for-pixel by `toHaveScreenshot` in `e2e/settings-snapshots.spec.ts`. Update intentionally with `--update-snapshots`. |
 | `research/ui-audit/container-smoke/` | Default container-smoke evidence dir (`run.log` + failure screenshots/OCR state). |
 | `research/ui-audit/manual-signoff/` | To be filled by the desktop-compositor sign-off run (checklist below). |
 
@@ -29,7 +29,7 @@ bunx playwright test e2e/settings-snapshots.spec.ts
   is simulated as macOS; viewport is fixed at 1280px; `prefers-reduced-motion`
   plus injected CSS disable transitions/animations and scrollbar-width
   differences; screenshots are element-scoped (no Layout clock).
-- Per locale (`en/`, `ru/`), writes 10 PNGs into `research/ui-audit/snapshots/`:
+- Per locale (`en/`, `ru/`), asserts 10 screenshots against committed golden PNGs in `research/ui-audit/snapshots/<locale>/` via Playwright's `expect(locator).toHaveScreenshot()` (baseline path configured in `playwright.config.ts`):
   - `section-transcription.png`, `section-recording-hotkey.png`,
     `section-output.png`, `section-overlay.png`, `section-history-privacy.png`,
     `section-advanced-about.png` (expanded) — configured Cloud baseline,
@@ -41,17 +41,34 @@ bunx playwright test e2e/settings-snapshots.spec.ts
     collapsed (baseline state)
 - Asserts all six section headings in the active locale, no horizontal overflow
   in the Settings body, Save button visible and fully inside the viewport
-  (x/y/width/height), and that every PNG exists, is non-empty, and has a valid
-  PNG signature. Native `<select>` popups, GTK folder picker, and overlay
-  transparency are not covered by this spec.
-- **Refreshing the checked-in PNGs:** this spec always captures and overwrites
-  `research/ui-audit/snapshots/<locale>/*.png` (no `SNAPSHOT_UPDATE` flag
-  needed). After an intentional Settings UI change, run the command above and
-  commit the updated PNGs together with the UI change. For a regression check,
-  run the same command and inspect `git diff --stat
-  research/ui-audit/snapshots` / `git diff -- research/ui-audit/snapshots`:
-  unexpected PNG changes are layout regressions. Run the spec twice to confirm
-  the captured hashes are stable before committing.
+  (x/y/width/height), and compares every capture pixel-wise against its
+  committed baseline (`animations: "disabled"`, `caret: "hide"`,
+  `threshold: 0.2`, `maxDiffPixelRatio: 0.01`). A layout, copy, or style
+  regression fails the test and writes `*-expected.png`, `*-actual.png`, and
+  `*-diff.png` artifacts under `test-results/` for inspection. Native `<select>`
+  popups, GTK folder picker, and overlay transparency are not covered by this
+  spec.
+- **Refreshing the checked-in PNG baselines (intentional UI change):**
+
+  ```bash
+  bunx playwright test e2e/settings-snapshots.spec.ts --update-snapshots
+  ```
+
+  Review `git diff --stat research/ui-audit/snapshots` (plus the images
+  themselves) and commit the updated PNGs together with the UI change. Passing
+  runs never overwrite baselines.
+- **Regression check:** run `bunx playwright test e2e/settings-snapshots.spec.ts`
+  with no flags. It compares against the committed PNGs and exits non-zero on
+  any diff beyond tolerance; inspect `test-results/` for the expected/actual/diff
+  images. Run it twice and confirm the snapshot hashes / `git status` are stable
+  before committing (a deliberate baseline change must fail the run).
+- **Cross-platform caveat:** baselines are rendered by headless Chromium on
+  macOS and the template deliberately omits a `{platform}` suffix. Font
+  rasterization/Chromium builds on Linux (e.g. CI/containers) or other OSes may
+  differ beyond `maxDiffPixelRatio`; generate/refresh baselines on the same
+  target platform (or add a platform suffix / run the check in a matching
+  container) instead of blindly updating. Do not refresh them to silence an
+  unrelated diff.
 - Determinism notes: keep the fixed viewport, locale seeding, reduced-motion
   CSS, and `settle()` double-rAF waits intact. The shared IPC harness lives in
   `e2e/helpers/tauriMock.ts`; `settingsMock.ts` only adds the snapshot fixtures.

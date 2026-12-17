@@ -16,6 +16,13 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   /* Reporter to use */
   reporter: "html",
+  /* Store golden screenshots in the checked-in UI audit baseline dir. */
+  expect: {
+    toHaveScreenshot: {
+      pathTemplate:
+        "{testDir}/../research/ui-audit/snapshots/{arg}{ext}",
+    },
+  },
   /* Shared settings for all the projects below */
   use: {
     /* Base URL to use in actions like `await page.goto('/')` */

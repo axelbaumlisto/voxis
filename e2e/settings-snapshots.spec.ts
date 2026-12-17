@@ -1,6 +1,4 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import fs from "node:fs";
-import path from "node:path";
 import {
   installSettingsMock,
   makeSettingsConfig,
@@ -16,20 +14,25 @@ import {
  * plan: Cloud vs Local provider, setup card (unconfigured), LLM collapsed vs
  * enabled, and Advanced collapsed vs expanded.
  *
+ * Pixel gate:
+ *   - every capture is an `expect(locator).toHaveScreenshot()` assertion
+ *     compared against the committed golden PNGs in
+ *     `research/ui-audit/snapshots/<locale>/` (path configured in
+ *     `playwright.config.ts`). A layout/copy/style change fails the test with
+ *     a Playwright diff (expected / actual / diff) in `test-results/`.
+ *   - tolerances: `maxDiffPixelRatio: 0.01`, `threshold: 0.2` (per-pixel YIQ
+ *     color delta), animations disabled, caret hidden, reduced motion.
+ *   - refresh baselines intentionally with `--update-snapshots` after an
+ *     intended UI change; see `research/ui-audit/README.md`.
+ *
  * Determinism:
  *   - fixed viewport (1280 wide) and simulated macOS OS plugin
  *   - locale seeded through localStorage before first paint
  *   - reduced motion + injected CSS disabling transitions/animations and
  *     scrollbar width differences
  *   - element-scoped screenshots exclude the Layout clock
- *   - screenshots are written to `research/ui-audit/snapshots/<locale>/`
- *     (generated artifacts; native OS widgets/popups are NOT covered).
- *
- * This spec always writes the PNGs (refreshing the checked-in layout refs).
- * See `research/ui-audit/README.md` for the documented refresh/diff flow.
+ *   - native OS widgets/popups are NOT covered.
  */
-
-const SNAPSHOT_DIR = path.resolve(process.cwd(), "research/ui-audit/snapshots");
 
 const SECTION_TITLES: Record<"en" | "ru", string[]> = {
   en: [
@@ -59,9 +62,12 @@ const SECTION_SLUGS = [
   "advanced-about",
 ] as const;
 
-const SHOT_OPTIONS = { animations: "disabled", caret: "hide" } as const;
-
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const SHOT_OPTIONS = {
+  animations: "disabled",
+  caret: "hide",
+  maxDiffPixelRatio: 0.01,
+  threshold: 0.2,
+} as const;
 
 const DETERMINISTIC_CSS = `
   *, *::before, *::after {
@@ -113,20 +119,14 @@ async function blurActive(page: Page) {
   await page.mouse.move(0, 0);
 }
 
-async function capture(locator: Locator, filePath: string) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+async function assertScreenshot(
+  locator: Locator,
+  snapshotName: ReadonlyArray<string>
+) {
   await locator.scrollIntoViewIfNeeded();
   await blurActive(locator.page());
   await settle(locator.page());
-  await locator.screenshot({ path: filePath, ...SHOT_OPTIONS });
-  // A screenshot must actually land on disk as a non-trivial PNG.
-  expect(fs.existsSync(filePath), `missing screenshot: ${filePath}`).toBe(true);
-  const bytes = fs.readFileSync(filePath);
-  expect(bytes.length, `empty screenshot: ${filePath}`).toBeGreaterThan(1_000);
-  expect(
-    bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC),
-    `not a PNG: ${filePath}`
-  ).toBe(true);
+  await expect(locator).toHaveScreenshot(snapshotName, SHOT_OPTIONS);
 }
 
 async function sectionByIndex(page: Page, index: number): Promise<Locator> {
@@ -159,7 +159,9 @@ test.describe("Settings layout snapshots (mocked IPC)", () => {
     test(`captures all sections and key states (${locale.toUpperCase()})`, async ({
       page,
     }) => {
-      const outDir = path.join(SNAPSHOT_DIR, locale);
+      // Array segments map to `<locale>/<file>.png` under the configured
+      // snapshotPathTemplate; a single string would flatten the slash.
+      const snapshotName = (file: string) => [locale, file] as const;
       await openSettingsBase(page, locale);
 
       // --- Baseline: all six section headings in the requested locale ---
@@ -188,7 +190,10 @@ test.describe("Settings layout snapshots (mocked IPC)", () => {
 
       // Full-page state at the desktop viewport: Advanced collapsed by default.
       await expect(page.locator('[data-setting-key="debug"]')).toHaveCount(0);
-      await capture(page.locator(".settings-page"), path.join(outDir, "settings-page-collapsed-advanced.png"));
+      await assertScreenshot(
+        page.locator(".settings-page"),
+        snapshotName("settings-page-collapsed-advanced.png")
+      );
 
       // Tall viewport so no section is clipped by the Settings scroll container
       // and every section element can be captured in full.
@@ -206,7 +211,10 @@ test.describe("Settings layout snapshots (mocked IPC)", () => {
           await expect(page.locator('[data-setting-key="debug"]')).toBeVisible();
           await settle(page);
         }
-        await capture(section, path.join(outDir, `section-${SECTION_SLUGS[i]}.png`));
+        await assertScreenshot(
+          section,
+          snapshotName(`section-${SECTION_SLUGS[i]}.png`)
+        );
       }
 
       // --- Output with LLM post-processing enabled (expanded card) ---
@@ -227,9 +235,9 @@ test.describe("Settings layout snapshots (mocked IPC)", () => {
         outputSection.locator('[data-setting-key="llm.prompts"]')
       ).toBeVisible();
       await settle(page);
-      await capture(
+      await assertScreenshot(
         outputSection,
-        path.join(outDir, "section-output-llm-enabled.png")
+        snapshotName("section-output-llm-enabled.png")
       );
 
       // --- Transcription with Local provider selected (local panel visible) ---
@@ -247,9 +255,9 @@ test.describe("Settings layout snapshots (mocked IPC)", () => {
         page.locator('[data-setting-key="api_key"]')
       ).toHaveCount(0);
       await settle(page);
-      await capture(
+      await assertScreenshot(
         transcriptionSection,
-        path.join(outDir, "section-transcription-local.png")
+        snapshotName("section-transcription-local.png")
       );
 
       // --- Transcription unconfigured: Cloud + empty API key -> setup card ---
@@ -260,9 +268,9 @@ test.describe("Settings layout snapshots (mocked IPC)", () => {
       await page.locator('[data-setting-key="api_key"] input').fill("");
       await expect(page.getByTestId("settings-setup-card")).toBeVisible();
       await settle(page);
-      await capture(
+      await assertScreenshot(
         transcriptionSection,
-        path.join(outDir, "section-transcription-unconfigured.png")
+        snapshotName("section-transcription-unconfigured.png")
       );
     });
   }
