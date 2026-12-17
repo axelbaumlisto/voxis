@@ -67,7 +67,6 @@ function LocalModelCard({
   const isInstalling = Boolean(downloadProgress) || isDownloading;
   const isVerified = status.status === "installed" && status.verified;
   const isBroken = status.status === "broken";
-  const inCatalog = model.in_catalog ?? model.is_builtin;
   const currentProgress =
     downloadProgress ??
     (isDownloading
@@ -268,7 +267,7 @@ function LocalModelCard({
               {t("settings.localModels.download")}
             </button>
           )}
-          {isBroken && inCatalog && (
+          {isBroken && model.in_catalog && (
             <button
               type="button"
               className="primary"

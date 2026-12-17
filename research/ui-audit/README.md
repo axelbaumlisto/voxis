@@ -226,6 +226,17 @@ caveats; one real app bug was fixed:
     with `cargo build --release --bin voice` in `rust:1.95-trixie`
     (`linux/arm64`), binary sha256
     `474af3c50b27c8f70e481b1dfb6e30813f329132d4a2e4ac715dfbac753c4d42`.
+  - **Shipped v0.3.1 release binary provenance:** the actual v0.3.1 Linux GUI
+    release artifact (`voxis-linux-x64-gui`, sha256
+    `623784d69bffe3e8cf3eab680eb6743b1a7ecf89f08b2d30e3cbac22b7170f59`) was
+    re-launched in-container and spot-checked in the round-5 review (code:
+    `reviews/round5/critic_code.md`; behavior:
+    `reviews/round5/critic_behavior.md`), and the full smoke gate was re-run
+    against it on `debian:trixie`: **PASS=53 FAIL=0 SKIP=5**
+    (`reviews/round5/smoke-release/run.log`). `autocutsel` is optional in
+    `scripts/container-smoke.sh` (missing from some Arch mirrors; the script
+    continues without it and clipboard persistence stays an honest SKIP under
+    Xvfb).
 - **Script/OCR fixes (no app change needed):**
   - Provider-mode local: the "API Key" check false-matched the setup-card
     sentence `add a Cloud API key or install a Local model`; now asserts

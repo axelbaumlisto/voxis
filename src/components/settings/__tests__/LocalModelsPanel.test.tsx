@@ -82,6 +82,7 @@ const whisperInstalled: LocalModelInfo = {
   },
   is_active: false,
   is_builtin: true,
+  in_catalog: true,
   update_available: false,
 };
 
@@ -1406,6 +1407,7 @@ describe("SettingsPage local-provider gating (PLAN §4.10)", () => {
       id: "remote-only-model",
       name: "Remote Only",
       is_builtin: false,
+      in_catalog: true,
       update_available: false,
     };
     let updated = false;
@@ -2351,6 +2353,7 @@ describe("LocalModelsProvider service + global indicator", () => {
       name: "URL Imported Model",
       size_bytes: 1_000,
       is_builtin: false,
+      in_catalog: false,
       status: {
         status: "installed",
         path: "/tmp/models/url-imported-model",

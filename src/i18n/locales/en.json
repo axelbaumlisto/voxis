@@ -179,6 +179,7 @@
     "model": "Model",
     "language": "Language",
     "apiUrlOverride": "Custom Endpoint URL",
+    "apiUrlOverridePlaceholder": "https://your-server/v1/audio/transcriptions",
     "apiUrlOverrideDesc": "Point transcription at any OpenAI-compatible endpoint, such as a self-hosted transcription server. Leave blank to use the default Groq endpoint.",
     "apiUrlOverrideInvalid": "Must be a valid http:// or https:// URL",
     "useLocalServerPreset": "Use Local Server (Self-Hosted)",
@@ -514,6 +515,12 @@
     "secureInputHolder": "macOS points at {{name}}, so check it first.",
     "secureInputHolderUnknown": "macOS doesn't say which app turned it on.",
     "secureInputDesc": "Secure Input protects password fields, and while it's on no app can see your keys. Finish or close any password or sign-in prompt — a browser tab with a login form is a common cause. If that doesn't help, lock your Mac and unlock it with your password rather than Touch ID. This notice disappears as soon as Secure Input is released."
+  },
+  "overlay": {
+    "dragGripMove": "Move overlay (hold to drag, double-click to reset)",
+    "dragGripReset": "Hold to drag · double-click to reset",
+    "dragGripResize": "Drag to resize · double-click to reset",
+    "dragGripResizeAria": "Resize overlay (square, {{min}}px minimum, double-click to reset)"
   },
   "nav": {
     "history": "History",

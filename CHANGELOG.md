@@ -1,3 +1,23 @@
+## Unreleased
+
+### Fixed
+- **Round-6 UI polish (T32).** Built-in LLM prompts are shown in the UI
+  language (English defaults seeded by the backend; edited prompts keep their
+  stored text), a modal on top of Settings (e.g. the prompt manager) owns
+  Escape instead of stacking the unsaved-changes dialog, the footer Escape
+  hint truthfully reads `Hide` with a tray and `Quit` without one, the pinned
+  Settings header has a soft scroll-edge fade, and the onboarding microphone
+  body no longer tells non-macOS users to grant macOS permissions.
+- **Round-6 cleanup (T33).** Overlay drag/resize grip labels and tooltips are
+  localized (EN/RU); `RecordingError` is the structured `AppErrorPayload`
+  (single `parseAppError` decoder; dead `normalizeError` shim removed);
+  `LocalModelInfo.in_catalog` is required with no `is_builtin` fallback;
+  Rust `setup::window::events` constants mirror the TS `APP_EVENTS` table
+  with a parity test; `window.rs` listener registration shares one
+  `listen_with_state` helper; `api_url_override` placeholder is localized and
+  registry tests assert every non-numeric input/password placeholder has a
+  `placeholderKey`; container-smoke treats `autocutsel` as optional on Arch.
+
 ## v0.3.1 (Voxis desktop)
 
 ### Fixed
@@ -12,7 +32,7 @@
   version mock and snapshots refreshed to 0.3.0 baseline.
 - **Docs**: settings documentation (EN/RU) and README/self-hosted/local-models
   guides updated for the six-section Settings layout and Custom Endpoint URL;
-  Homebrew formula synced to released 0.3.0 artifacts.
+  Homebrew formula synced to released v0.3.1 artifacts.
 
 ## v0.3.0 (Voxis desktop)
 

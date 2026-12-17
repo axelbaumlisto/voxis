@@ -25,7 +25,7 @@ async function setError(result: { current: ReturnType<typeof useRecording> }) {
   await act(async () => {
     emitEvent("error", "stale error");
   });
-  expect(result.current.error).toBe("stale error");
+  expect(result.current.error).toEqual({ code: "unknown", detail: "stale error" });
 }
 
 describe("error lifecycle / stale clearing", () => {
@@ -69,7 +69,7 @@ describe("error lifecycle / stale clearing", () => {
       emitEvent("state-changed", "transcribing");
     });
 
-    expect(result.current.error).toBe("stale error");
+    expect(result.current.error).toEqual({ code: "unknown", detail: "stale error" });
   });
 
   it("clears an error on transcription, config-changed, config-saved, focus and clearError()", async () => {

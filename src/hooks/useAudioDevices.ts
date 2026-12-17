@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { listAudioDevices, AudioDevice } from "../lib/commands";
 import { SettingOption } from "../lib/settingsRegistry";
-import { normalizeError } from "../lib/errors";
+import { parseAppError, type AppErrorPayload } from "../lib/errors";
 
 /**
  * Hook for loading and managing audio devices.
@@ -12,16 +12,16 @@ export function useAudioDevices(currentDevice: string | undefined) {
   const { t } = useTranslation();
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
+  const [error, setError] = useState<AppErrorPayload | null>(null);
 
   useEffect(() => {
     listAudioDevices()
       .then((devs) => setDevices(devs ?? []))
       .catch((err) => {
         console.error("Failed to load audio devices:", err);
-        // Keep the structured payload (normalizeError preserves it) so the
-        // UI can localize the same `no_audio_device` copy as onboarding.
-        setError(normalizeError(err));
+        // Keep the structured payload so the UI can localize the same
+        // `no_audio_device` copy as onboarding.
+        setError(parseAppError(err));
         // Graceful fallback - show only "Default" option when permission denied
         setDevices([]);
       })

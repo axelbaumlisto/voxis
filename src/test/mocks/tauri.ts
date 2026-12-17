@@ -138,6 +138,7 @@ export const mockLocalModels: LocalModelInfo[] = [
     status: { status: "not_installed" },
     is_active: false,
     is_builtin: true,
+    in_catalog: true,
     update_available: false,
   },
   {
@@ -150,6 +151,7 @@ export const mockLocalModels: LocalModelInfo[] = [
     status: { status: "not_installed" },
     is_active: false,
     is_builtin: true,
+    in_catalog: true,
     update_available: false,
   },
 ];

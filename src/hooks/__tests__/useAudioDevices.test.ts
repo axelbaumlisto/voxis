@@ -158,7 +158,10 @@ describe("useAudioDevices", () => {
       expect(result.current.options).toEqual([{ label: "Default", value: "default" }]);
       expect(result.current.devices).toEqual([]);
       // Error is surfaced via state (not console-only) so the UI can render it
-      expect(result.current.error).toBe("Failed to list devices");
+      expect(result.current.error).toEqual({
+        code: "unknown",
+        detail: "Failed to list devices",
+      });
 
       consoleSpy.mockRestore();
     });

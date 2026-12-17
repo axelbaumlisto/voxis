@@ -15,6 +15,10 @@
 import { useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
+import { listen } from "@tauri-apps/api/event";
+import i18n from "./i18n";
+import { APP_EVENTS } from "./lib/events";
 import { useOverlayState } from "./hooks/useOverlayState";
 import ThemeHost from "./theme-engine/ThemeHost";
 import { fetchThemeModule } from "./theme-engine/fetchModule";
@@ -47,7 +51,36 @@ const SLOP_PX = 6;
 type Point = { x: number; y: number };
 type GripProps = { onActive: (on: boolean) => void };
 
+/**
+ * Keep the overlay locale in sync with Settings. The overlay is a separate
+ * webview: initial load reads the cached language from localStorage via
+ * `./i18n`, and this listener updates it live when the user switches language
+ * in an already-open Settings window.
+ */
+function useOverlayLanguage(): void {
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen<string>(APP_EVENTS.uiLanguageChanged, (event) => {
+      const tag = typeof event.payload === "string" ? event.payload : "";
+      if (tag) void i18n.changeLanguage(tag);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // Non-Tauri environment (tests/harness): i18n stays on the detected locale.
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+}
+
 function DragGrip({ onActive }: GripProps) {
+  const { t } = useTranslation();
   // `armed` (not merely pressed) switches to the grabbing style.
   const [armed, setArmed] = useState(false);
   const base = useRef<Point | null>(null); // window top-left at press
@@ -97,8 +130,8 @@ function DragGrip({ onActive }: GripProps) {
     <div
       data-testid="overlay-drag-grip"
       className={`drag-grip${armed ? " dragging" : ""}`}
-      aria-label="Move overlay (hold to drag, double-click to reset)"
-      title="Hold to drag · double-click to reset"
+      aria-label={t("overlay.dragGripMove")}
+      title={t("overlay.dragGripReset")}
       {...handlers}
     >
       ✛
@@ -116,6 +149,7 @@ function DragGrip({ onActive }: GripProps) {
  * to the theme's footprint. The overlay stays SQUARE (`overlay/resize.ts`).
  */
 function ResizeGrip({ onActive }: GripProps) {
+  const { t } = useTranslation();
   // Start edge = the window's own logical size (the webview fills it exactly),
   // so no IPC round-trip is needed before the first frame.
   const startEdge = useRef(0);
@@ -149,8 +183,8 @@ function ResizeGrip({ onActive }: GripProps) {
     <div
       data-testid="overlay-resize-grip"
       className="resize-grip"
-      aria-label={`Resize overlay (square, ${MIN_OVERLAY_EDGE}px minimum, double-click to reset)`}
-      title="Drag to resize · double-click to reset"
+      aria-label={t("overlay.dragGripResizeAria", { min: MIN_OVERLAY_EDGE })}
+      title={t("overlay.dragGripResize")}
       {...handlers}
     />
   );
@@ -159,6 +193,7 @@ function ResizeGrip({ onActive }: GripProps) {
 type ActiveGesture = "move" | "resize" | null;
 
 export function OverlayApp() {
+  useOverlayLanguage();
   const snapshot = useOverlayState();
   // Which grip gesture is running. Any gesture pins the hover handles; only a
   // RESIZE shows the square outline (an orb fills the window edge to edge, so

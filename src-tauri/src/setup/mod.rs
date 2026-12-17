@@ -27,7 +27,7 @@ pub fn init_x11_threads() {
     logging::init_x11_threads();
     crate::diagnostics::breadcrumbs::sites::x11_threads_done();
 }
-pub use window::{handle_window_event, request_quit, show_main_window};
+pub use window::{events, handle_window_event, request_quit, show_main_window};
 
 /// Report a fallible tray setup result without aborting application setup.
 ///

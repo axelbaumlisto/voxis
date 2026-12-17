@@ -766,3 +766,56 @@ fn test_capabilities_allow_window_hide() {
         "capabilities/default.json must grant core:window:allow-hide"
     );
 }
+
+#[test]
+fn event_names_match_frontend_app_events() {
+    use crate::setup::events;
+
+    const RUST_EVENTS: &[&str] = &[
+        events::SETTINGS_DIRTY_CHANGED,
+        events::CLOSE_REQUESTED,
+        events::QUIT_REQUESTED,
+        events::CLOSE_REQUEST_ACK,
+        events::EXIT_CONFIRMED,
+        events::EXIT_CANCELLED,
+        events::LLM_ENABLED_CHANGED,
+        events::UI_LANGUAGE_CHANGED,
+    ];
+    let ts = include_str!("../../../src/lib/events.ts");
+
+    // Every Rust constant must be present in the frontend APP_EVENTS table.
+    for name in RUST_EVENTS {
+        assert!(
+            ts.contains(&format!("\"{name}\"")),
+            "Rust event constant '{name}' is missing from src/lib/events.ts"
+        );
+    }
+
+    // Every string value in the frontend APP_EVENTS table must have a Rust
+    // constant (reverse drift check — parse `key: "value"` lines of the table
+    // only; no `//` stripping because the values contain `app://`).
+    let table_start = ts.find("export const APP_EVENTS").expect("APP_EVENTS table");
+    let table = &ts[table_start..];
+    let table_end = table.find("} as const").expect("APP_EVENTS end");
+    let ts_values: Vec<String> = table[..table_end]
+        .lines()
+        .filter_map(|line| {
+            let (_, value) = line.trim().split_once(": \"")?;
+            let value = value.split('\"').next()?;
+            Some(value.to_string())
+        })
+        .collect();
+    assert_eq!(
+        ts_values.len(),
+        RUST_EVENTS.len(),
+        "src/lib/events.ts has {} event names, Rust has {}: {ts_values:?}",
+        ts_values.len(),
+        RUST_EVENTS.len()
+    );
+    for value in &ts_values {
+        assert!(
+            RUST_EVENTS.contains(&value.as_str()),
+            "frontend event '{value}' has no Rust constant in setup::window::events"
+        );
+    }
+}

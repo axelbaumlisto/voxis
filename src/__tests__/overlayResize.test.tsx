@@ -36,6 +36,22 @@ describe("overlay shell — corner resize", () => {
     expect(frame.className).not.toContain("visible");
   });
 
+  it("grip aria-labels/titles resolve from i18n keys, not hardcoded English", () => {
+    render(<OverlayApp />);
+    const drag = screen.getByTestId("overlay-drag-grip");
+    const resize = screen.getByTestId("overlay-resize-grip");
+    expect(drag.getAttribute("aria-label")).toBe(
+      "Move overlay (hold to drag, double-click to reset)"
+    );
+    expect(drag.getAttribute("title")).toBe("Hold to drag · double-click to reset");
+    expect(resize.getAttribute("aria-label")).toBe(
+      "Resize overlay (square, 56px minimum, double-click to reset)"
+    );
+    expect(resize.getAttribute("title")).toBe(
+      "Drag to resize · double-click to reset"
+    );
+  });
+
   it("a resize drag shows the frame, asks the host to resize, and persists the edge on release", async () => {
     render(<OverlayApp />);
     const grip = screen.getByTestId("overlay-resize-grip");

@@ -24,6 +24,7 @@ interface MockModel {
     | { status: "downloading"; bytes: number; total: number };
   is_active: boolean;
   is_builtin: boolean;
+  in_catalog: boolean;
   update_available: boolean;
 }
 
@@ -60,6 +61,7 @@ const gigaamNotInstalled: MockModel = {
   status: { status: "not_installed" },
   is_active: false,
   is_builtin: true,
+  in_catalog: true,
   update_available: false,
 };
 
@@ -88,6 +90,7 @@ const whisperInstalledActive: MockModel = {
   },
   is_active: true,
   is_builtin: true,
+  in_catalog: true,
   update_available: false,
 };
 

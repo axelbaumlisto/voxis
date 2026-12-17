@@ -124,6 +124,10 @@ export interface SettingDefinition {
   options?: SettingOption[];
   /** Dynamic options function (called at render time). */
   getOptions?: (ctx?: SettingsGatingContext) => SettingOption[];
+  /**
+   * @deprecated English fallback only; the UI renders `placeholderKey` when
+   * present (localized input/password fields must set `placeholderKey`).
+   */
   placeholder?: string;
   /** Optional i18n key for the placeholder, resolved at render time. */
   placeholderKey?: string;
@@ -200,7 +204,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.apiKey",
     widgetType: "password",
     section: "Transcription",
-    placeholder: "Enter API key",
+    placeholder: "Enter API key", // @deprecated English fallback; UI uses placeholderKey
     placeholderKey: "settings.apiKeyPlaceholder",
   },
   {
@@ -252,6 +256,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     widgetType: "input",
     section: "Transcription",
     placeholder: "https://your-server/v1/audio/transcriptions",
+    placeholderKey: "settings.apiUrlOverridePlaceholder",
     description:
       "Point transcription at any OpenAI-compatible endpoint, such as a self-hosted transcription server. Leave blank to use the default Groq endpoint.",
     descriptionKey: "settings.apiUrlOverrideDesc",
@@ -386,7 +391,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     labelKey: "settings.llmApiKey",
     widgetType: "password",
     section: "Output",
-    placeholder: "Required for LLM post-processing",
+    placeholder: "Required for LLM post-processing", // @deprecated English fallback; UI uses placeholderKey
     placeholderKey: "settings.llmApiKeyPlaceholder",
     description:
       "Required for LLM post-processing. If left empty, only dictionary suggestion generation falls back to your main transcription API key.",

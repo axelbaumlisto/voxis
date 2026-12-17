@@ -37,6 +37,7 @@ export const SNAPSHOT_LOCAL_MODELS = [
     },
     is_active: true,
     is_builtin: true,
+    in_catalog: true,
     update_available: false,
   },
   {
@@ -54,6 +55,7 @@ export const SNAPSHOT_LOCAL_MODELS = [
     },
     is_active: false,
     is_builtin: true,
+    in_catalog: true,
     update_available: false,
   },
 ];

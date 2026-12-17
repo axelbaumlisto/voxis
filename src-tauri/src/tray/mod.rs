@@ -452,7 +452,7 @@ fn toggle_postprocess(app: &AppHandle) {
             // Sync any mounted Settings UI + runtime listeners. The
             // `config-changed` listener in setup/window.rs rebuilds the tray
             // menu check state once (no duplicate refresh here).
-            let _ = app.emit("llm-enabled-changed", enabled);
+            let _ = app.emit(crate::setup::events::LLM_ENABLED_CHANGED, enabled);
             let _ = app.emit("config-changed", ());
         }
         Err(e) => tracing::warn!("failed to toggle post-processing: {e}"),

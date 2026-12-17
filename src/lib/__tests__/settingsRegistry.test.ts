@@ -213,6 +213,21 @@ describe("settingsRegistry.ts", () => {
       const withPlaceholder = inputSettings.filter((s) => s.placeholder);
       expect(withPlaceholder.length).toBeGreaterThan(0);
     });
+
+    it("every non-numeric input/password placeholder is localized via placeholderKey", () => {
+      const freeText = SETTINGS_REGISTRY.filter(
+        (s) =>
+          (s.widgetType === "input" || s.widgetType === "password") &&
+          !s.numeric &&
+          s.placeholder
+      );
+      expect(freeText.length).toBeGreaterThan(0);
+      for (const setting of freeText) {
+        expect(setting.placeholderKey, `${setting.key} needs placeholderKey`).toBeTruthy();
+        expect(resolveI18nKey(setting.placeholderKey!, en), `${setting.key} en`).toBeTruthy();
+        expect(resolveI18nKey(setting.placeholderKey!, ru), `${setting.key} ru`).toBeTruthy();
+      }
+    });
   });
 
   // ===========================================================================
@@ -852,6 +867,7 @@ describe("settingsRegistry.ts", () => {
       status: { status: "installed", path: "/tmp/models/gigaam", size: 247_000_000 },
       is_active: true,
       is_builtin: true,
+      in_catalog: true,
       ...overrides,
     });
 

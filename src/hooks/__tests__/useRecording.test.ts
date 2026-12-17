@@ -107,7 +107,7 @@ describe("useRecording", () => {
     await act(async () => {
       emitEvent("error", "Some error");
     });
-    expect(result.current.error).toBe("Some error");
+    expect(result.current.error).toEqual({ code: "unknown", detail: "Some error" });
 
     // Then receive transcription
     await act(async () => {
@@ -125,7 +125,10 @@ describe("useRecording", () => {
       emitEvent("error", "No audio devices available");
     });
 
-    expect(result.current.error).toBe("No audio devices available");
+    expect(result.current.error).toEqual({
+      code: "unknown",
+      detail: "No audio devices available",
+    });
   });
 
   it("sets error when start() fails", async () => {
@@ -137,7 +140,10 @@ describe("useRecording", () => {
       await result.current.start();
     });
 
-    expect(result.current.error).toBe("Failed to start recording");
+    expect(result.current.error).toEqual({
+      code: "unknown",
+      detail: "Failed to start recording",
+    });
   });
 
   it("sets error when stop() fails", async () => {
@@ -149,7 +155,10 @@ describe("useRecording", () => {
       await result.current.stop();
     });
 
-    expect(result.current.error).toBe("Failed to stop recording");
+    expect(result.current.error).toEqual({
+      code: "unknown",
+      detail: "Failed to stop recording",
+    });
   });
 
   it("toggle calls start when state is idle", async () => {
@@ -210,7 +219,7 @@ describe("useRecording", () => {
     await act(async () => {
       emitEvent("error", "Previous error");
     });
-    expect(result.current.error).toBe("Previous error");
+    expect(result.current.error).toEqual({ code: "unknown", detail: "Previous error" });
 
     // Call start
     await act(async () => {

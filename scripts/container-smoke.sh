@@ -242,8 +242,14 @@ install_packages() {
       alsa-lib alsa-plugins alsa-utils dbus \
       xorg-server-xvfb xorg-xwininfo xdotool imagemagick \
       tesseract tesseract-data-eng tesseract-data-rus \
-      sqlite python ttf-dejavu curl xclip autocutsel xdg-utils \
+      sqlite python ttf-dejavu curl xclip xdg-utils \
       pulseaudio espeak-ng >/dev/null
+    # autocutsel is optional (clipboard persistence is an honest SKIP under
+    # Xvfb anyway) and not packaged in every Arch repo/mirror — never abort
+    # setup_deps over it; the Xvfb startup below starts it only if present.
+    if ! pacman -S --noconfirm --needed --disable-sandbox autocutsel >/dev/null 2>&1; then
+      echo "Note: autocutsel unavailable on this Arch mirror; continuing without it (clipboard persistence SKIP)"
+    fi
   elif command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
@@ -257,7 +263,10 @@ install_packages() {
       tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus \
       pulseaudio pulseaudio-utils libasound2-plugins alsa-utils \
       dbus libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libsoup-3.0-0 \
-      xclip xdg-utils espeak-ng locales autocutsel "${libs[@]}" >/dev/null
+      xclip xdg-utils espeak-ng locales "${libs[@]}" >/dev/null
+    # autocutsel is optional (see Arch branch above).
+    apt-get install -y --no-install-recommends -qq autocutsel >/dev/null 2>&1 \
+      || echo "Note: autocutsel unavailable via apt; continuing without it (clipboard persistence SKIP)"
   else
     echo "Unsupported container distro (need pacman or apt-get)" >&2
     exit 2

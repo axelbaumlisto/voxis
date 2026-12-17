@@ -65,6 +65,7 @@ The Local panel manages models that run inside the app process via embedded sher
 - Enabled (`overlay.enabled`): canonical on/off; on persists `overlay.backend=webview`, off persists `none`. Legacy backend strings still read as on.
 - Position (default bottom-center): bottom-left, bottom-right, bottom-center, top-left, top-right, top-center, center, left-center, or right-center.
 - Margin (`overlay.margin`) in pixels and theme (default `metaballs3d`).
+- Overlay drag/resize grip labels and tooltips follow the UI language (EN/RU).
 - The overlay window is hidden while idle, shows a state surface (text + icon + color) while recording/transcribing/queued, is click-through while visible (except theme preview, which is interactive so drag/resize grips work), and honors `prefers-reduced-motion` (static frame for animated themes). Theme preview hides the idle window again when you leave Settings.
 - Legacy `overlay.size` and `overlay.audio_boost` are stored for compatibility only — not UI controls, no runtime effect.
 

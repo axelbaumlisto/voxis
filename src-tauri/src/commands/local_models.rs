@@ -83,9 +83,7 @@ pub struct LocalModelInfo {
     pub is_active: bool,
     pub is_builtin: bool,
     /// True when this id exists in the merged catalog (builtin or cached
-    /// remote); optional in TS for compatibility with older fixtures.
-    #[specta(optional)]
-    #[serde(default)]
+    /// remote).
     pub in_catalog: bool,
     /// True when the merged catalog has a newer remote manifest for this id
     /// than the installed version (or the builtin catalog when not installed).

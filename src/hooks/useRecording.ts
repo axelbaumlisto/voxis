@@ -1,12 +1,12 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getAudioLevel } from "../lib/commands";
-import { normalizeError, type AppErrorPayload } from "../lib/errors";
+import { parseAppError, type AppErrorPayload } from "../lib/errors";
 import { useTauriEvent } from "./useTauriEvent";
 
 export type RecordingState = "idle" | "recording" | "transcribing" | "error";
 
-export type RecordingError = string | AppErrorPayload | null;
+export type RecordingError = AppErrorPayload | null;
 
 export interface UseRecordingResult {
   state: RecordingState;
@@ -81,7 +81,7 @@ export function useRecording(): UseRecordingResult {
   });
 
   useTauriEvent<unknown>("error", (errorPayload) => {
-    setError(normalizeError(errorPayload));
+    setError(parseAppError(errorPayload));
   });
 
   // Stale error clearing: provider/model switches save config and emit
@@ -113,7 +113,7 @@ export function useRecording(): UseRecordingResult {
       setError(null);
       await invoke("manual_start_recording");
     } catch (err) {
-      setError(normalizeError(err));
+      setError(parseAppError(err));
     }
   }, []);
 
@@ -122,7 +122,7 @@ export function useRecording(): UseRecordingResult {
     try {
       await invoke("manual_stop_recording");
     } catch (err) {
-      setError(normalizeError(err));
+      setError(parseAppError(err));
     }
   }, []);
 

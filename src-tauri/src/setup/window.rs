@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::{App, AppHandle, Emitter, Listener, Manager, Window, WindowEvent};
+use tauri::{App, AppHandle, Emitter, Event, Listener, Manager, Window, WindowEvent};
 
 use crate::OrchestratorState;
 
@@ -13,6 +13,29 @@ use super::overlay;
 /// frontend acknowledges, the hang timer is disarmed and the user may take as
 /// long as they want with the unsaved-changes dialog.
 pub const DIRTY_CLOSE_ACK_TIMEOUT: Duration = Duration::from_millis(4000);
+
+/// Wire event names shared with the frontend `APP_EVENTS` table
+/// (`src/lib/events.ts`). The parity test
+/// `event_names_match_frontend_app_events` in `setup/tests.rs` keeps the two
+/// sides from drifting (a typo would silently break the close/quit guard).
+pub mod events {
+    /// SettingsPage -> Rust: whether the form has unsaved changes.
+    pub const SETTINGS_DIRTY_CHANGED: &str = "settings-dirty-changed";
+    /// Rust -> SettingsPage: guarded window close request (payload: request id).
+    pub const CLOSE_REQUESTED: &str = "app://close-requested";
+    /// Rust -> SettingsPage: guarded explicit quit request (payload: request id).
+    pub const QUIT_REQUESTED: &str = "app://quit-requested";
+    /// SettingsPage -> Rust: request token acknowledged (disarms hang timer).
+    pub const CLOSE_REQUEST_ACK: &str = "app://close-request-ack";
+    /// SettingsPage -> Rust: user confirmed discarding edits / exiting.
+    pub const EXIT_CONFIRMED: &str = "app://exit-confirmed";
+    /// SettingsPage -> Rust: user cancelled or page unmounted before exiting.
+    pub const EXIT_CANCELLED: &str = "app://exit-cancelled";
+    /// Rust -> SettingsPage: LLM toggle changed from the tray menu.
+    pub const LLM_ENABLED_CHANGED: &str = "llm-enabled-changed";
+    /// SettingsPage -> Rust: UI language changed (tray menu/tooltip rebuild).
+    pub const UI_LANGUAGE_CHANGED: &str = "ui-language-changed";
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingExit {
@@ -272,10 +295,12 @@ pub fn request_quit(app: &AppHandle) {
             // in-page confirm dialog is actually visible.
             show_main_window(app);
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.emit("app://quit-requested", id);
+                let _ = window.emit(events::QUIT_REQUESTED, id);
             }
             spawn_pending_timeout(app, id);
         }
+        // `begin_quit_request` only yields ForceQuit; ForceClose is listed
+        // for exhaustiveness — both mean the user already confirmed.
         RequestDecision::ForceQuit | RequestDecision::ForceClose => super::quit_app(app),
     }
 }
@@ -285,57 +310,56 @@ pub fn request_quit(app: &AppHandle) {
 pub fn wire_window_events(app: &App) {
     app.manage(SettingsDirtyState::default());
 
-    let handle = app.handle().clone();
-    app.listen("settings-dirty-changed", move |event| {
-        if let Some(state) = handle.try_state::<SettingsDirtyState>() {
-            let dirty = serde_json::from_str::<bool>(event.payload()).unwrap_or(false);
-            state.set(dirty);
-        }
+    listen_with_state(app, events::SETTINGS_DIRTY_CHANGED, |_, state, event| {
+        let dirty = serde_json::from_str::<bool>(event.payload()).unwrap_or(false);
+        state.set(dirty);
     });
 
-    let handle = app.handle().clone();
-    app.listen("app://close-request-ack", move |event| {
-        if let Some(state) = handle.try_state::<SettingsDirtyState>() {
-            let id = serde_json::from_str::<u64>(event.payload()).unwrap_or(0);
-            state.acknowledge(id);
-        }
+    listen_with_state(app, events::CLOSE_REQUEST_ACK, |_, state, event| {
+        let id = serde_json::from_str::<u64>(event.payload()).unwrap_or(0);
+        state.acknowledge(id);
     });
 
-    let handle = app.handle().clone();
-    app.listen("app://exit-confirmed", move |_event| {
-        let Some(state) = handle.try_state::<SettingsDirtyState>() else {
-            return;
-        };
+    listen_with_state(app, events::EXIT_CONFIRMED, |handle, state, _| {
         // `take_pending` checks None too; ignore unsolicited confirmations.
         if let Some(action) = state.take_pending() {
-            complete_exit(&handle, action);
+            complete_exit(handle, action);
         }
     });
 
-    let handle = app.handle().clone();
-    app.listen("app://exit-cancelled", move |_event| {
-        if let Some(state) = handle.try_state::<SettingsDirtyState>() {
-            state.clear_pending();
-        }
+    listen_with_state(app, events::EXIT_CANCELLED, |_, state, _| {
+        state.clear_pending();
     });
 
-    let handle = app.handle().clone();
-    app.listen("ui-language-changed", move |event| {
+    listen_with_state(app, events::UI_LANGUAGE_CHANGED, |handle, _, event| {
         let tag = serde_json::from_str::<String>(event.payload())
             .unwrap_or_else(|_| event.payload().trim_matches('"').to_string());
-        crate::tray::apply_locale(&handle, &tag);
+        crate::tray::apply_locale(handle, &tag);
     });
 
     // Keep the tray menu in sync with settings and history updates (LLM
     // post-processing check state, Copy Last Message enabled state).
-    let handle = app.handle().clone();
-    app.listen("config-changed", move |_event| {
-        crate::tray::refresh_menu(&handle);
+    listen_with_state(app, "config-changed", |handle, _, _| {
+        crate::tray::refresh_menu(handle);
     });
 
+    listen_with_state(app, "history-updated", |handle, _, _| {
+        crate::tray::refresh_menu(handle);
+    });
+}
+
+/// Register `handler` for `event` with the managed [`SettingsDirtyState`]
+/// resolved on each delivery (DRY for the close/quit contract listeners).
+/// Deliveries without managed state are ignored.
+fn listen_with_state<F>(app: &App, event: &str, handler: F)
+where
+    F: Fn(&AppHandle, &SettingsDirtyState, &Event) + Send + 'static,
+{
     let handle = app.handle().clone();
-    app.listen("history-updated", move |_event| {
-        crate::tray::refresh_menu(&handle);
+    app.listen(event, move |event| {
+        if let Some(state) = handle.try_state::<SettingsDirtyState>() {
+            handler(&handle, state.inner(), &event);
+        }
     });
 }
 
@@ -365,11 +389,13 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                         .unwrap_or(RequestDecision::ForceClose);
                     match decision {
                         RequestDecision::AskFrontend(id) => {
-                            let _ = window.emit("app://close-requested", id);
+                            let _ = window.emit(events::CLOSE_REQUESTED, id);
                             spawn_pending_timeout(app, id);
                         }
                         // Second CloseRequested while guarded (or missing
                         // state): force the normal tray/quit close path.
+                        // (`begin_close_request` only yields ForceClose;
+                        // ForceQuit is listed for exhaustiveness.)
                         RequestDecision::ForceClose | RequestDecision::ForceQuit => {
                             if let Some(state) = app.try_state::<SettingsDirtyState>() {
                                 state.clear_pending();
