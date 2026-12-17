@@ -15,7 +15,7 @@ of scope for headless Chromium/Xvfb.
 | `scripts/container-smoke.sh` | Linux container gate: Arch/Debian + Xvfb + PulseAudio null-sink + TTS fixture WAV + xdotool, runs the real `voice` binary. Supports `--infra-only` for environments without a Linux binary. |
 | `research/ui-audit/snapshots/` | Committed golden PNG baselines (`<locale>/section-*.png`, full-page collapsed-Advanced shot) asserted pixel-for-pixel by `toHaveScreenshot` in `e2e/settings-snapshots.spec.ts`. Update intentionally with `--update-snapshots`. |
 | `research/ui-audit/container-smoke/` | Default container-smoke evidence dir (`run.log` + failure screenshots/OCR state). Durable committed run evidence: `2026-12-17-full-run.txt` (container log) + `2026-12-17-full-console.txt` (host console) — Task 27 run on a local release build, `PASS=53 FAIL=0 SKIP=5`; and `2026-12-18-v0.3.2-run.txt` (container log) + `2026-12-18-v0.3.2-console.txt` (host console) — shipped v0.3.2 Linux x64 release binary (`sha256 df37eaf…`), `PASS=53 FAIL=0 SKIP=5`. |
-| `research/ui-audit/manual-signoff/` | Desktop-compositor manual sign-off run (macOS 27.2.1 / Voxis 0.3.2, 2026-12-18): `CHECKLIST.md` + 18 screenshots. Result: 11 PASS, 1 FAIL (**overlay hover grips never appear on macOS preview → drag/resize unreachable**), 3 NOT VERIFIED (click-through, resize grip blocked by the same bug, update-check muted). |
+| `research/ui-audit/manual-signoff/` | Desktop-compositor manual sign-off run (macOS 27.2.1 / Voxis 0.3.2, 2026-12-18): `CHECKLIST.md` + 24 screenshots. Initial v0.3.2 run: 11 PASS, 1 FAIL (macOS overlay hover grips never appeared → drag/resize unreachable), 3 NOT VERIFIED. **After the fix** (commit `784ca16`: NSWindow `acceptsMouseMovedEvents` + `pointerenter`/`mousemove` pings, verified on a local build): drag and resize grips PASS (`17-*`/`18-*`/`19-*`); updated totals **13 PASS / 0 FAIL / 2 NOT VERIFIED** (click-through recording hit-testing, update-check muted). |
 
 ## Settings snapshots (mocked IPC)
 
@@ -333,10 +333,11 @@ compositor with a StatusNotifier host), not Xvfb. Save evidence under
 date, OS/compositor, binary commit/version, and pass/fail per item.
 
 > **Latest run (2026-12-18, macOS 27.2.1, Voxis 0.3.2):** see
-> [`manual-signoff/CHECKLIST.md`](manual-signoff/CHECKLIST.md) — 11 PASS /
-> 1 FAIL / 3 NOT VERIFIED. The one FAIL is the macOS overlay preview never
-> showing the hover drag/resize grips. The checkboxes below track the
-> cross-platform checklist; per-item macOS evidence lives in CHECKLIST.md.
+> [`manual-signoff/CHECKLIST.md`](manual-signoff/CHECKLIST.md) — initial v0.3.2
+> run 11 PASS / 1 FAIL (macOS overlay preview never showed the hover
+> drag/resize grips) / 3 NOT VERIFIED; **fixed in `784ca16`** and re-verified on a
+> post-fix build: 13 PASS / 0 FAIL / 2 NOT VERIFIED. The checkboxes below track
+> the cross-platform checklist; per-item macOS evidence lives in CHECKLIST.md.
 
 - [~] **Overlay transparency** — idle overlay is fully hidden; during
   Recording/Transcribing the pill background is genuinely translucent/blurred
