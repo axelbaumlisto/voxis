@@ -1,9 +1,9 @@
 class Voxis < Formula
   desc "Private voice dictation engine (Tauri + Rust)"
   homepage "https://voxis.top"
-  url "https://github.com/axelbaumlisto/voxis/releases/download/v0.3.1/voxis-macos-arm64.tar.gz"
-  version "0.3.1"
-  sha256 "c1a3cc75f9e206cbec75120d4fa24e1af944b7573f7c18603970a915b71b9aab"
+  url "https://github.com/axelbaumlisto/voxis/releases/download/v0.3.2/voxis-macos-arm64.tar.gz"
+  version "0.3.2"
+  sha256 "ccf30c046a91125cf4f2961e58c34f0c0160f927393db19f18392794059f3618"
   depends_on arch: :arm64
 
   def install
