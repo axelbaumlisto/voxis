@@ -638,8 +638,15 @@ mod tests {
         assert!(start_task.await.unwrap().is_ok(), "do_start still succeeds once capture.start unblocks");
 
         // The twist: let the pipeline finalise COMPLETELY (slot freed)
-        // before the stop task is scheduled again.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // before the stop task is scheduled again. Poll with a bounded
+        // deadline instead of a fixed sleep -- on a loaded CI runner the
+        // finalisation can take longer than 50 ms (flaked in CI).
+        for _ in 0..400 {
+            if !state.sessions.is_active(&id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
         assert!(!state.sessions.is_active(&id), "test premise: the session already finalised and freed its slot");
 
         let stop_result = stop_task.await.unwrap();
