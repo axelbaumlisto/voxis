@@ -7,32 +7,13 @@ on:
     branches: [main]
 
 jobs:
-  test-frontend:
-    name: Frontend Tests
-    runs-on: ubuntu-24.04  # ubuntu-latest = 26.04 since Nov 2026; Playwright 1.58 cannot install its deps there
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
-        with:
-          bun-version: latest
-
-      - name: Install dependencies
-        run: bun install
-
-      - name: Run unit tests
-        run: bun run test:run
-
-      - name: Install Playwright browsers
-        run: bunx playwright install --with-deps chromium
-
-      - name: Run E2E tests
-        run: bun run test:e2e
-
+  # Frontend unit/E2E tests are gated by the required Forgejo CI (vitest in
+  # the voxis-ci image + host-min-e2e). They were never green on GitHub's
+  # runners (Playwright E2E fails there), so the GitHub mirror only runs the
+  # Rust backend suite to keep push checks meaningful and green.
   test-backend:
     name: Backend Tests
-    runs-on: ubuntu-24.04  # ubuntu-latest = 26.04 since Nov 2026; Playwright 1.58 cannot install its deps there
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

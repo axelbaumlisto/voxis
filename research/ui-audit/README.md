@@ -278,6 +278,17 @@ caveats; one real app bug was fixed:
     drag persists `overlay_custom_x/y=816,841`, resize grip persists
     `overlay_custom_w/h=190,190`; evidence `manual-signoff/17-*fix34*`,
     `18-*fix34*`, `19-*fix34*`. Unit test `test_macos_hover_point_in_rect`.
+
+  - **v0.3.6 (2026-12-18):** hover internals refactored to one shared pure
+    `HoverTracker` (unit-tested on all platforms; GTK/macOS are thin adapters,
+    macOS polls 50 ms while visible and 150 ms while hidden). Verified on the
+    installed macOS v0.3.6: hover 434 green px → leave 0 → re-hover 434, drag
+    persists `overlay_custom_x/y=816,842`, resize persists
+    `overlay_custom_w/h=190,190`. The **shipped v0.3.6 Linux x64 release binary**
+    (`voxis-linux-x64-gui`, 56,860,184 B, sha256
+    `9471ee664bb615404e6c890a95b5ba281c3e036bd9ccb6db66d112839a88a28f`) passed
+    the container gate **PASS=58 FAIL=0 SKIP=5**
+    (`research/ui-audit/container-smoke/2026-12-18-v0.3.6-x64-{run,console}.txt`).
 - **Shipped v0.3.2 release binary provenance (2026-12-18):** the actual
     v0.3.2 Linux x64 GUI release artifact (`/tmp/voxis-release-032/voice`,
     `voxis-linux-x64-gui`, 56,857,560 bytes, sha256
