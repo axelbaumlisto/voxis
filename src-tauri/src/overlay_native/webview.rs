@@ -53,80 +53,164 @@ pub mod events {
     pub const POINTER_INSIDE: &str = "overlay://pointer-inside";
 }
 
-/// GTK hover signals for the overlay handles.
+/// Pointer-over-overlay signal, shared by every platform.
 ///
-/// ENTER + throttled MOTION emit `POINTER_INSIDE=true`; a non-Inferior LEAVE
-/// emits `false`. On XWayland leaves are unreliable (sometimes missing,
-/// sometimes a spurious leave→enter pair), so the frontend never trusts a
-/// single `false`: `src/overlay/handleVisibility.ts` confirms it with
-/// hysteresis and has an idle fallback. Policy lives there; this module only
-/// translates GTK events.
-#[cfg(target_os = "linux")]
+/// SOLID/DRY: platform adapters ([`hover_gtk`], [`hover_mac`]) only report
+/// *observations* of where the pointer is; this module owns the one policy
+/// that turns them into `overlay://pointer-inside` events:
+///
+/// * `true` on first entry and (throttled to [`PING_INTERVAL`]) while the
+///   pointer stays over the overlay — keeps the frontend idle fallback from
+///   hiding the handles while the pointer rests on the orb;
+/// * `false` once when the pointer leaves;
+/// * nothing while the overlay is hidden.
+///
+/// The frontend (`src/overlay/handleVisibility.ts`) owns the source-specific
+/// noise handling (XWayland spurious leave→enter, leave hysteresis, idle net).
 mod hover {
     use super::events;
-    use gtk::glib::object::IsA;
-    use gtk::glib::Propagation;
-    use gtk::prelude::WidgetExt;
-    use std::cell::Cell;
-    use std::rc::Rc;
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter};
 
-    /// At most one motion ping per this interval — plenty for a hover reveal.
-    const MOTION_THROTTLE: Duration = Duration::from_millis(100);
+    /// Minimum interval between repeated `true` emits while inside.
+    const PING_INTERVAL: Duration = Duration::from_millis(400);
 
-    fn emit(app: &AppHandle, inside: bool) {
+    /// The hover state machine. Pure: takes an observation + timestamp,
+    /// returns the payload to emit (if any). Unit-tested on every platform.
+    #[derive(Default)]
+    pub struct HoverTracker {
+        /// `None` = overlay hidden/unknown, `Some(true)` inside,
+        /// `Some(false)` outside.
+        state: Option<bool>,
+        last_ping: Option<Instant>,
+    }
+
+    impl HoverTracker {
+        /// Record one observation: `Some(inside)` while the overlay is
+        /// visible and the pointer position is known, `None` while hidden.
+        pub fn observe(&mut self, observation: Option<bool>, now: Instant) -> Option<bool> {
+            match observation {
+                None => {
+                    self.state = None;
+                    None
+                }
+                Some(true) => {
+                    let due = self.state != Some(true)
+                        || self
+                            .last_ping
+                            .map_or(true, |t| now.duration_since(t) >= PING_INTERVAL);
+                    self.state = Some(true);
+                    if due {
+                        self.last_ping = Some(now);
+                        Some(true)
+                    } else {
+                        None
+                    }
+                }
+                Some(false) => {
+                    let changed = self.state != Some(false);
+                    self.state = Some(false);
+                    changed.then_some(false)
+                }
+            }
+        }
+    }
+
+    pub fn emit(app: &AppHandle, inside: bool) {
         let _ = app.emit(events::POINTER_INSIDE, inside);
     }
 
-    /// Emit `true` on enter and (throttled) motion.
-    pub fn connect_inside(widget: &impl IsA<gtk::Widget>, app: &AppHandle) {
-        let app_enter = app.clone();
+    /// True when the global cursor point `(px, py)` lies inside the overlay
+    /// frame `(wx, wy, ww, wh)` (top-left-origin logical px, the same space
+    /// as CGEvent's `location()`). Pure so it is testable anywhere.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn point_in_rect(px: f64, py: f64, wx: f64, wy: f64, ww: f64, wh: f64) -> bool {
+        px >= wx && px < wx + ww && py >= wy && py < wy + wh
+    }
+}
+
+/// GTK hover adapter (Linux).
+///
+/// ENTER + MOTION observe `inside = true`; a non-Inferior LEAVE observes
+/// `false`. One [`hover::HoverTracker`] is shared by every widget
+/// of the overlay window (toplevel + webview), so duplicated signals from
+/// both widgets are deduplicated by the policy instead of here.
+#[cfg(target_os = "linux")]
+mod hover_gtk {
+    use super::hover::{emit, HoverTracker};
+    use gtk::glib::object::IsA;
+    use gtk::glib::Propagation;
+    use gtk::prelude::WidgetExt;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Instant;
+    use tauri::AppHandle;
+
+    type SharedTracker = Rc<RefCell<HoverTracker>>;
+
+    pub fn new_tracker() -> SharedTracker {
+        Rc::new(RefCell::new(HoverTracker::default()))
+    }
+
+    fn report(tracker: &SharedTracker, app: &AppHandle, inside: bool) {
+        if let Some(payload) = tracker.borrow_mut().observe(Some(inside), Instant::now()) {
+            emit(app, payload);
+        }
+    }
+
+    /// Observe `true` on enter and motion (the tracker throttles re-pings).
+    pub fn connect_inside(
+        widget: &impl IsA<gtk::Widget>,
+        tracker: &SharedTracker,
+        app: &AppHandle,
+    ) {
+        let (t_enter, app_enter) = (tracker.clone(), app.clone());
         widget.connect_enter_notify_event(move |_, _| {
-            emit(&app_enter, true);
+            report(&t_enter, &app_enter, true);
             Propagation::Proceed
         });
-        let app_motion = app.clone();
-        let last = Rc::new(Cell::new(None::<Instant>));
+        let (t_motion, app_motion) = (tracker.clone(), app.clone());
         widget.connect_motion_notify_event(move |_, _| {
-            let now = Instant::now();
-            if last.get().map_or(true, |t| now.duration_since(t) >= MOTION_THROTTLE) {
-                last.set(Some(now));
-                emit(&app_motion, true);
-            }
+            report(&t_motion, &app_motion, true);
             Propagation::Proceed
         });
     }
 
-    /// Emit `false` when the pointer leaves `widget` (not into a child).
-    pub fn connect_leave(widget: &impl IsA<gtk::Widget>, app: &AppHandle) {
-        let app = app.clone();
+    /// Observe `false` when the pointer leaves `widget` (not into a child).
+    pub fn connect_leave(
+        widget: &impl IsA<gtk::Widget>,
+        tracker: &SharedTracker,
+        app: &AppHandle,
+    ) {
+        let (tracker, app) = (tracker.clone(), app.clone());
         widget.connect_leave_notify_event(move |_, e| {
             if e.detail() != gtk::gdk::NotifyType::Inferior {
-                emit(&app, false);
+                report(&tracker, &app, false);
             }
             Propagation::Proceed
         });
     }
 }
 
-/// macOS hover watcher: AppKit does NOT deliver mouse-moved events to a
-/// non-key window (`.focusable(false)`), even with
-/// `acceptsMouseMovedEvents = true`, so WKWebView never sees a DOM
-/// `pointermove`/`mouseenter` while the pointer merely hovers the preview.
-/// The GTK backend solves this with crossing events; on macOS we poll the
-/// global cursor position (CGEvent, no permissions needed) against the
-/// overlay frame and emit `overlay://pointer-inside` exactly like the GTK
-/// hover hook. The frame is read on the main thread (AppKit invariant).
+/// macOS hover adapter.
+///
+/// AppKit does NOT deliver mouse-moved events to a non-key window
+/// (`.focusable(false)`), even with `acceptsMouseMovedEvents = true`, so
+/// WKWebView never sees DOM hover events while the pointer merely hovers
+/// the preview. A 50 ms watcher polls the global cursor position (CGEvent,
+/// no permissions needed) against the overlay frame and feeds observations
+/// into the shared [`hover::HoverTracker`]. The frame is read on the main
+/// thread (AppKit invariant).
 #[cfg(target_os = "macos")]
 mod hover_mac {
-    use super::events;
+    use super::hover::{emit, point_in_rect, HoverTracker};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
-    use std::time::Duration;
-    use tauri::{AppHandle, Emitter, Manager};
+    use std::time::{Duration, Instant};
+    use tauri::{AppHandle, Manager};
 
     static STARTED: AtomicBool = AtomicBool::new(false);
+    const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
     /// Start the watcher once per process (the overlay window is a singleton).
     pub fn ensure_started(app: &AppHandle) {
@@ -137,31 +221,11 @@ mod hover_mac {
         let spawned = std::thread::Builder::new()
             .name("overlay-mac-hover".into())
             .spawn(move || {
-                let mut was_inside: Option<bool> = None;
-                let mut last_ping = std::time::Instant::now();
+                let mut tracker = HoverTracker::default();
                 loop {
-                    std::thread::sleep(Duration::from_millis(50));
-                    let cur = cursor_inside(&app);
-                    match cur {
-                        None => was_inside = None, // overlay hidden: stay quiet
-                        Some(true) => {
-                            // Re-ping while inside (bounded rate) so the
-                            // frontend's 5 s idle fallback never hides the
-                            // handles while the pointer rests on the orb.
-                            if was_inside != Some(true)
-                                || last_ping.elapsed() >= Duration::from_millis(400)
-                            {
-                                let _ = app.emit(events::POINTER_INSIDE, true);
-                                last_ping = std::time::Instant::now();
-                            }
-                            was_inside = Some(true);
-                        }
-                        Some(false) => {
-                            if was_inside == Some(true) || was_inside.is_none() {
-                                let _ = app.emit(events::POINTER_INSIDE, false);
-                            }
-                            was_inside = Some(false);
-                        }
+                    std::thread::sleep(POLL_INTERVAL);
+                    if let Some(payload) = tracker.observe(cursor_inside(&app), Instant::now()) {
+                        emit(&app, payload);
                     }
                 }
             });
@@ -173,9 +237,15 @@ mod hover_mac {
 
     /// `Some(inside)` when the overlay is visible, else `None` (hidden).
     fn cursor_inside(app: &AppHandle) -> Option<bool> {
-        use core_graphics::event::CGEvent;
-        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+        let (wx, wy, ww, wh) = visible_overlay_frame(app)?;
+        let (px, py) = global_cursor()?;
+        Some(point_in_rect(px, py, wx, wy, ww, wh))
+    }
 
+    /// Overlay frame `(x, y, w, h)` in logical top-left-origin px, or `None`
+    /// when the window is hidden. Read on the main thread (AppKit invariant)
+    /// and handed back to the watcher thread over a rendezvous channel.
+    fn visible_overlay_frame(app: &AppHandle) -> Option<(f64, f64, f64, f64)> {
         let (tx, rx) = mpsc::channel();
         let app_for_main = app.clone();
         app.run_on_main_thread(move || {
@@ -198,21 +268,20 @@ mod hover_mac {
             let _ = tx.send(rect);
         })
         .ok()?;
-        let (wx, wy, ww, wh) = rx.recv().ok()??;
+        rx.recv().ok()?
+    }
+
+    /// Global cursor position in logical top-left-origin px (CGEvent needs
+    /// no accessibility permission, unlike an event tap).
+    fn global_cursor() -> Option<(f64, f64)> {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()?;
         let event = CGEvent::new(source).ok()?;
         let p = event.location();
-        Some(super::point_in_rect(p.x, p.y, wx, wy, ww, wh))
+        Some((p.x, p.y))
     }
-}
-
-/// True when the global cursor point `(px, py)` lies inside the overlay frame
-/// `(wx, wy, ww, wh)` (top-left origin logical px, same space as CGEvent).
-/// Pure so it can be unit-tested on any platform.
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn point_in_rect(px: f64, py: f64, wx: f64, wy: f64, ww: f64, wh: f64) -> bool {
-    px >= wx && px < wx + ww && py >= wy && py < wy + wh
 }
 
 /// Cross-platform overlay backend backed by a plain Tauri `WebviewWindow`.
@@ -426,15 +495,18 @@ fn build_overlay_window(
             use gtk::prelude::{Cast, GtkWindowExt, WidgetExt};
             let wv = webview.inner();
             wv.set_size_request(1, 1);
-            hover::connect_inside(&wv, &app_evt);
-            hover::connect_leave(&wv, &app_evt);
+            // Shared by every widget of this window (webview + toplevel) so
+            // duplicate crossing signals are deduplicated by the one tracker.
+            let tracker = hover_gtk::new_tracker();
+            hover_gtk::connect_inside(&wv, &tracker, &app_evt);
+            hover_gtk::connect_leave(&wv, &tracker, &app_evt);
             // Also force-resize the toplevel GTK window in case the
             // compositor has already cached the 200×200 constraints.
             if let Some(toplevel) = wv.toplevel() {
                 if let Ok(gtk_window) = toplevel.downcast::<gtk::Window>() {
                     gtk_window.resize(w as i32, h as i32);
                     // The leave often goes to the toplevel, not the webview.
-                    hover::connect_leave(&gtk_window, &app_evt);
+                    hover_gtk::connect_leave(&gtk_window, &tracker, &app_evt);
                     // Never steal keyboard focus from the active app: a click on
                     // the pill still delivers the pointer event to WebKit (so
                     // click-to-dictate works), but the WM must not transfer input
@@ -1010,13 +1082,52 @@ mod tests {
     }
 
     #[test]
-    fn test_macos_hover_point_in_rect() {
+    fn test_hover_point_in_rect() {
+        use hover::point_in_rect;
         // 120x120 overlay at (696, 781): corners in, outside points out.
         assert!(point_in_rect(696.0, 781.0, 696.0, 781.0, 120.0, 120.0));
         assert!(point_in_rect(756.0, 841.0, 696.0, 781.0, 120.0, 120.0));
         assert!(!point_in_rect(816.0, 841.0, 696.0, 781.0, 120.0, 120.0));
         assert!(!point_in_rect(695.9, 841.0, 696.0, 781.0, 120.0, 120.0));
         assert!(!point_in_rect(756.0, 901.0, 696.0, 781.0, 120.0, 120.0));
+    }
+
+    #[test]
+    fn test_hover_tracker_enter_ping_throttle_and_leave() {
+        use hover::HoverTracker;
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut tr = HoverTracker::default();
+
+        // First inside observation emits true immediately.
+        assert_eq!(tr.observe(Some(true), t0), Some(true));
+        // Still inside before PING_INTERVAL: no re-ping.
+        assert_eq!(tr.observe(Some(true), t0 + Duration::from_millis(100)), None);
+        // After PING_INTERVAL: re-ping true.
+        assert_eq!(tr.observe(Some(true), t0 + Duration::from_millis(400)), Some(true));
+        // Leaving emits false once; repeated outside observations are quiet.
+        assert_eq!(tr.observe(Some(false), t0 + Duration::from_millis(450)), Some(false));
+        assert_eq!(tr.observe(Some(false), t0 + Duration::from_millis(500)), None);
+        // Re-entering emits true again immediately.
+        assert_eq!(tr.observe(Some(true), t0 + Duration::from_millis(600)), Some(true));
+    }
+
+    #[test]
+    fn test_hover_tracker_hidden_is_silent_and_resets_state() {
+        use hover::HoverTracker;
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut tr = HoverTracker::default();
+
+        // Hidden (None) emits nothing, even right after being inside.
+        assert_eq!(tr.observe(Some(true), t0), Some(true));
+        assert_eq!(tr.observe(None, t0 + Duration::from_millis(50)), None);
+        assert_eq!(tr.observe(None, t0 + Duration::from_millis(100)), None);
+
+        // Visible again, pointer outside: one false to drop stale handles…
+        assert_eq!(tr.observe(Some(false), t0 + Duration::from_millis(200)), Some(false));
+        // …then inside shows them again without waiting for the throttle.
+        assert_eq!(tr.observe(Some(true), t0 + Duration::from_millis(250)), Some(true));
     }
 
     #[test]

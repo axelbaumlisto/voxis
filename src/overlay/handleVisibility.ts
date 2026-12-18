@@ -3,12 +3,14 @@
  * Owns WHEN the overlay's hover handles (drag + resize grips) are visible, as a
  * framework-free controller — same shape as `gesture.ts`.
  *
- * Signals (see overlay_native/webview.rs for why each source exists):
- *  - `ping()`  — the pointer is over the overlay (GTK enter/motion, DOM move).
- *  - `leave()` — the pointer left (GTK leave, DOM mouseleave). Leaves are NOT
- *    trusted immediately: XWayland/WebKit emit spurious leave→enter pairs at
- *    surface boundaries, so a leave only HIDES after `leaveConfirmMs` with no
- *    new ping (hysteresis). A ping inside that window cancels it — no blink.
+ * Signals (see overlay_native/webview.rs::hover for why each source exists):
+ *  - `ping()`  — the pointer is over the overlay (Rust `overlay://pointer-inside`,
+ *    DOM pointermove fallback).
+ *  - `leave()` — the pointer left (same sources, `false` / pointerleave).
+ *    Leaves are NOT trusted immediately: XWayland/WebKit emit spurious
+ *    leave→enter pairs at surface boundaries, so a leave only HIDES after
+ *    `leaveConfirmMs` with no new ping (hysteresis). A ping inside that window
+ *    cancels it — no blink.
  *  - `setGesturing(on)` — a drag/resize pins the handles shown and ignores
  *    leaves; DOM pointer-capture swallows the motion pings meanwhile.
  *

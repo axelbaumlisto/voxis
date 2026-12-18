@@ -1,11 +1,13 @@
 // src/overlay/useHandleVisibility.ts
 /**
  * Wires the hover-handle visibility controller (`handleVisibility.ts`) to its
- * inputs: Rust GTK crossing/motion (`overlay://pointer-inside`) and the DOM's
- * own pointer events (WebKitGTK forwards crossings to the page). Either source
- * may drop events on XWayland; the controller's leave hysteresis + idle
- * fallback make their union stable. Output: `body.pointer-inside`, which the
- * grip CSS in overlay.html keys off.
+ * inputs: the Rust hover signal (`overlay://pointer-inside` — GTK crossings
+ * on Linux, a cursor-vs-frame poller on macOS; see
+ * `overlay_native/webview.rs::hover`) and the DOM's own pointer events
+ * (fallback for WebKitGTK / the browser harness). Either source may drop
+ * events on XWayland; the controller's leave hysteresis + idle fallback make
+ * their union stable. Output: `body.pointer-inside`, which the grip CSS in
+ * overlay.html keys off.
  */
 import { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -44,28 +46,15 @@ export function useHandleVisibility(gesturing: boolean): void {
       else unlisten = fn;
     });
     const onMove = () => v.ping();
-    const onEnter = () => v.ping();
     const onLeave = () => v.leave();
     const root = document.documentElement;
     root.addEventListener("pointermove", onMove);
-    // Entering the page shows the handles immediately, before the first move
-    // (macOS WKWebView does not emit a crossing event; it relies on
-    // `mousemove`, and a pointerenter ping covers the very first entry even
-    // if the move is delivered as a mouse event only).
-    root.addEventListener("pointerenter", onEnter);
-    root.addEventListener("mouseenter", onEnter);
     root.addEventListener("pointerleave", onLeave);
-    // Belt-and-suspenders for WebKit variations where only `mousemove`
-    // surfaces (bubbles, so listening on window catches every target).
-    window.addEventListener("mousemove", onMove);
     return () => {
       cancelled = true;
       v.dispose();
       root.removeEventListener("pointermove", onMove);
-      root.removeEventListener("pointerenter", onEnter);
-      root.removeEventListener("mouseenter", onEnter);
       root.removeEventListener("pointerleave", onLeave);
-      window.removeEventListener("mousemove", onMove);
       unlisten?.();
     };
   }, []);

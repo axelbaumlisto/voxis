@@ -351,20 +351,11 @@ describe("OverlayApp hover-handle visibility", () => {
     expect(document.body.classList.contains("pointer-inside")).toBe(true);
   });
 
-  it("reveals the handles on DOM pointerenter (entering the window before any move)", async () => {
+  it("reveals the handles on DOM pointermove (fallback when no Rust event arrives)", async () => {
     await mounted();
     expect(document.body.classList.contains("pointer-inside")).toBe(false);
     await act(async () => {
-      document.documentElement.dispatchEvent(new Event("pointerenter"));
-    });
-    expect(document.body.classList.contains("pointer-inside")).toBe(true);
-  });
-
-  it("reveals the handles on a window-level mousemove (macOS WKWebView without DOM pointermove)", async () => {
-    await mounted();
-    expect(document.body.classList.contains("pointer-inside")).toBe(false);
-    await act(async () => {
-      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      document.documentElement.dispatchEvent(new Event("pointermove"));
     });
     expect(document.body.classList.contains("pointer-inside")).toBe(true);
   });
