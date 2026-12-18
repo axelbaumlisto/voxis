@@ -237,7 +237,27 @@ caveats; one real app bug was fixed:
     `scripts/container-smoke.sh` (missing from some Arch mirrors; the script
     continues without it and clipboard persistence stays an honest SKIP under
     Xvfb).
-  - **Shipped v0.3.2 release binary provenance (2026-12-18):** the actual
+  - **v0.3.3/v0.3.4 overlay-interaction gates (2026-12-18):** the container gate
+  now also proves on the real Linux binary (Xvfb + an `xev` target window below
+  the overlay):
+  - **recording overlay click-through** — a click at the 320x108 pill centre
+    reaches the `xev` window underneath (`ButtonPress>=1`) and the app records
+    no overlay press (`on_hotkey_pressed` count unchanged); the overlay
+    unmaps again on release;
+  - **theme preview grips** — hovering the 120x120 preview reveals the green
+    drag grip (>=20 green pixels in the top-left 20x20 corner), press-and-hold
+    + drag persists `overlay_custom_x/y`, and the bottom-right resize grip
+    persists `overlay_custom_w/h` (window 120x120 -> 184x184).
+  Result with a fresh Linux arm64 build from HEAD (`rust:1.95-trixie`):
+  **PASS=58 FAIL=0 SKIP=5**, durable evidence
+  `research/ui-audit/container-smoke/2026-12-18-v0.3.4-arm64-{run,console}.txt`.
+  - **Real app bug found by the new gate and fixed:** after a grip drag/reset in
+    the theme preview, `set_overlay_custom_position` / `clear_overlay_custom_*`
+    called `reinit_overlay`, which ends in `show(OverlayState::Idle)` — and Idle
+    always hides the overlay window, so the preview vanished under the cursor
+    on release (resize then had no window to grip). `reinit_keeping_preview`
+    re-shows the idle preview when the window was visible before the reinit.
+- **Shipped v0.3.2 release binary provenance (2026-12-18):** the actual
     v0.3.2 Linux x64 GUI release artifact (`/tmp/voxis-release-032/voice`,
     `voxis-linux-x64-gui`, 56,857,560 bytes, sha256
     `df37eafad5a1ab7b140b9fdd104c1e03fefcbf3b32a7a2c71347ff4361d1a9ef`) was
@@ -336,8 +356,12 @@ date, OS/compositor, binary commit/version, and pass/fail per item.
 > [`manual-signoff/CHECKLIST.md`](manual-signoff/CHECKLIST.md) — initial v0.3.2
 > run 11 PASS / 1 FAIL (macOS overlay preview never showed the hover
 > drag/resize grips) / 3 NOT VERIFIED; **fixed in `784ca16`** and re-verified on a
-> post-fix build: 13 PASS / 0 FAIL / 2 NOT VERIFIED. The checkboxes below track
-> the cross-platform checklist; per-item macOS evidence lives in CHECKLIST.md.
+> post-fix build: 13 PASS / 0 FAIL / 2 NOT VERIFIED. The remaining two items
+> were then closed on the real Linux binary in the container gate
+> (click-through, see above) and by an e2e assertion on the muted
+> update-check row (`e2e/settings.spec.ts`); see CHECKLIST.md for the final
+> status. The checkboxes below track the cross-platform checklist; per-item
+> macOS evidence lives in CHECKLIST.md.
 
 - [~] **Overlay transparency** — idle overlay is fully hidden; during
   Recording/Transcribing the pill background is genuinely translucent/blurred
