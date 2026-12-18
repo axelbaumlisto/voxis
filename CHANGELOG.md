@@ -1,3 +1,21 @@
+## v0.3.5 (Voxis desktop)
+
+### Fixed
+- **macOS overlay hover grips, for real.** The v0.3.3 change
+  (`setAcceptsMouseMovedEvents(true)` + DOM `pointerenter`/`mousemove`) did not
+  actually deliver hover moves to the non-key (`focusable(false)`) overlay
+  window on macOS — the earlier PASS was produced by a synthetic drag that
+  carried `pointerenter` with it (confirmed with a temporary debug build:
+  `enter` only on click/drag, `move` never). AppKit simply does not send
+  mouse-moved events to a non-key window. Fixed with a macOS hover watcher
+  (`overlay_native/webview.rs::hover_mac`): a 50 ms thread polls the global
+  cursor position (CGEvent, no permissions) against the overlay frame and
+  emits `overlay://pointer-inside` (edge + 400 ms re-ping while inside,
+  `false` on leave/hide) — the same contract the Linux GTK hover hook
+  provides. Verified on macOS: hover reveals the green ✛ + resize dots,
+  leaving hides them, drag persists `overlay_custom_x/y`, resize persists
+  `overlay_custom_w/h`; unit test `test_macos_hover_point_in_rect`.
+
 ## v0.3.4 (Voxis desktop)
 
 ### Fixed
