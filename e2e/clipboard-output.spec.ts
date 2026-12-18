@@ -22,6 +22,7 @@ function makeConfig(overrides: Record<string, unknown> = {}) {
     hotkey: "alt_r",
     auto_type: false,
     auto_enter: false,
+    append_trailing_space: false,
     typing_delay: 12,
     notifications: true,
     backend: "cloud",
@@ -345,14 +346,14 @@ test.describe("Output mode config (auto_type)", () => {
     await page.goto("/settings");
     await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
 
-    // Click the label.switch for Notifications to change it (enables Save button)
-    // SwitchField renders: <label class="switch"><input type="checkbox"/><span class="switch-slider"/></label>
-    const notifLabel = page
+    // Toggle an unrelated switch (Append trailing space) to enable Save
+    // while auto_type stays false.
+    const toggle = page
       .locator(".settings-field")
-      .filter({ hasText: /notification/i })
-      .locator("label.switch")
+      .filter({ hasText: /append trailing space/i })
+      .locator(".switch-slider")
       .first();
-    await notifLabel.click();
+    await toggle.click();
 
     // Save button is now enabled
     const saveBtn = page.locator("button.primary").filter({ hasText: /save/i });
@@ -378,12 +379,12 @@ test.describe("Output mode config (auto_type)", () => {
     await page.goto("/settings");
     await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
 
-    const notifLabel = page
+    const toggle = page
       .locator(".settings-field")
-      .filter({ hasText: /notification/i })
-      .locator("label.switch")
+      .filter({ hasText: /append trailing space/i })
+      .locator(".switch-slider")
       .first();
-    await notifLabel.click();
+    await toggle.click();
 
     const saveBtn = page.locator("button.primary").filter({ hasText: /save/i });
     await expect(saveBtn).toBeEnabled({ timeout: 3000 });

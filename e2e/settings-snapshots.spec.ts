@@ -17,7 +17,7 @@ import {
  * Pixel gate:
  *   - every capture is an `expect(locator).toHaveScreenshot()` assertion
  *     compared against the committed golden PNGs in
- *     `research/ui-audit/snapshots/<locale>/` (path configured in
+ *     `research/ui-audit/snapshots/<platform>/<locale>/` (path configured in
  *     `playwright.config.ts`). A layout/copy/style change fails the test with
  *     a Playwright diff (expected / actual / diff) in `test-results/`.
  *   - tolerances: `maxDiffPixelRatio: 0.01`, `threshold: 0.2` (per-pixel YIQ

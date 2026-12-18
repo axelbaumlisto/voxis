@@ -49,11 +49,21 @@ struct GithubRelease {
 ///
 /// Reads the running app's own version via `app.package_info().version` (Tauri
 /// v2), then does a single GET to the public GitHub releases API.
+/// Optional override of the GitHub API endpoint
+/// (`VOXIS_UPDATE_API_URL=http://127.0.0.1:.../releases/latest`). Used by the
+/// deterministic container smoke to exercise the available / up-to-date UI
+/// states against a local HTTP server; unset in normal builds.
+const UPDATE_API_URL_ENV: &str = "VOXIS_UPDATE_API_URL";
+
 #[tauri::command]
 #[specta::specta]
 pub async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateCheckResult, String> {
     let current_version = app.package_info().version.to_string();
-    check_update_against(&current_version, GITHUB_LATEST_RELEASE_API).await
+    let api_url = std::env::var(UPDATE_API_URL_ENV)
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| GITHUB_LATEST_RELEASE_API.to_string());
+    check_update_against(&current_version, &api_url).await
 }
 
 /// Core implementation, decoupled from the Tauri `AppHandle` so it is

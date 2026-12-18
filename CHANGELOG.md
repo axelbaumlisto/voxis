@@ -1,3 +1,33 @@
+## v0.3.7 (Voxis desktop)
+
+### Changed / quality gates
+- **Zero idle wakeups for the macOS hover watcher.** The overlay show/hide
+  paths now go through `show_os_overlay_window` / `hide_os_overlay_window`
+  (`overlay_native/webview.rs`), which publish visibility to the macOS hover
+  watcher and wake it through a condvar. While the overlay is hidden (the
+  default idle/tray state) the watcher sleeps — no more 50 ms/150 ms polling
+  of the main thread.
+- **Full Playwright E2E is green on Linux and gated in Forgejo CI.**
+  `browser-e2e` job runs the whole suite (131 passed / 0 failed / 26 skipped)
+  in the `voxis-docs` image (voxis-ci + Playwright 1.58.2 chromium). Settings
+  pixel snapshots are now platform-scoped:
+  `research/ui-audit/snapshots/{platform}/{locale}/` (`darwin` baselines for
+  local macOS runs, `linux` baselines generated in the CI container). Two
+  stale specs were fixed: `clipboard-output` toggled a removed
+  "notifications" field (`label.switch` is now a `span.switch`; it now uses
+  the "Append trailing space" switch) and `permissions` hit a strict-mode
+  violation on two `a[href="/settings"]` links.
+- **Container smoke closes three of the five environmental SKIPs**:
+  - clipboard contents are captured live during arboard's short ownership
+    window (proves the real clipboard text, not just the history row);
+  - the X button close path runs under a real window manager (Xvfb + openbox,
+    `wmctrl -c` sends `WM_DELETE_WINDOW`);
+  - update check available/up-to-date states are exercised against a local
+    fake releases endpoint (`VOXIS_UPDATE_API_URL` override in
+    `commands/update_check.rs`; unset in normal builds).
+  Remaining documented SKIPs: the ~247 MB catalog model download from
+  HuggingFace and warm-engine unload (needs a real warmed ASR engine).
+
 ## v0.3.6 (Voxis desktop)
 
 ### Changed

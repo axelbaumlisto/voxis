@@ -133,7 +133,7 @@ impl OverlayManager {
         let app = self.app.clone();
         let _ = app.clone().run_on_main_thread(move || {
             if let Some(w) = app.get_webview_window(crate::overlay_native::OVERLAY_PANEL_LABEL) {
-                let _ = w.hide();
+                let _ = crate::overlay_native::webview::hide_os_overlay_window(&w);
             }
         });
     }

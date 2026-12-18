@@ -86,6 +86,72 @@ jobs:
               bun run test:run
             '
 
+  # Full Playwright browser E2E suite (frontend-only, mocked Tauri IPC):
+  # 131 tests across 33 specs incl. the Settings pixel-regression snapshots
+  # (platform-scoped baselines: snapshots/linux/* for this Debian trixie
+  # container, snapshots/darwin/* for local macOS runs). Runs in voxis-docs
+  # because that image is voxis-ci + Playwright 1.58.2 chromium baked in
+  # (/opt/ms-playwright); the GitHub mirror no longer runs frontend tests.
+  browser-e2e:
+    runs-on: host
+    timeout-minutes: 30
+    env:
+      GIT_PAGER: cat
+      PAGER: cat
+    steps:
+      - name: reap stale ci containers
+        run: |
+          set -euo pipefail
+          now=$(date +%s)
+          seen=""
+          for id in $(
+            docker ps -aq --filter "label=voxis.ci.owner" 2>/dev/null || true
+            docker ps -aq --filter "ancestor=voxis-ci:latest" 2>/dev/null || true
+          ); do
+            case " $seen " in *" $id "*) continue;; esac
+            seen="$seen $id"
+            created=$(docker inspect --format '{{.Created}}' "$id" 2>/dev/null) || continue
+            created_ts=$(date -d "$created" +%s 2>/dev/null) || continue
+            age=$(( now - created_ts ))
+            if [ "$age" -ge 7200 ]; then
+              docker rm -f "$id" >/dev/null 2>&1 || true
+            fi
+          done
+
+      - name: checkout (manual; Forgejo /git subpath breaks actions/checkout URL)
+        run: |
+          set -euo pipefail
+          base="${CI_GIT_BASE:-$GITHUB_SERVER_URL}"
+          git init -q .
+          git remote add origin "${base}/${GITHUB_REPOSITORY}.git"
+          git -c http.extraheader="Authorization: basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)" \
+            -c protocol.version=2 fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+          git --no-pager log --oneline -1
+
+      - name: Playwright browser E2E + Settings pixel snapshots in voxis-docs image
+        run: |
+          set -euo pipefail
+          name="voxis-ci-browser-e2e-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          cache="$HOME/.cache/voxis-ci"
+          mkdir -p "$cache/home"
+          docker run --rm \
+            --name "$name" \
+            --label voxis.ci.owner=browser-e2e \
+            -v "$PWD":/w -w /w \
+            -v "$cache/home":/tmp/cihome \
+            -e HOME=/tmp/cihome \
+            -e CI=1 \
+            -e PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
+            --user "$(id -u):$(id -g)" \
+            voxis-docs:latest \
+            timeout --signal=TERM --kill-after=30s 25m \
+            bash -euo pipefail -c '
+              bun install --frozen-lockfile &&
+              bun run test:e2e
+            '
+
   # Task 3.5 tracer bullet: `voxis-fake-stt` (protocol-compat + fixture
   # tests, no network) + the REAL `host-min` Tauri binary driven end to
   # end against a real `voxis-fake-stt` server under `xvfb-run` (the

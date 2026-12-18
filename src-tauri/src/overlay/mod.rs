@@ -94,11 +94,13 @@ pub fn show_overlay(app: &AppHandle, state: OverlayState) -> Result<(), String> 
     // commands keep the same logging/platform caveats as the webview backend.
     if matches!(&state, OverlayState::Idle | OverlayState::Hidden) {
         set_click_through(&window, CLICK_THROUGH);
-        window.hide().map_err(|e| e.to_string())?;
+        crate::overlay_native::webview::hide_os_overlay_window(&window)
+            .map_err(|e| e.to_string())?;
         tracing::debug!("Overlay window hidden");
     } else {
         set_click_through(&window, active_surface_click_through());
-        window.show().map_err(|e| e.to_string())?;
+        crate::overlay_native::webview::show_os_overlay_window(&window)
+            .map_err(|e| e.to_string())?;
         tracing::debug!("Overlay window shown");
     }
 
@@ -117,7 +119,8 @@ pub fn hide_overlay(app: &AppHandle) -> Result<(), String> {
     let window = get_overlay_window(app).ok_or("Overlay window not found")?;
     set_current_state(OverlayState::Hidden);
     set_click_through(&window, CLICK_THROUGH);
-    window.hide().map_err(|e| e.to_string())?;
+    crate::overlay_native::webview::hide_os_overlay_window(&window)
+        .map_err(|e| e.to_string())?;
     tracing::debug!("Overlay hidden");
     Ok(())
 }

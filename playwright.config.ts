@@ -19,8 +19,11 @@ export default defineConfig({
   /* Store golden screenshots in the checked-in UI audit baseline dir. */
   expect: {
     toHaveScreenshot: {
+      // Platform-scoped baselines: font rasterisation differs between macOS
+      // (local dev) and Linux (CI container), so each platform keeps its own
+      // golden set under snapshots/<platform>/<locale>/.
       pathTemplate:
-        "{testDir}/../research/ui-audit/snapshots/{arg}{ext}",
+        "{testDir}/../research/ui-audit/snapshots/{platform}/{arg}{ext}",
     },
   },
   /* Shared settings for all the projects below */

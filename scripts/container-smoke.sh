@@ -20,9 +20,11 @@
 #   - VAD legacy enabled=true/backend=none -> off; toggle ON -> enabled=true/backend=silero
 #   - Run onboarding again keeps config and opens onboarding
 #   - all Settings sections; in-app confirm dialogs (History/Dictionary/Local model)
-#   - local model import/verify/delete (tiny offline fixture; download SKIPped)
+#   - local model import/verify/delete (tiny offline fixture); catalog download
+#     (~247 MB from HuggingFace) and warm-engine unload stay documented SKIPs
 #   - diagnostics export success+failure; profile export fail+success
-#   - update check idle+error (offline); available/up-to-date SKIPped
+#   - update check idle/error (offline) + available/up-to-date (local fake
+#     GitHub endpoint via VOXIS_UPDATE_API_URL)
 #   - RU copy/pluralization (1/2/5)
 #   - tray no-host non-fatal; single-instance; in-app Quit; Esc quit (no tray)
 #
@@ -199,6 +201,7 @@ mkdir -p "$EVIDENCE_DIR"
 VOICE_BIN="/opt/voxis/voice"
 HTTP_PORT="${VOXIS_HTTP_PORT:-8765}"
 HTTP_MODE_FILE="$TMP/http-mode"
+RELEASE_FILE="$TMP/release-tag"
 HTTP_LOG="$TMP/logs/fake-server.log"
 
 export DISPLAY=:99
@@ -245,12 +248,12 @@ install_packages() {
       xorg-server-xvfb xorg-xwininfo xorg-xev xdotool imagemagick \
       tesseract tesseract-data-eng tesseract-data-rus \
       sqlite python ttf-dejavu curl xclip xdg-utils \
+      openbox wmctrl \
       pulseaudio espeak-ng >/dev/null
-    # autocutsel is optional (clipboard persistence is an honest SKIP under
-    # Xvfb anyway) and not packaged in every Arch repo/mirror — never abort
-    # setup_deps over it; the Xvfb startup below starts it only if present.
+    # autocutsel is optional and not packaged in every Arch repo/mirror —
+    # never abort setup_deps over it; the Xvfb startup starts it if present.
     if ! pacman -S --noconfirm --needed --disable-sandbox autocutsel >/dev/null 2>&1; then
-      echo "Note: autocutsel unavailable on this Arch mirror; continuing without it (clipboard persistence SKIP)"
+      echo "Note: autocutsel unavailable on this Arch mirror; continuing without it"
     fi
   elif command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
@@ -265,10 +268,10 @@ install_packages() {
       tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus \
       pulseaudio pulseaudio-utils libasound2-plugins alsa-utils \
       dbus libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libsoup-3.0-0 \
-      xclip xdg-utils espeak-ng locales "${libs[@]}" >/dev/null
+      xclip xdg-utils espeak-ng locales openbox wmctrl "${libs[@]}" >/dev/null
     # autocutsel is optional (see Arch branch above).
     apt-get install -y --no-install-recommends -qq autocutsel >/dev/null 2>&1 \
-      || echo "Note: autocutsel unavailable via apt; continuing without it (clipboard persistence SKIP)"
+      || echo "Note: autocutsel unavailable via apt; continuing without it"
   else
     echo "Unsupported container distro (need pacman or apt-get)" >&2
     exit 2
@@ -306,12 +309,12 @@ setup_display() {
     echo "dbus-daemon failed to start" >&2
     return 1
   }
-  # Headless X11 has no clipboard manager: arboard destroys its selection
-  # window when the Clipboard handle drops (its CLIPBOARD_MANAGER handoff
-  # times out), so `xclip -o` may read empty immediately after
-  # copy_to_clipboard returns. autocutsel is started best-effort: its poll can
-  # miss arboard's short-lived owner, so clipboard persistence stays a
-  # documented SKIP under Xvfb (guard log + history row are the real proof).
+  # Headless X11 has no CLIPBOARD_MANAGER: arboard owns CLIPBOARD only for
+  # ~100 ms while its handover request times out, so a plain `xclip -o` after
+  # the fact reads empty. The own-window-guard check therefore runs a tight
+  # capture loop DURING the copy window (see
+  # check_auto_type_guard_and_clipboard) to prove the real clipboard contents.
+  # autocutsel is still started best-effort for other paths.
   if command -v autocutsel >/dev/null 2>&1; then
     # Detach fully (setsid, fds redirected): with -fork the daemon inherits
     # stdout/stderr pipes and a caller capturing this function blocks.
@@ -881,6 +884,7 @@ launch_app() {
     XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
     LANG="$lang" LC_ALL="$lang" LANGUAGE="${lang%%.*}" \
     WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11 \
+    VOXIS_UPDATE_API_URL="${VOXIS_UPDATE_API_URL:-}" \
     "$VOICE_BIN" >>"$APP_LOG" 2>&1 &
   APP_PID=$!
   MAIN_WID=""
@@ -959,11 +963,31 @@ open_settings() {
 # ---- fake transcription / update endpoints ----------------------------------
 start_fake_http() {
   echo 200 >"$HTTP_MODE_FILE"
-  python3 - "$HTTP_PORT" "$HTTP_MODE_FILE" >"$HTTP_LOG" 2>&1 <<'PY' &
+  echo "v0.0.0" >"$RELEASE_FILE"
+  python3 - "$HTTP_PORT" "$HTTP_MODE_FILE" "$RELEASE_FILE" >"$HTTP_LOG" 2>&1 <<'PY' &
 import http.server, json, sys
-port, mode_file = int(sys.argv[1]), sys.argv[2]
+port, mode_file, release_file = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/releases/latest"):
+            try:
+                tag = open(release_file).read().strip() or "v0.0.0"
+            except Exception:
+                tag = "v0.0.0"
+            body = json.dumps({
+                "tag_name": tag,
+                "html_url": "https://github.com/axelbaumlisto/voxis/releases/tag/" + tag,
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         if length:
@@ -1608,37 +1632,50 @@ check_auto_type_guard_and_clipboard() {
     fail "$name" "app did not launch"
     return 0
   fi
+  # arboard owns CLIPBOARD only for the ~100 ms CLIPBOARD_MANAGER handover
+  # wait; Xvfb has no manager, so watch the selection during the copy window
+  # with a tight xclip loop and save the first match to a file.
+  local cap="$TMP/clip-capture.txt"
+  rm -f "$cap"
+  (
+    end=$(( $(date +%s) + 30 ))
+    while [ "$(date +%s)" -lt "$end" ]; do
+      c="$(timeout 2 xclip -o -selection clipboard 2>/dev/null || true)"
+      if contains "$c" "Guard test phrase"; then
+        printf '%s' "$c" >"$cap"
+        break
+      fi
+      sleep 0.01
+    done
+  ) &
+  local clip_watch_pid=$!
   hold_hotkey_with_audio
   if wait_for_text "Guard test phrase" 15 || [ "$(history_count "$scen")" -ge 1 ]; then
-    sleep 0.5
+    sleep 0.6
     if grep -q "Typing/pasting skipped because a Voxis window is focused" "$APP_LOG" 2>/dev/null; then
-      local clip="" _ci=0
-      while [ "$_ci" -lt 10 ]; do
-        clip="$(timeout 3 xclip -o -selection clipboard 2>/dev/null || true)"
-        if contains "$clip" "Guard test phrase"; then break; fi
-        sleep 0.3
-        _ci=$((_ci + 1))
-      done
-      local row
+      kill "$clip_watch_pid" 2>/dev/null || true
+      wait "$clip_watch_pid" 2>/dev/null || true
+      local clip="" row
+      [ -f "$cap" ] && clip="$(cat "$cap")"
       row="$(history_count "$scen")"
       if contains "$clip" "Guard test phrase"; then
-        pass "$name" "no typing into Voxis; clipboard has transcription"
+        pass "$name" "no typing into Voxis; clipboard had transcription (captured live)"
         pass "auto-type guard history row" "history row recorded"
       elif [ "$row" -ge 1 ]; then
-        # Headless X11 caveat: arboard drops its Clipboard handle at the end
-        # of copy_to_clipboard; real desktops hand the selection to a
-        # CLIPBOARD_MANAGER during drop, Xvfb has none (autocutsel only polls
-        # and misses the short-lived owner). The own-window guard itself is
-        # proven by the log line + history row; clipboard persistence is
-        # covered by output unit tests and the desktop manual sign-off.
-        skip "$name" "own-window guard log + history row present; arboard clipboard handoff needs a CLIPBOARD_MANAGER (none under Xvfb; clip='${clip}')"
+        # Headless X11 caveat: the capture loop missed arboard's short
+        # clipboard ownership window (no CLIPBOARD_MANAGER under Xvfb). The
+        # own-window guard itself is proven by the log line + history row;
+        # clipboard persistence is covered by unit tests + manual sign-off.
+        skip "$name" "own-window guard log + history row present; clipboard capture missed the live owner window (clip='${clip}')"
       else
         fail "$name" "guard log present but neither clipboard text nor history row (clip='${clip}', rows=$row)"
       fi
     else
+      kill "$clip_watch_pid" 2>/dev/null || true
       fail "$name" "own-window guard log line not found"
     fi
   else
+    kill "$clip_watch_pid" 2>/dev/null || true
     fail "$name" "transcription did not complete via fake endpoint"
     save_evidence "autotype-guard-missing.png"
   fi
@@ -1995,7 +2032,6 @@ check_settings_advanced_suite() {
     else
       fail "update check error state" "Check for Updates button not clickable"
     fi
-    skip "update check checking/available/up-to-date" "deterministic offline container (unit tests cover states)"
   else
     fail "update check states" "Check for Updates field not found in Advanced"
   fi
@@ -2350,7 +2386,6 @@ check_tray_single_instance_quit() {
   fi
   APP_PID=""
   MAIN_WID=""
-  skip "X button close/hide-or-quit" "Xvfb has no window manager/titlebar; covered by close_action unit tests + desktop manual sign-off"
 
   # In-app Quit (Advanced/About) exits cleanly.
   scen="$(new_scenario "in-app-quit")"
@@ -2405,6 +2440,144 @@ check_tray_single_instance_quit() {
     fail "in-app Quit" "app/Settings did not open"
   fi
   stop_app
+}
+
+check_update_check_online() {
+  local name="update check available/up-to-date"
+  local scen
+  scen="$(new_scenario "update-online")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  echo "v99.99.99" >"$RELEASE_FILE"
+  export VOXIS_UPDATE_API_URL="http://127.0.0.1:$HTTP_PORT/releases/latest"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    unset VOXIS_UPDATE_API_URL
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  unset VOXIS_UPDATE_API_URL
+  if ! open_settings; then
+    fail "$name" "could not open Settings"
+    stop_app
+    return 0
+  fi
+  local i
+  for i in $(seq 1 8); do
+    if screen_has "Advanced & About"; then
+      if click_text "Advanced & About" 1 >/dev/null 2>&1; then break; fi
+    fi
+    scroll_content 5
+  done
+  sleep 0.5
+  local found_update=0
+  for i in $(seq 1 10); do
+    if screen_has "Check for Updates"; then found_update=1; break; fi
+    scroll_content 4
+  done
+  if [ "$found_update" -ne 1 ]; then
+    fail "$name" "Check for Updates field not found"
+    stop_app
+    return 0
+  fi
+  # Newer release available.
+  if click_text "Check for Updates" last >/dev/null 2>&1; then
+    if wait_for_text "is available" 15 && screen_has "Download"; then
+      pass "update check available" "newer tag (v99.99.99) surfaced with Download link"
+    else
+      fail "update check available" "available state/version not shown"
+      save_evidence "update-available-missing.png"
+    fi
+  else
+    fail "update check available" "Check for Updates button not clickable"
+  fi
+  # Older release => up to date.
+  echo "v0.0.1" >"$RELEASE_FILE"
+  if click_text "Check for Updates" last >/dev/null 2>&1; then
+    if wait_for_text "up to date" 15; then
+      pass "update check up-to-date" "older tag v0.0.1 shows up-to-date row"
+    else
+      fail "update check up-to-date" "up-to-date state not shown"
+      save_evidence "update-uptodate-missing.png"
+    fi
+  else
+    fail "update check up-to-date" "Check for Updates button not clickable"
+  fi
+  echo "v0.0.0" >"$RELEASE_FILE"
+  stop_app
+}
+
+check_x_button_close() {
+  local name="X button close/hide-or-quit"
+  if ! command -v openbox >/dev/null 2>&1 || ! command -v wmctrl >/dev/null 2>&1; then
+    skip "$name" "openbox/wmctrl unavailable in this image"
+    return 0
+  fi
+  local scen xdisplay=:98
+  scen="$(new_scenario "x-close")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "auto_type=false" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview"
+  Xvfb "$xdisplay" -screen 0 1280x900x24 -nolisten tcp >"$TMP/logs/xvfb-98.log" 2>&1 &
+  local xvfb98=$!
+  local i
+  for i in $(seq 1 40); do
+    DISPLAY=$xdisplay xdotool getdisplaygeometry >/dev/null 2>&1 && break
+    sleep 0.25
+  done
+  DISPLAY=$xdisplay openbox >"$TMP/logs/openbox.log" 2>&1 &
+  local wm_pid=$!
+  sleep 0.8
+  local log="$TMP/logs/app-xclose.log"
+  env DISPLAY=$xdisplay \
+    DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
+    XDG_CONFIG_HOME="$scen" \
+    XDG_DATA_HOME="$scen/xdg-data" \
+    XDG_CACHE_HOME="$scen/xdg-cache" \
+    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en \
+    WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=x11 \
+    "$VOICE_BIN" >"$log" 2>&1 &
+  local pid=$!
+  local listed=0
+  for i in $(seq 1 40); do
+    if DISPLAY=$xdisplay wmctrl -l 2>/dev/null | grep -q "Voxis"; then listed=1; break; fi
+    sleep 0.25
+  done
+  if [ "$listed" -ne 1 ]; then
+    fail "$name" "main window not listed by WM"
+    cp "$log" "$EVIDENCE_DIR/xclose-app.log" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+  else
+    # WM_DELETE_WINDOW is what a titlebar X click sends. No tray host in the
+    # container => close_action(tray_available=false, dirty=false) = Quit.
+    DISPLAY=$xdisplay wmctrl -c "Voxis"
+    local exited=0
+    for i in $(seq 1 80); do
+      if ! kill -0 "$pid" 2>/dev/null; then exited=1; break; fi
+      sleep 0.1
+    done
+    if [ "$exited" -eq 1 ]; then
+      pass "$name" "WM close (X) on clean window quit the app (no tray host)"
+    else
+      fail "$name" "process stayed alive after WM close"
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+  fi
+  kill "$wm_pid" 2>/dev/null || true
+  kill "$xvfb98" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  wait "$wm_pid" 2>/dev/null || true
+  wait "$xvfb98" 2>/dev/null || true
 }
 
 # =============================================================================
@@ -2481,5 +2654,7 @@ check_local_models_and_provider
 check_confirm_dialogs_history_dictionary
 check_ru_copy_pluralization
 check_tray_single_instance_quit
+check_x_button_close
+check_update_check_online
 
 print_summary

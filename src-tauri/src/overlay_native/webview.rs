@@ -205,17 +205,40 @@ mod hover_gtk {
 mod hover_mac {
     use super::hover::{emit, point_in_rect, HoverTracker};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Condvar, Mutex};
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Manager};
 
     static STARTED: AtomicBool = AtomicBool::new(false);
     /// Poll cadence while the overlay is on screen.
     const VISIBLE_POLL: Duration = Duration::from_millis(50);
-    /// While the overlay is hidden (the default idle state) we still need to
-    /// notice when it appears, but a slow cadence avoids waking the main
-    /// thread 20×/s for an invisible window.
-    const HIDDEN_POLL: Duration = Duration::from_millis(150);
+
+    /// Mirrors whether the overlay's OS window is currently shown. Every
+    /// show/hide goes through [`super::show_os_overlay_window`] /
+    /// [`super::hide_os_overlay_window`], which update this and wake the
+    /// watcher; while hidden the watcher sleeps on the condvar — zero CPU
+    /// wakeups in the idle/tray state.
+    static VISIBLE: Mutex<bool> = Mutex::new(false);
+    static WAKE: Condvar = Condvar::new();
+
+    /// Publish a show/hide transition and wake the watcher.
+    pub fn set_visible(visible: bool) {
+        let mut v = VISIBLE.lock().unwrap_or_else(|e| e.into_inner());
+        *v = visible;
+        WAKE.notify_all();
+    }
+
+    fn is_visible() -> bool {
+        *VISIBLE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Block without polling until the next `set_visible(true)`.
+    fn wait_until_visible() {
+        let mut v = VISIBLE.lock().unwrap_or_else(|e| e.into_inner());
+        while !*v {
+            v = WAKE.wait(v).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 
     /// Start the watcher once per process (the overlay window is a singleton).
     pub fn ensure_started(app: &AppHandle) {
@@ -228,15 +251,24 @@ mod hover_mac {
             .spawn(move || {
                 let mut tracker = HoverTracker::default();
                 loop {
+                    if !is_visible() {
+                        // Hidden: reset hover state once, then sleep until shown.
+                        if let Some(payload) = tracker.observe(None, Instant::now()) {
+                            emit(&app, payload);
+                        }
+                        wait_until_visible();
+                        continue;
+                    }
                     let observation = cursor_inside(&app);
+                    if observation.is_none() {
+                        // Window vanished without the hide helper (e.g. it was
+                        // destroyed during a rebuild): treat it as hidden.
+                        set_visible(false);
+                    }
                     if let Some(payload) = tracker.observe(observation, Instant::now()) {
                         emit(&app, payload);
                     }
-                    std::thread::sleep(if observation.is_some() {
-                        VISIBLE_POLL
-                    } else {
-                        HIDDEN_POLL
-                    });
+                    std::thread::sleep(VISIBLE_POLL);
                 }
             });
         if spawned.is_err() {
@@ -646,8 +678,29 @@ fn state_shows_window(state: &OverlayState) -> bool {
 pub(crate) fn show_idle_preview_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(OVERLAY_PANEL_LABEL) {
         set_click_through(&w, preview_surface_click_through());
-        let _ = w.show();
+        let _ = show_os_overlay_window(&w);
     }
+}
+
+/// The single place that maps the overlay's OS window: shows/hides it and
+/// tells the macOS hover watcher (which sleeps while hidden).
+pub(crate) fn show_os_overlay_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let result = window.show();
+    #[cfg(target_os = "macos")]
+    if result.is_ok() {
+        hover_mac::set_visible(true);
+    }
+    result
+}
+
+/// Hide the overlay's OS window and put the macOS hover watcher to sleep.
+pub(crate) fn hide_os_overlay_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let result = window.hide();
+    #[cfg(target_os = "macos")]
+    if result.is_ok() {
+        hover_mac::set_visible(false);
+    }
+    result
 }
 
 /// macOS-only: tune the overlay's native `NSWindow` so it floats above other
@@ -959,7 +1012,7 @@ impl OverlayBackend for WebviewOverlay {
         // interactive/draggable-grip exception, see show_idle_preview_window).
         if let Some(w) = self.app.get_webview_window(&self.label) {
             set_click_through(&w, active_surface_click_through());
-            let _ = w.show();
+            let _ = show_os_overlay_window(&w);
         }
     }
 
@@ -974,7 +1027,7 @@ impl OverlayBackend for WebviewOverlay {
         // always-mapped idle strip sat on top of the desktop/app footer.
         if let Some(w) = self.app.get_webview_window(&self.label) {
             set_click_through(&w, CLICK_THROUGH);
-            let _ = w.hide();
+            let _ = hide_os_overlay_window(&w);
         }
     }
 

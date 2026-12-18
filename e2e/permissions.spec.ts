@@ -145,10 +145,11 @@ test.describe("Permissions", () => {
     // Wait for page to load
     await page.waitForSelector(".status-bar");
 
-    // Verify sidebar links exist
-    await expect(page.locator('a[href="/settings"]')).toBeVisible();
-    await expect(page.locator('a[href="/history"]')).toBeVisible();
-    await expect(page.locator('a[href="/dictionary"]')).toBeVisible();
+    // Verify sidebar links exist (the sidebar and some in-page actions can
+    // both link to the same route, so scope to the first match).
+    await expect(page.locator('a[href="/settings"]').first()).toBeVisible();
+    await expect(page.locator('a[href="/history"]').first()).toBeVisible();
+    await expect(page.locator('a[href="/dictionary"]').first()).toBeVisible();
   });
 
   test("permission banner shows when microphone denied", async ({ page }) => {

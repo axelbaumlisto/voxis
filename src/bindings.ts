@@ -261,12 +261,6 @@ async getCrashDiagnostics() : Promise<Result<CrashDiagnosticsReport, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * Manual-trigger command: check whether a newer Voxis release is available.
- * 
- * Reads the running app's own version via `app.package_info().version` (Tauri
- * v2), then does a single GET to the public GitHub releases API.
- */
 async checkForUpdate() : Promise<Result<UpdateCheckResult, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("check_for_update") };
