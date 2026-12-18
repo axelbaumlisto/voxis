@@ -327,6 +327,28 @@ pub fn get_overlay_window_position(app: AppHandle) -> Result<(i32, i32), String>
     Ok(((pos.x as f64 / scale) as i32, (pos.y as f64 / scale) as i32))
 }
 
+/// Rebuild the overlay after a persisted grip change and restore the
+/// interactive theme preview if it was on screen.
+///
+/// `reinit_overlay` ends with `show(OverlayState::Idle)`, which HIDES the OS
+/// window (ordinary idle never maps it). A grip drag/reset happens *in the
+/// preview*, so without re-revealing it the orb would vanish under the user's
+/// cursor on release.
+async fn reinit_keeping_preview(
+    app: &AppHandle,
+    orchestrator_state: &OrchestratorState,
+    config: &crate::config::AppConfig,
+) {
+    let was_visible = app
+        .get_webview_window(OVERLAY_PANEL_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    orchestrator_state.orchestrator.reinit_overlay(config).await;
+    if was_visible {
+        crate::overlay_native::webview::show_idle_preview_window(app);
+    }
+}
+
 /// Persist a user-dragged overlay position and re-pin the overlay there so it
 /// survives restarts and theme changes.
 #[tauri::command]
@@ -334,6 +356,7 @@ pub fn get_overlay_window_position(app: AppHandle) -> Result<(i32, i32), String>
 pub async fn set_overlay_custom_position(
     x: i32,
     y: i32,
+    app: AppHandle,
     paths: State<'_, AppPaths>,
     orchestrator_state: State<'_, OrchestratorState>,
 ) -> Result<(), String> {
@@ -342,7 +365,7 @@ pub async fn set_overlay_custom_position(
     config.overlay.custom_x = Some(x);
     config.overlay.custom_y = Some(y);
     factory.config().save(&config).cmd_err()?;
-    orchestrator_state.orchestrator.reinit_overlay(&config).await;
+    reinit_keeping_preview(&app, &orchestrator_state, &config).await;
     Ok(())
 }
 
@@ -351,6 +374,7 @@ pub async fn set_overlay_custom_position(
 #[tauri::command]
 #[specta::specta]
 pub async fn clear_overlay_custom_position(
+    app: AppHandle,
     paths: State<'_, AppPaths>,
     orchestrator_state: State<'_, OrchestratorState>,
 ) -> Result<(), String> {
@@ -359,7 +383,7 @@ pub async fn clear_overlay_custom_position(
     config.overlay.custom_x = None;
     config.overlay.custom_y = None;
     factory.config().save(&config).cmd_err()?;
-    orchestrator_state.orchestrator.reinit_overlay(&config).await;
+    reinit_keeping_preview(&app, &orchestrator_state, &config).await;
     Ok(())
 }
 
@@ -397,6 +421,7 @@ pub async fn set_overlay_custom_size(
 #[tauri::command]
 #[specta::specta]
 pub async fn clear_overlay_custom_size(
+    app: AppHandle,
     paths: State<'_, AppPaths>,
     orchestrator_state: State<'_, OrchestratorState>,
 ) -> Result<(), String> {
@@ -408,7 +433,7 @@ pub async fn clear_overlay_custom_size(
     config.overlay.custom_w = None;
     config.overlay.custom_h = None;
     factory.config().save(&config).cmd_err()?;
-    orchestrator_state.orchestrator.reinit_overlay(&config).await;
+    reinit_keeping_preview(&app, &orchestrator_state, &config).await;
     Ok(())
 }
 

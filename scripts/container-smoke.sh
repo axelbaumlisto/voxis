@@ -12,6 +12,8 @@
 #   - corrupt inert config -> Save works
 #   - min window size clamp
 #   - record via null-sink + fixture WAV -> overlay visible / idle hidden
+#   - recording overlay click-through -> click lands on the window below
+#   - theme preview hover grips drag/resize persist custom x/y/w/h
 #   - cloud 401 localized error; auto-type own-window guard clipboard-only
 #   - history_enabled=false skips history
 #   - onboarding EN/RU + Skip marks first run complete
@@ -240,7 +242,7 @@ install_packages() {
     pacman -Sy --noconfirm --needed --disable-sandbox \
       gtk3 webkit2gtk-4.1 libayatana-appindicator librsvg libsoup3 \
       alsa-lib alsa-plugins alsa-utils dbus \
-      xorg-server-xvfb xorg-xwininfo xdotool imagemagick \
+      xorg-server-xvfb xorg-xwininfo xorg-xev xdotool imagemagick \
       tesseract tesseract-data-eng tesseract-data-rus \
       sqlite python ttf-dejavu curl xclip xdg-utils \
       pulseaudio espeak-ng >/dev/null
@@ -1347,6 +1349,243 @@ check_overlay_and_cloud_401() {
   stop_app
 }
 
+# Overlay recording surface must be click-through: a click on the visible
+# overlay pill has to land on the window underneath (verified with an `xev`
+# target window that logs ButtonPress), never on the overlay itself.
+check_overlay_click_through() {
+  local name="recording overlay click-through"
+  echo 200 >"$HTTP_MODE_FILE"
+  local scen
+  scen="$(new_scenario "overlay-click-through")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "api_url_override=http://127.0.0.1:$HTTP_PORT/v1/audio/transcriptions" \
+    "hotkey=ctrl_r" \
+    "hotkey_hold_ms=300" \
+    "auto_type=false" \
+    "history_enabled=true" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview" \
+    "overlay_position=bottom_center" \
+    "overlay_theme=default" \
+    "overlay_margin=30" \
+    "audio_device=default" \
+    "vad_enabled=false" \
+    "vad_backend=none"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  # Target window covering the bottom-center overlay zone (120x108 pill at
+  # x=(1280-320)/2=480, y=900-108-30=762).
+  xev -geometry 700x300+290+560 -bw 0 -name voxis-ct-target -event button \
+    >"$TMP/logs/xev-ct.log" 2>&1 &
+  local xev_pid=$!
+  sleep 0.8
+  focus_main
+  xdotool keydown Control_R
+  sleep 1.0
+  if ! wait_for_overlay_visible 5; then
+    fail "$name" "overlay not mapped during hotkey hold"
+    xdotool keyup Control_R 2>/dev/null || true
+    kill "$xev_pid" 2>/dev/null || true
+    stop_app
+    return 0
+  fi
+  local owid geom ox oy ow oh cx cy labels_before labels_after xev_hits hotkey_enters
+  owid="$(xdotool search --onlyvisible --name 'Recording Overlay' 2>/dev/null | head -1 || true)"
+  geom="$(xdotool getwindowgeometry --shell "$owid" 2>/dev/null || true)"
+  ox="$(printf '%s\n' "$geom" | awk -F= '/^X=/{print $2}')"
+  oy="$(printf '%s\n' "$geom" | awk -F= '/^Y=/{print $2}')"
+  ow="$(printf '%s\n' "$geom" | awk -F= '/^WIDTH=/{print $2}')"
+  oh="$(printf '%s\n' "$geom" | awk -F= '/^HEIGHT=/{print $2}')"
+  # Stack the overlay above the xev target (no WM to keep it on top).
+  xdotool windowraise "$owid" 2>/dev/null || true
+  sleep 0.3
+  : >"$TMP/logs/xev-ct.log"
+  labels_before="$(grep -c 'on_hotkey_pressed: enter' "$APP_LOG" 2>/dev/null || true)"
+  cx=$((ox + ow / 2))
+  cy=$((oy + oh / 2))
+  xdotool mousemove "$cx" "$cy"
+  sleep 0.2
+  xdotool click 1
+  sleep 0.5
+  xev_hits="$(grep -c ButtonPress "$TMP/logs/xev-ct.log" 2>/dev/null || true)"
+  labels_after="$(grep -c 'on_hotkey_pressed: enter' "$APP_LOG" 2>/dev/null || true)"
+  hotkey_enters=$((labels_after - labels_before))
+  xdotool keyup Control_R 2>/dev/null || true
+  kill "$xev_pid" 2>/dev/null || true
+  if [ "$xev_hits" -ge 1 ] && [ "$hotkey_enters" -eq 0 ]; then
+    pass "$name" "click at overlay centre ($cx,$cy) reached the xev window below; overlay swallowed nothing"
+  else
+    fail "$name" "xev ButtonPress=$xev_hits (want >=1), overlay hotkey starts=$hotkey_enters (want 0), geom=${ox:-?},${oy:-?} ${ow:-?}x${oh:-?}"
+    save_evidence "overlay-click-through-failure.png"
+  fi
+  if wait_for_overlay_hidden 12; then
+    pass "click-through overlay hidden after release/idle" "window unmapped again"
+  else
+    fail "click-through overlay hidden after release/idle" "overlay stayed visible"
+    save_evidence "click-through-not-hidden.png"
+    tail -15 "$APP_LOG" >"$EVIDENCE_DIR/click-through-app-tail.log" 2>/dev/null || true
+  fi
+  stop_app
+}
+
+# Theme preview is the interactive surface: hovering reveals the drag grip
+# (green ✛ top-left), press-and-hold + drag moves the window and persists
+# overlay_custom_x/y, and the bottom-right resize grip persists
+# overlay_custom_w/h.
+check_preview_grips() {
+  local name="theme preview grips (hover/drag/resize)"
+  local scen
+  scen="$(new_scenario "preview-grips")"
+  seed_config "$scen" \
+    "first_run_completed=true" \
+    "active_provider=groq" \
+    "api_key=sk-smoke-key" \
+    "hotkey=ctrl_r" \
+    "overlay_enabled=true" \
+    "overlay_backend=webview" \
+    "overlay_theme=metaballs3d" \
+    "overlay_position=bottom_center" \
+    "overlay_margin=30" \
+    "audio_device=default"
+  if ! launch_app "$scen" "en_US.UTF-8"; then
+    fail "$name" "app did not launch"
+    return 0
+  fi
+  if ! open_settings; then
+    fail "$name" "could not open Settings"
+    stop_app
+    return 0
+  fi
+  # Scroll the Overlay section's Preview button into view and click it.
+  # OCR occasionally misses the label on one frame, so retry a few times and
+  # verify the overlay window actually mapped.
+  local found=0 i clicked=0 owid="" geom
+  for i in $(seq 1 10); do
+    if screen_has "Preview"; then found=1; break; fi
+    scroll_content 4
+  done
+  if [ "$found" -eq 1 ]; then
+    for i in 1 2 3 4; do
+      if click_text "Preview" last >/dev/null 2>&1; then
+        owid="$(xdotool search --onlyvisible --name 'Recording Overlay' 2>/dev/null | head -1 || true)"
+        if [ -n "$owid" ]; then clicked=1; break; fi
+      fi
+      sleep 0.4
+    done
+  fi
+  if [ "$clicked" -ne 1 ]; then
+    fail "$name" "Preview button not found/clickable or overlay did not map"
+    save_evidence "preview-grips-missing.png"
+    stop_app
+    return 0
+  fi
+  sleep 1.0
+  local ox oy ow oh
+  geom="$(xdotool getwindowgeometry --shell "$owid" 2>/dev/null || true)"
+  ox="$(printf '%s\n' "$geom" | awk -F= '/^X=/{print $2}')"
+  oy="$(printf '%s\n' "$geom" | awk -F= '/^Y=/{print $2}')"
+  ow="$(printf '%s\n' "$geom" | awk -F= '/^WIDTH=/{print $2}')"
+  oh="$(printf '%s\n' "$geom" | awk -F= '/^HEIGHT=/{print $2}')"
+  if [ -z "$owid" ] || [ -z "$ox" ] || [ -z "$oy" ]; then
+    fail "$name" "preview overlay window not mapped"
+    save_evidence "preview-grips-missing.png"
+    stop_app
+    return 0
+  fi
+  # Hover over the preview centre: the drag grip (green ✛, rgb(34,197,94))
+  # must appear in the top-left 20x20 corner.
+  xdotool mousemove $((ox + ow / 2)) $((oy + oh / 2))
+  sleep 0.7
+  import -display :99 -window root "$TMP/screen.png" 2>/dev/null || true
+  local green
+  green="$(convert "$TMP/screen.png" -crop "20x20+${ox}+${oy}" +repage \
+    -fuzz 22% -fill white -opaque "rgb(34,197,94)" -fill black +opaque white \
+    -format "%[fx:mean*w*h]" info: 2>/dev/null || echo 0)"
+  green="${green%.*}"
+  local hover_ok=0
+  if [ -n "$green" ] && [ "$green" -ge 20 ] 2>/dev/null; then hover_ok=1; fi
+  if [ "$hover_ok" -eq 1 ]; then
+    pass "preview hover reveals drag grip" "green ✛ pixels=$green in the top-left 20x20 corner"
+  else
+    fail "preview hover reveals drag grip" "green pixels=${green:-0} (want >=20) at ${ox},${oy} ${ow}x${oh}"
+    save_evidence "preview-grip-hover-failure.png"
+  fi
+  # Press-and-hold on the grip (>= ARM_MS=300) and drag +120,+48.
+  local gx=$((ox + 6)) gy=$((oy + 6)) k
+  xdotool mousemove "$gx" "$gy"
+  sleep 0.2
+  xdotool mousedown 1
+  sleep 0.55
+  for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    xdotool mousemove $((gx + k * 10)) $((gy + k * 4))
+    sleep 0.03
+  done
+  sleep 0.2
+  xdotool mouseup 1
+  sleep 0.7
+  local cpos_x cpos_y moved_x moved_y
+  cpos_x="$(config_get "$scen" overlay_custom_x)"
+  cpos_y="$(config_get "$scen" overlay_custom_y)"
+  geom="$(xdotool getwindowgeometry --shell "$owid" 2>/dev/null || true)"
+  moved_x="$(printf '%s\n' "$geom" | awk -F= '/^X=/{print $2}')"
+  moved_y="$(printf '%s\n' "$geom" | awk -F= '/^Y=/{print $2}')"
+  if [ -n "$cpos_x" ] && [ -n "$cpos_y" ] && [ "$moved_x" -gt "$ox" ] 2>/dev/null && [ "$moved_y" -gt "$oy" ] 2>/dev/null; then
+    pass "preview drag moves overlay and persists position" "custom_x/y=${cpos_x},${cpos_y} (window ${ox},${oy} -> ${moved_x},${moved_y})"
+  else
+    fail "preview drag moves overlay and persists position" "custom_x/y=${cpos_x:-empty},${cpos_y:-empty} window ${ox},${oy} -> ${moved_x:-?},${moved_y:-?}"
+    save_evidence "preview-drag-failure.png"
+  fi
+  # set_overlay_custom_position re-inits the overlay backend (window is
+  # re-pinned/clamped to the persisted spot, and may be recreated): re-read
+  # the live window id + geometry before the resize gesture.
+  sleep 0.4
+  owid="$(xdotool search --onlyvisible --name 'Recording Overlay' 2>/dev/null | head -1 || true)"
+  geom="$(xdotool getwindowgeometry --shell "$owid" 2>/dev/null || true)"
+  ox="$(printf '%s\n' "$geom" | awk -F= '/^X=/{print $2}')"
+  oy="$(printf '%s\n' "$geom" | awk -F= '/^Y=/{print $2}')"
+  ow="$(printf '%s\n' "$geom" | awk -F= '/^WIDTH=/{print $2}')"
+  oh="$(printf '%s\n' "$geom" | awk -F= '/^HEIGHT=/{print $2}')"
+  if [ -z "$ox" ] || [ -z "$oy" ] || [ -z "$ow" ] || [ -z "$oh" ]; then
+    fail "preview resize grip resizes overlay and persists size" "overlay window lost after drag re-init"
+    save_evidence "preview-resize-failure.png"
+    stop_app
+    return 0
+  fi
+  # Hover again, then drag the bottom-right resize grip +64,+64.
+  xdotool mousemove $((ox + ow / 2)) $((oy + oh / 2))
+  sleep 0.6
+  local rx=$((ox + ow - 7)) ry=$((oy + oh - 7))
+  xdotool mousemove "$rx" "$ry"
+  sleep 0.4
+  xdotool mousedown 1
+  sleep 0.25
+  for k in 1 2 3 4 5 6 7 8; do
+    xdotool mousemove $((rx + k * 8)) $((ry + k * 8))
+    sleep 0.04
+  done
+  sleep 0.2
+  xdotool mouseup 1
+  sleep 0.7
+  local csize_w csize_h new_w new_h
+  csize_w="$(config_get "$scen" overlay_custom_w)"
+  csize_h="$(config_get "$scen" overlay_custom_h)"
+  geom="$(xdotool getwindowgeometry --shell "$owid" 2>/dev/null || true)"
+  new_w="$(printf '%s\n' "$geom" | awk -F= '/^WIDTH=/{print $2}')"
+  new_h="$(printf '%s\n' "$geom" | awk -F= '/^HEIGHT=/{print $2}')"
+  if [ -n "$csize_w" ] && [ -n "$csize_h" ] && [ "$new_w" -gt "$ow" ] 2>/dev/null && [ "$new_h" -gt "$oh" ] 2>/dev/null; then
+    pass "preview resize grip resizes overlay and persists size" "custom_w/h=${csize_w},${csize_h} (window ${ow}x${oh} -> ${new_w}x${new_h})"
+  else
+    fail "preview resize grip resizes overlay and persists size" "custom_w/h=${csize_w:-empty},${csize_h:-empty} window ${ow}x${oh} -> ${new_w:-?}x${new_h:-?}"
+    save_evidence "preview-resize-failure.png"
+  fi
+  stop_app
+}
+
 check_auto_type_guard_and_clipboard() {
   local name="auto-type own-window guard -> clipboard-only"
   echo 200 >"$HTTP_MODE_FILE"
@@ -2230,6 +2469,8 @@ check_fresh_cloud_provider_and_sections
 check_retention_zero_preserves_rows
 check_corrupt_config_save
 check_overlay_and_cloud_401
+check_overlay_click_through
+check_preview_grips
 check_auto_type_guard_and_clipboard
 check_history_disabled
 check_onboarding_locales

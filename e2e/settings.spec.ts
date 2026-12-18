@@ -175,4 +175,44 @@ test.describe("Settings Page", () => {
     expect(options).toContain("Alt (Right)");
     expect(options).toContain(isMac ? "Cmd (Right)" : "Super (Right)");
   });
+
+  test("update check result renders as a muted status row, not a button", async ({
+    page,
+  }) => {
+    await page.evaluate(() => {
+      (window as any).__TAURI_MOCK__.setHandler("check_for_update", () => ({
+        current_version: "0.3.0",
+        latest_version: "0.3.0",
+        update_available: false,
+        release_url:
+          "https://github.com/axelbaumlisto/voxis/releases/tag/v0.3.0",
+      }));
+    });
+    await expect(page.locator("text=Loading...")).toBeHidden({ timeout: 5000 });
+
+    await page.locator('[data-testid="settings-section-toggle-Advanced"]').click();
+    await page.getByTestId("check-for-update-button").click();
+    const result = page.getByTestId("check-for-update-result");
+    await expect(result).toBeVisible();
+    await expect(result).toContainText("0.3.0");
+
+    const style = await result.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const probe = document.createElement("span");
+      probe.style.color = "var(--fg-muted)";
+      document.body.appendChild(probe);
+      const muted = getComputedStyle(probe).color;
+      probe.remove();
+      return {
+        color: cs.color,
+        muted,
+        borderTopWidth: cs.borderTopWidth,
+        borderTopStyle: cs.borderTopStyle,
+      };
+    });
+    // Muted status row: --fg-muted text, no button-like border.
+    expect(style.color).toBe(style.muted);
+    expect(style.borderTopWidth).toBe("0px");
+    expect(style.borderTopStyle).toBe("none");
+  });
 });
