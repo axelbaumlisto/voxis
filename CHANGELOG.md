@@ -1,3 +1,21 @@
+## v0.3.6 (Voxis desktop)
+
+### Changed
+- **Overlay hover internals: one policy for every platform.** The
+  `overlay://pointer-inside` signal is now produced by a single pure
+  `HoverTracker` state machine in `overlay_native/webview.rs::hover`
+  (enter + 400 ms re-ping while inside, `false` once on leave, silent while
+  hidden), unit-tested on all platforms. The GTK and macOS layers are thin
+  adapters over it: GTK shares one tracker across the webview + toplevel
+  widgets, macOS splits frame reading (main thread) from cursor reading
+  (CGEvent) and polls at 50 ms only while the overlay is visible, dropping
+  to 150 ms while it is hidden (no more 20 Hz main-thread wakeups in the
+  idle/tray state). The frontend drops redundant DOM listeners and keeps
+  `pointermove`/`pointerleave` only as a fallback.
+- No user-visible behaviour change intended; macOS hover reveal/leave/re-hover
+  and drag persistence re-verified on the macOS build; Linux GTK path
+  compile-checked and re-gated in the container smoke on the shipped binary.
+
 ## v0.3.5 (Voxis desktop)
 
 ### Fixed

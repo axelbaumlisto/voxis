@@ -210,7 +210,12 @@ mod hover_mac {
     use tauri::{AppHandle, Manager};
 
     static STARTED: AtomicBool = AtomicBool::new(false);
-    const POLL_INTERVAL: Duration = Duration::from_millis(50);
+    /// Poll cadence while the overlay is on screen.
+    const VISIBLE_POLL: Duration = Duration::from_millis(50);
+    /// While the overlay is hidden (the default idle state) we still need to
+    /// notice when it appears, but a slow cadence avoids waking the main
+    /// thread 20×/s for an invisible window.
+    const HIDDEN_POLL: Duration = Duration::from_millis(150);
 
     /// Start the watcher once per process (the overlay window is a singleton).
     pub fn ensure_started(app: &AppHandle) {
@@ -223,10 +228,15 @@ mod hover_mac {
             .spawn(move || {
                 let mut tracker = HoverTracker::default();
                 loop {
-                    std::thread::sleep(POLL_INTERVAL);
-                    if let Some(payload) = tracker.observe(cursor_inside(&app), Instant::now()) {
+                    let observation = cursor_inside(&app);
+                    if let Some(payload) = tracker.observe(observation, Instant::now()) {
                         emit(&app, payload);
                     }
+                    std::thread::sleep(if observation.is_some() {
+                        VISIBLE_POLL
+                    } else {
+                        HIDDEN_POLL
+                    });
                 }
             });
         if spawned.is_err() {
