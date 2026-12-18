@@ -1,0 +1,70 @@
+Container: debian:trixie  out: /tmp/voxis-smoke-v034
+Binary: /tmp/voxis-release-034/voice (mounted read-only at /opt/voxis/voice)
+
+== Installing container dependencies ==
+
+== Starting Xvfb + DBus ==
+[PASS] infra: Xvfb 1280x900 + session bus — 
+[PASS] no-device hotkey error surface — single localized no-device surface
+[PASS] no-device error no reflow — tabs still rendered below status bar
+[PASS] unconfigured hotkey typed error + Open Settings — missing_api_key copy + Open Settings action
+[PASS] unconfigured Open Settings navigation — setup card visible in Settings
+
+== Starting PulseAudio null-sink + TTS fixture ==
+[PASS] infra: PulseAudio null-sink (vsink + vsink.monitor) — 
+[PASS] infra: fixture WAV ready (fixture.wav) — 
+[PASS] infra: pipe-source microphone (vmic) — 
+[PASS] infra: null-sink monitor carries fixture audio — 
+[PASS] fresh launch provider mode (cloud) — active_provider=groq renders Cloud fields, local panel hidden
+[PASS] all Settings sections render (EN) — Transcription/Recording/Output/Overlay/History/Advanced
+[PASS] min window size clamp — requested 400x300 -> 860x600
+[PASS] retention_limit=0 keeps 3 rows — 3 seeded rows preserved across startup
+[PASS] retention legacy normalize on save — retention_period=never, rows=3
+[PASS] corrupt inert config -> Save works — save_config accepted inert corrupt fields; retention normalized to never
+[PASS] overlay hidden at idle — no visible Recording Overlay window at idle
+[PASS] overlay visible while recording — Recording Overlay mapped during hotkey hold
+[PASS] recording state surfaced — status/overlay shows Recording
+[PASS] cloud 401 localized error — localized 401 copy without raw provider body
+[PASS] overlay hidden after error/idle — window unmapped again
+[PASS] recording overlay click-through — click at overlay centre (640,816) reached the xev window below; overlay swallowed nothing
+[PASS] click-through overlay hidden after release/idle — window unmapped again
+[PASS] preview hover reveals drag grip — green ✛ pixels=110 in the top-left 20x20 corner
+[PASS] preview drag moves overlay and persists position — custom_x/y=700,798 (window 580,750 -> 700,780)
+[PASS] preview resize grip resizes overlay and persists size — custom_w/h=184,184 (window 120x120 -> 184x184)
+[SKIP] auto-type own-window guard -> clipboard-only — own-window guard log + history row present; arboard clipboard handoff needs a CLIPBOARD_MANAGER (none under Xvfb; clip='')
+[PASS] history_enabled=false skips history — transcription succeeded but no history row added
+[PASS] onboarding EN — welcome + localized skip copy
+[PASS] onboarding EN Skip marks first run complete — first_run_completed=true
+[PASS] onboarding RU — welcome + localized skip copy
+[PASS] onboarding RU Skip marks first run complete — first_run_completed=true
+[PASS] llm.api_key placeholder/copy — placeholder + suggestions-only fallback copy visible
+[PASS] VAD legacy true/none toggle (silero) — off-read -> ON writes enabled=true backend=silero
+[PASS] diagnostics export failure — localized error surfaced
+[PASS] diagnostics export success — folder created; api key redacted
+[PASS] profile export empty-path validation — inline path-required error
+[PASS] profile export failure — localized error for unwritable path
+[PASS] profile export success — new sealed profile file written
+[PASS] update check idle state — Check for Updates button rendered
+[PASS] update check error state — localized neutral error copy
+[SKIP] update check checking/available/up-to-date — deterministic offline container (unit tests cover states)
+[PASS] Run onboarding again — onboarding opened; api_key kept; first_run_completed=false
+[PASS] fresh launch provider mode (local) — active_provider=local renders local panel, cloud fields hidden
+[PASS] local model import — tiny fixture imported offline
+[PASS] local model verify — verify command recreated .verified marker (verified_at":1797581757)
+[PASS] local model delete confirm cancel — Escape closes dialog and keeps model card
+[PASS] local model delete — model removed after in-app confirm
+[SKIP] local model download install — requires network + ~247 MB download; import/verify/delete exercised offline
+[SKIP] broken warm-engine — needs a real warmed ASR engine; cold broken status covered by unit/UI tests
+[PASS] history entry delete confirm cancel — Escape closes dialog, entry kept
+[PASS] history entry delete — one row deleted after in-app confirm
+[PASS] history clear confirm cancel — Escape keeps the row
+[PASS] history clear — history cleared after in-app confirm
+[PASS] dictionary delete confirm cancel — Escape keeps entry
+[PASS] dictionary delete — entry removed after in-app confirm
+[PASS] RU pluralization (1) — found '1 запись' + RU nav copy
+[PASS] RU pluralization (2) — found '2 записи' + RU nav copy
+[PASS] RU pluralization (5) — found '5 записей' + RU nav copy
+[PASS] tray no-host non-fatal — app alive; logged 'system tray unavailable'; no panic
+[PASS] single-instance — second launch handed off and exited; primary alive
+[PASS] Esc hide-or-quit (no tray) — Esc quit the process when tray unavailable
+[SKIP] X button close/hide-or-quit — Xvfb has no window manager/titlebar; covered by close_action unit tests + desktop manual sign-off

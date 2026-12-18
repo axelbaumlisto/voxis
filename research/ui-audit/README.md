@@ -250,7 +250,11 @@ caveats; one real app bug was fixed:
     persists `overlay_custom_w/h` (window 120x120 -> 184x184).
   Result with a fresh Linux arm64 build from HEAD (`rust:1.95-trixie`):
   **PASS=58 FAIL=0 SKIP=5**, durable evidence
-  `research/ui-audit/container-smoke/2026-12-18-v0.3.4-arm64-{run,console}.txt`.
+  `research/ui-audit/container-smoke/2026-12-18-v0.3.4-arm64-{run,console}.txt`;
+  the **shipped v0.3.4 Linux x64 release binary** (`voxis-linux-x64-gui`, 56,860,144 B,
+  sha256 `253bf11fb98db172ff5d742de3d14c551b393afee93ff406e037417c18f535ac`)
+  passed the same gate **PASS=58 FAIL=0 SKIP=5**
+  (`research/ui-audit/container-smoke/2026-12-18-v0.3.4-x64-{run,console}.txt`).
   - **Real app bug found by the new gate and fixed:** after a grip drag/reset in
     the theme preview, `set_overlay_custom_position` / `clear_overlay_custom_*`
     called `reinit_overlay`, which ends in `show(OverlayState::Idle)` — and Idle
