@@ -261,6 +261,23 @@ caveats; one real app bug was fixed:
     always hides the overlay window, so the preview vanished under the cursor
     on release (resize then had no window to grip). `reinit_keeping_preview`
     re-shows the idle preview when the window was visible before the reinit.
+
+  - **macOS hover fix (v0.3.5, 2026-12-18):** the v0.3.3 `setAcceptsMouseMovedEvents`
+    + DOM `pointerenter`/`mousemove` change did NOT actually deliver hover
+    moves to the non-key overlay window on macOS (verified with a temporary
+    `debug_log_overlay` build: `dbg-enter` only fired on a click/drag,
+    `dbg-move` never did; the earlier "PASS" screenshots were produced by a
+    synthetic drag that carried `pointerenter` with it). Proper fix:
+    `overlay_native/webview.rs::hover_mac` — a 50 ms macOS watcher polls the
+    global cursor (CGEvent, no permissions) against the overlay frame and
+    emits `overlay://pointer-inside` (edge + 400 ms re-ping while inside,
+    `false` on leave/hide), the same contract the GTK hover hook provides on
+    Linux. Verified on macOS build from HEAD: hovering the 120×120 preview
+    shows the green ✛ + resize dots (434 green pixels in the top-left 40×40),
+    moving away hides them (0), re-hovering shows them again; press-hold +
+    drag persists `overlay_custom_x/y=816,841`, resize grip persists
+    `overlay_custom_w/h=190,190`; evidence `manual-signoff/17-*fix34*`,
+    `18-*fix34*`, `19-*fix34*`. Unit test `test_macos_hover_point_in_rect`.
 - **Shipped v0.3.2 release binary provenance (2026-12-18):** the actual
     v0.3.2 Linux x64 GUI release artifact (`/tmp/voxis-release-032/voice`,
     `voxis-linux-x64-gui`, 56,857,560 bytes, sha256

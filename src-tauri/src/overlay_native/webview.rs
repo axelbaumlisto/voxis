@@ -110,6 +110,111 @@ mod hover {
     }
 }
 
+/// macOS hover watcher: AppKit does NOT deliver mouse-moved events to a
+/// non-key window (`.focusable(false)`), even with
+/// `acceptsMouseMovedEvents = true`, so WKWebView never sees a DOM
+/// `pointermove`/`mouseenter` while the pointer merely hovers the preview.
+/// The GTK backend solves this with crossing events; on macOS we poll the
+/// global cursor position (CGEvent, no permissions needed) against the
+/// overlay frame and emit `overlay://pointer-inside` exactly like the GTK
+/// hover hook. The frame is read on the main thread (AppKit invariant).
+#[cfg(target_os = "macos")]
+mod hover_mac {
+    use super::events;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tauri::{AppHandle, Emitter, Manager};
+
+    static STARTED: AtomicBool = AtomicBool::new(false);
+
+    /// Start the watcher once per process (the overlay window is a singleton).
+    pub fn ensure_started(app: &AppHandle) {
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = app.clone();
+        let spawned = std::thread::Builder::new()
+            .name("overlay-mac-hover".into())
+            .spawn(move || {
+                let mut was_inside: Option<bool> = None;
+                let mut last_ping = std::time::Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let cur = cursor_inside(&app);
+                    match cur {
+                        None => was_inside = None, // overlay hidden: stay quiet
+                        Some(true) => {
+                            // Re-ping while inside (bounded rate) so the
+                            // frontend's 5 s idle fallback never hides the
+                            // handles while the pointer rests on the orb.
+                            if was_inside != Some(true)
+                                || last_ping.elapsed() >= Duration::from_millis(400)
+                            {
+                                let _ = app.emit(events::POINTER_INSIDE, true);
+                                last_ping = std::time::Instant::now();
+                            }
+                            was_inside = Some(true);
+                        }
+                        Some(false) => {
+                            if was_inside == Some(true) || was_inside.is_none() {
+                                let _ = app.emit(events::POINTER_INSIDE, false);
+                            }
+                            was_inside = Some(false);
+                        }
+                    }
+                }
+            });
+        if spawned.is_err() {
+            STARTED.store(false, Ordering::SeqCst);
+            tracing::warn!("webview: failed to spawn macOS overlay hover watcher");
+        }
+    }
+
+    /// `Some(inside)` when the overlay is visible, else `None` (hidden).
+    fn cursor_inside(app: &AppHandle) -> Option<bool> {
+        use core_graphics::event::CGEvent;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+        let (tx, rx) = mpsc::channel();
+        let app_for_main = app.clone();
+        app.run_on_main_thread(move || {
+            let rect = app_for_main
+                .get_webview_window(super::OVERLAY_PANEL_LABEL)
+                .and_then(|w| {
+                    if !w.is_visible().unwrap_or(false) {
+                        return None;
+                    }
+                    let pos = w.outer_position().ok()?;
+                    let size = w.outer_size().ok()?;
+                    let scale = w.scale_factor().unwrap_or(1.0).max(1.0);
+                    Some((
+                        pos.x as f64 / scale,
+                        pos.y as f64 / scale,
+                        size.width as f64 / scale,
+                        size.height as f64 / scale,
+                    ))
+                });
+            let _ = tx.send(rect);
+        })
+        .ok()?;
+        let (wx, wy, ww, wh) = rx.recv().ok()??;
+
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()?;
+        let event = CGEvent::new(source).ok()?;
+        let p = event.location();
+        Some(super::point_in_rect(p.x, p.y, wx, wy, ww, wh))
+    }
+}
+
+/// True when the global cursor point `(px, py)` lies inside the overlay frame
+/// `(wx, wy, ww, wh)` (top-left origin logical px, same space as CGEvent).
+/// Pure so it can be unit-tested on any platform.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn point_in_rect(px: f64, py: f64, wx: f64, wy: f64, ww: f64, wh: f64) -> bool {
+    px >= wx && px < wx + ww && py >= wy && py < wy + wh
+}
+
 /// Cross-platform overlay backend backed by a plain Tauri `WebviewWindow`.
 ///
 /// Construct with [`WebviewOverlay::new`] when an `AppHandle` is available.
@@ -160,6 +265,8 @@ impl WebviewOverlay {
                 // Do not show here: visibility is driven by show()/hide(), and
                 // a reused window must stay hidden until an active state or a
                 // theme preview asks for it.
+                #[cfg(target_os = "macos")]
+                hover_mac::ensure_started(&app);
                 return Ok(Self {
                     running: Arc::new(AtomicBool::new(true)),
                     app,
@@ -206,6 +313,9 @@ impl WebviewOverlay {
         }
         rx.recv()
             .map_err(|e| format!("main-thread webview result channel closed: {e}"))??;
+
+        #[cfg(target_os = "macos")]
+        hover_mac::ensure_started(&app);
 
         Ok(Self {
             running: Arc::new(AtomicBool::new(true)),
@@ -897,6 +1007,16 @@ mod tests {
         assert_eq!(events::SPECTRUM_BINS, "overlay://spectrum-bins");
         assert_eq!(events::THEME, "overlay://theme");
         assert_eq!(events::POINTER_INSIDE, "overlay://pointer-inside");
+    }
+
+    #[test]
+    fn test_macos_hover_point_in_rect() {
+        // 120x120 overlay at (696, 781): corners in, outside points out.
+        assert!(point_in_rect(696.0, 781.0, 696.0, 781.0, 120.0, 120.0));
+        assert!(point_in_rect(756.0, 841.0, 696.0, 781.0, 120.0, 120.0));
+        assert!(!point_in_rect(816.0, 841.0, 696.0, 781.0, 120.0, 120.0));
+        assert!(!point_in_rect(695.9, 841.0, 696.0, 781.0, 120.0, 120.0));
+        assert!(!point_in_rect(756.0, 901.0, 696.0, 781.0, 120.0, 120.0));
     }
 
     #[test]

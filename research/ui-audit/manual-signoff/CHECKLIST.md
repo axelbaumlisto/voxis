@@ -45,3 +45,31 @@
 - Second overlay attempt: pressing `Предпросмотр` logs `emit overlay state -> Idle (hide)` and creates the layer-25 120×120 overlay window titled `Recording Overlay`; it renders correctly. Leaving Settings removes it and logs `Overlay hidden`.
 - App was quit cleanly with `osascript -e 'tell application "Voxis" to quit'`; no residual `voice` process.
 - Fresh config `/tmp/voxis-signoff2` was discarded cleanly (margin back to 30, LLM toggle not saved).
+
+## macOS hover fix, verified for real (2026-12-18, build from HEAD + `hover_mac`)
+
+The earlier v0.3.3 verification of items 2–3 was a **false PASS**: the green ✛
+appeared because a synthetic `drag` happened to deliver a `pointerenter` with
+the button down; a plain hover never revealed the grips because AppKit does not
+deliver mouse-moved events to a non-key (`focusable(false)`) window even with
+`acceptsMouseMovedEvents = true` (confirmed with a temporary `debug_log_overlay`
+build: `dbg-enter` only on click/drag, `dbg-move` never).
+
+Fix: `overlay_native/webview.rs::hover_mac` polls the global cursor (CGEvent)
+every 50 ms against the overlay frame and emits `overlay://pointer-inside`
+(edge + 400 ms re-ping while inside, `false` on leave/hide) — same contract as
+the Linux GTK hover hook. Verified on a macOS build from HEAD:
+
+- hover the 120×120 preview → green drag grip + resize dots visible
+  (434 green pixels in the top-left 40×40) — `17-overlay-grip-hover-fix34*.png`
+- move pointer away → grips hidden (0 green pixels)
+- re-hover → visible again (434)
+- press-and-hold on the grip + drag → window moved 696,781 → 816,841,
+  `overlay_custom_x/y = 816,841` persisted — `18-overlay-drag-fix34*.png`
+- hover after drag → grip visible at the new spot; drag the resize grip →
+  window 120×120 → 190×190, `overlay_custom_w/h = 190,190` persisted —
+  `19-overlay-resize-fix34*.png`
+- unit test `test_macos_hover_point_in_rect`; `cargo test -p voice --lib` 840
+  passed / 0 failed; clippy `--all-targets -D warnings` clean.
+
+Items 2 and 3 stay **PASS** on this stronger evidence.
