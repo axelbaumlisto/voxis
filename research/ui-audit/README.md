@@ -13,7 +13,7 @@ of scope for headless Chromium/Xvfb.
 | `e2e/helpers/tauriMock.ts` | Shared Tauri IPC mock base (`installTauriMock`) used by the settings/local-model E2E specs: config/models state, events, `invokeOverrides`, and handler extension. |
 | `e2e/fixtures/settingsMock.ts` | Settings-snapshot adapter over `installTauriMock` (deterministic locale/config/models, Cloud/Local, providers, prompts, themes, diagnostics). |
 | `scripts/container-smoke.sh` | Linux container gate: Arch/Debian + Xvfb + PulseAudio null-sink + TTS fixture WAV + xdotool, runs the real `voice` binary. Supports `--infra-only` for environments without a Linux binary. |
-| `research/ui-audit/snapshots/` | Committed golden PNG baselines (`<locale>/section-*.png`, full-page collapsed-Advanced shot) asserted pixel-for-pixel by `toHaveScreenshot` in `e2e/settings-snapshots.spec.ts`. Update intentionally with `--update-snapshots`. |
+| `research/ui-audit/snapshots/` | Committed golden PNG baselines, platform-scoped (`<platform>/<locale>/section-*.png`, full-page collapsed-Advanced shot): `darwin/` for local macOS runs, `linux/` generated in the `voxis-docs` CI container. Asserted by `toHaveScreenshot` in `e2e/settings-snapshots.spec.ts`. Update intentionally with `--update-snapshots` on the matching platform. |
 | `research/ui-audit/container-smoke/` | Default container-smoke evidence dir (`run.log` + failure screenshots/OCR state). Durable committed run evidence: `2026-12-17-full-run.txt` (container log) + `2026-12-17-full-console.txt` (host console) — Task 27 run on a local release build, `PASS=53 FAIL=0 SKIP=5`; and `2026-12-18-v0.3.2-run.txt` (container log) + `2026-12-18-v0.3.2-console.txt` (host console) — shipped v0.3.2 Linux x64 release binary (`sha256 df37eaf…`), `PASS=53 FAIL=0 SKIP=5`. |
 | `research/ui-audit/manual-signoff/` | Desktop-compositor manual sign-off run (macOS 27.2.1 / Voxis 0.3.2, 2026-12-18): `CHECKLIST.md` + 24 screenshots. Initial v0.3.2 run: 11 PASS, 1 FAIL (macOS overlay hover grips never appeared → drag/resize unreachable), 3 NOT VERIFIED. **After the fix** (commit `784ca16`: NSWindow `acceptsMouseMovedEvents` + `pointerenter`/`mousemove` pings, verified on a local build): drag and resize grips PASS (`17-*`/`18-*`/`19-*`); the last two items (click-through hit-testing, muted update-check row) were then closed on the real Linux binary in the container gate + an e2e assertion → **final totals 15 PASS / 0 FAIL / 0 NOT VERIFIED**. |
 
@@ -29,7 +29,7 @@ bunx playwright test e2e/settings-snapshots.spec.ts
   is simulated as macOS; viewport is fixed at 1280px; `prefers-reduced-motion`
   plus injected CSS disable transitions/animations and scrollbar-width
   differences; screenshots are element-scoped (no Layout clock).
-- Per locale (`en/`, `ru/`), asserts 10 screenshots against committed golden PNGs in `research/ui-audit/snapshots/<locale>/` via Playwright's `expect(locator).toHaveScreenshot()` (baseline path configured in `playwright.config.ts`):
+- Per platform and locale (`<platform>/en/`, `<platform>/ru/`), asserts 10 screenshots against committed golden PNGs in `research/ui-audit/snapshots/<platform>/<locale>/` via Playwright's `expect(locator).toHaveScreenshot()` (baseline path configured in `playwright.config.ts`):
   - `section-transcription.png`, `section-recording-hotkey.png`,
     `section-output.png`, `section-overlay.png`, `section-history-privacy.png`,
     `section-advanced-about.png` (expanded) — configured Cloud baseline,
@@ -118,9 +118,9 @@ trap.
   without raw provider body.
 - Auto-type own-window guard: Voxis focused → clipboard-only. The script
   requires the `Typing/pasting skipped because a Voxis window is focused`
-  log line **and** the history row; clipboard-readback (`xclip -o`) is a
-  documented SKIP under Xvfb (see Explicit SKIPs) because no
-  `CLIPBOARD_MANAGER` is present.
+  log line, the history row, **and** the real clipboard text captured live
+  during arboard's ~100 ms CLIPBOARD ownership window (a tight `xclip -o`
+  loop; no `CLIPBOARD_MANAGER` needed under Xvfb).
 - `history_enabled=false` → no history row despite successful transcription.
 - Onboarding EN/RU (welcome + localized Skip; Skip is clicked in both locales
   and sets `first_run_completed=true`).
@@ -133,6 +133,11 @@ trap.
   success (secret redacted), profile export empty-path/unwritable-path errors +
   success, update-check idle + offline localized error, Run onboarding again
   (keeps `api_key`, sets `first_run_completed=false`, opens onboarding).
+- Update check positive states: a second scenario points
+  `VOXIS_UPDATE_API_URL` (test-only env override in `commands/update_check.rs`)
+  at the local fake server's `/releases/latest`; tag `v99.99.99` must show the
+  available row + Download link, then tag `v0.0.1` must show the muted
+  up-to-date row.
 - Local model import/verify/delete with a tiny offline fixture and in-app
   ConfirmDialog cancel/confirm; History entry delete, History Clear, Dictionary
   delete in-app confirm dialogs. Cancel is Escape; confirm clicks the dialog's
@@ -145,29 +150,25 @@ trap.
   `5 записей` + RU nav copy).
 - Tray no-host non-fatal, single-instance handoff (second launch exits, one
   process stays), Esc quits when tray is unavailable, in-app Quit exits.
+- X button close: a dedicated Xvfb display (:98) runs the openbox window
+  manager; `wmctrl -c Voxis` sends the same `WM_DELETE_WINDOW` a titlebar X
+  click does, and the app must quit (no tray host → `close_action` = Quit).
 
 ### Explicit SKIPs (matches `scripts/container-smoke.sh` exactly)
 
 - **All app checks (`--infra-only`)** — harness validates container infra only;
   no voice binary is exercised, so every app check is reported as SKIP.
-- **Auto-type own-window guard clipboard persistence (Xvfb only)** — the
-  own-window guard log line and history row are required and PASS; under
-  headless X11 with no `CLIPBOARD_MANAGER`, arboard drops its selection
-  window when the copy handle returns, so `xclip -o` reads empty. The check
-  reports SKIP only when the guard log + history row prove the guard ran; a
-  missing guard log/history is still a FAIL. Clipboard persistence itself is
-  covered by output unit tests + the desktop manual sign-off.
-- **Local model Download install** — needs network + ~247 MB download;
-  import/verify/delete are exercised offline with a valid tiny fixture.
+- **Own-window guard clipboard capture** — only if the tight `xclip -o`
+  capture loop races past arboard's short ownership window (no
+  `CLIPBOARD_MANAGER` under Xvfb): the guard log + history row + that skip
+  prove the guard ran; clipboard persistence itself is covered by output unit
+  tests + the desktop manual sign-off. Normally this is a PASS.
+- **Local model Download install** — needs network + ~247 MB download from
+  HuggingFace; import/verify/delete are exercised offline with a valid tiny
+  fixture.
 - **Broken warm-engine** — requires a real warmed ASR engine; cold
   broken/status/delete paths are covered by unit/UI tests and the local model
   fixture path.
-- **Update check checking/available/up-to-date** — deterministic offline
-  container maps `api.github.com` to 127.0.0.1; idle + localized error are
-  verified, positive states are covered by unit tests.
-- **X button close/hide-or-quit** — Xvfb has no window manager/titlebar; Esc
-  no-tray quit + `close_action` unit tests cover the decision; native X button
-  is in the desktop manual sign-off.
 
 Everything else the script checks is required: missing/not-found elements or
 missing proof (e.g. transcription log before asserting `history_enabled=false`,
@@ -279,6 +280,20 @@ caveats; one real app bug was fixed:
     `overlay_custom_w/h=190,190`; evidence `manual-signoff/17-*fix34*`,
     `18-*fix34*`, `19-*fix34*`. Unit test `test_macos_hover_point_in_rect`.
 
+  - **v0.3.7 (2026-12-18):** macOS hover watcher is now visibility-gated
+    (`show_os_overlay_window`/`hide_os_overlay_window` publish a condvar signal)
+    so it sleeps with zero wakeups while the overlay is hidden; installed
+    macOS v0.3.7 re-verified: hover 434 px → leave 0 → re-hover 434, drag
+    `overlay_custom_x/y=816,841`, resize `overlay_custom_w/h=190,190`.
+    Container smoke closed three SKIPs (live clipboard capture, X-button close
+    under openbox, update-check available/up-to-date via local fake endpoint):
+    the **shipped v0.3.7 Linux x64 binary** (`voxis-linux-x64-gui`, 56,860,440 B,
+    sha256 `02203322d6d7546f335e21f5b34f531121833817db761ec27ae579250ed6dcae`)
+    scored **PASS=63 FAIL=0 SKIP=2** (remaining SKIPs: 247 MB model download,
+    warmed-engine unload) —
+    `research/ui-audit/container-smoke/2026-12-18-v0.3.7-x64-{run,console}.txt`.
+    Full Playwright E2E is green on Linux (131 passed / 26 skipped) in the
+    new required Forgejo `browser-e2e` job; snapshots are platform-scoped.
   - **v0.3.6 (2026-12-18):** hover internals refactored to one shared pure
     `HoverTracker` (unit-tested on all platforms; GTK/macOS are thin adapters,
     macOS polls 50 ms while visible and 150 ms while hidden). Verified on the
