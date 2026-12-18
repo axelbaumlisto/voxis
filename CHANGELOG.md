@@ -1,3 +1,26 @@
+## v0.3.4 (Voxis desktop)
+
+### Fixed
+- **Theme preview vanished after dragging/resetting the overlay grip.** The
+  grip's persist commands (`set_overlay_custom_position`,
+  `clear_overlay_custom_position`, `clear_overlay_custom_size`) rebuild the
+  overlay via `reinit_overlay`, which ends in `show(OverlayState::Idle)` — and
+  Idle always hides the OS window. The preview therefore disappeared under
+  the cursor on release and the resize grip had no window left to grab.
+  `reinit_keeping_preview` now re-reveals the idle preview when the window was
+  visible before the reinit.
+
+### Verification
+- New container-gate checks on the real Linux binary: recording-overlay
+  click-through (an `xev` window below the 320×108 pill receives the click)
+  and theme-preview grips (hover reveals the green drag grip; hold-drag
+  persists `overlay_custom_x/y`; resize persists `overlay_custom_w/h`).
+  Linux arm64 build from HEAD: **PASS=58 FAIL=0 SKIP=5**
+  (`research/ui-audit/container-smoke/2026-12-18-v0.3.4-arm64-*.txt`).
+- New e2e lock: the update-check result row renders as a muted status row
+  (no button border, `--fg-muted` colour).
+- Manual sign-off closed: **15 PASS / 0 FAIL / 0 NOT VERIFIED**.
+
 ## v0.3.3 (Voxis desktop)
 
 ### Fixed
